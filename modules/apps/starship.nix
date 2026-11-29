@@ -38,7 +38,7 @@
         "$azure"
         "$terraform"
         "\${custom.tf_prod}"
-        "$mise"
+        # "$mise" # runs `mise doctor` per prompt (~1-7s); exceeds command_timeout
         "$cmd_duration"
         # "$all"
         "[](surface0)"
@@ -333,14 +333,16 @@
         format = "[ · ](bg:surface0)[$symbol]($style)";
       };
 
-      mise = {
-        disabled = false;
-        symbol = "󰭼 ";
-        style = "fg:pink bg:surface0";
-        healthy_symbol = " ";
-        unhealthy_symbol = " ";
-        format = "[ · ](bg:surface0)[$symbol$health]($style)";
-      };
+      # Off: $health shells out to `mise doctor` on every prompt, which loads every
+      # tracked config and takes 1-7s, so the module hit command_timeout.
+      # mise = {
+      #   disabled = false;
+      #   symbol = "󰭼 ";
+      #   style = "fg:pink bg:surface0";
+      #   healthy_symbol = " ";
+      #   unhealthy_symbol = " ";
+      #   format = "[ · ](bg:surface0)[$symbol$health]($style)";
+      # };
 
       cmd_duration = {
         min_time = 10;
