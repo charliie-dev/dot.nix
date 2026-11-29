@@ -187,13 +187,13 @@
         experimental = true;
         fetch_remote_versions_timeout = "60s";
         # Read the language's own version file instead of a duplicate pin in
-        # mise.toml: go.mod `toolchain goX.Y.Z` (or an exact `go X.Y.Z`; since
-        # 2026.11 the `go X.Y` floor is never a version request, so a go.mod
-        # without either falls back to the global go), .node-version/.nvmrc,
-        # .python-version and rust-toolchain.toml. Off by default in mise; opt
-        # in per tool.
+        # mise.toml: .node-version/.nvmrc, .python-version and
+        # rust-toolchain.toml. Off by default in mise; opt in per tool.
+        # Not go: every go.mod mise reads becomes a tracked config, and
+        # `mise doctor` loads them all (hundreds from cloned examples), while
+        # GOTOOLCHAIN=auto already honours go.mod's toolchain line. Repos that
+        # pin Go through go.mod opt in from their own mise.toml [settings].
         idiomatic_version_file_enable_tools = [
-          "go"
           "node"
           "python"
           "rust"
