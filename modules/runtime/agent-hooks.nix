@@ -1,0 +1,39 @@
+{
+  lib,
+  pkgs,
+  ...
+}:
+let
+  python = pkgs.python3;
+  inherit (pkgs.stdenv.hostPlatform) isDarwin;
+  script =
+    name: interpreter: source: replacements:
+    pkgs.writeTextFile {
+      inherit name;
+      executable = true;
+      text =
+        "#!${interpreter}\n"
+        + builtins.replaceStrings (builtins.attrNames replacements) (builtins.attrValues replacements) (
+          builtins.readFile source
+        );
+    };
+  pythonHook = name: source: script name "${python}/bin/python3 -IS" source { };
+in
+{
+  # Hook registration stays by hand in Claude's settings.json (see
+  # conf.d/agent-hooks/README.md), after a switch has installed these files. ccsi, which
+  # the code-search gate points to, comes from mise (modules/apps/mise.nix).
+  xdg.configFile = {
+    "agent-hooks/cd-cwd-nudge".source =
+      script "agent-hooks-cd-cwd-nudge" "${pkgs.bash}/bin/bash" ../../conf.d/agent-hooks/cd_cwd_nudge.sh
+        { "@jq@" = "${pkgs.jq}/bin/jq"; };
+    "agent-hooks/dotenv-read-gate".source =
+      pythonHook "agent-hooks-dotenv-read-gate" ../../conf.d/agent-hooks/dotenv_read_gate.py;
+    "agent-hooks/code-search-root-gate".source =
+      pythonHook "agent-hooks-code-search-root-gate" ../../conf.d/agent-hooks/code_search_root_gate.py;
+    # Uses macOS sips.
+    "agent-hooks/read-image-shrink" = lib.mkIf isDarwin {
+      source = pythonHook "agent-hooks-read-image-shrink" ../../conf.d/agent-hooks/read_image_shrink.py;
+    };
+  };
+}

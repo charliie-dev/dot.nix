@@ -82,6 +82,15 @@
 
         # General CLI tools
         bats = "latest";
+        # Session-history search for agents (CLAUDE.md, code-search-root-gate). No upstream
+        # releases: one Python script pinned to a commit. Its macOS index dir
+        # ~/Library/Caches/cc-session-index is in the Claude sandbox allowWrite list.
+        "http:ccsi" = {
+          version = "ac437a055fde6d022fa6fed59e837bc2b97d6e4d";
+          url = "https://raw.githubusercontent.com/GGGODLIN/cc-session-index/{{ version }}/ccsi";
+          bin = "ccsi";
+          checksum = "sha256:6ffcd693bf88b28dd0e256832a36eca69e246075cf8fe55c3c4a37d09f26cf60";
+        };
         nub = "latest"; # Node toolchain frontend; requires node
         # Packslip tools use the full spec, not the registry short name: the short
         # name follows the registry's backend order and would fall back to aqua
