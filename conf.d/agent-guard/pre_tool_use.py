@@ -116,15 +116,45 @@ MUTATE_VERB = re.compile(
     r"reset|start|stop|restart|resize|rollback|enable|disable|attach|detach|move|"
     r"rename|replace|put|insert|modify|terminate|cancel|revoke|grant|purge|undelete|"
     r"restore|upgrade|scale|promote|failover|send|trash|edit|write|upload|ssh|scp|"
-    r"reboot|suspend|resume|abandon|rollout|execute|submit|cp|mv|rm|rsync|mb|rb)([-_].*)?"
+    r"reboot|suspend|resume|abandon|rollout|execute|submit|cp|mv|rm|rsync|mb|rb|"
+    r"publish|invoke|call|acknowledge|seek)([-_].*)?"
 )
-AWS_MUTATE = re.compile(
-    r"(create|delete|put|update|modify|terminate|run|start|stop|attach|detach|remove|"
-    r"set|tag|untag|reboot|associate|disassociate|import|register|deregister|enable|"
-    r"disable|replace|reset|restore|revoke|authorize|cancel|copy|send|publish|invoke)"
-    r"([-_].*)?"
+AWS_READ_PREFIXES = (
+    "describe-",
+    "get-",
+    "list-",
+    "head-",
+    "search-",
+    "lookup-",
+    "batch-get-",
+    "validate-",
+    "estimate-",
+    "simulate-",
+    "test-",
+    "check-",
+    "preview-",
+    "detect-",
+    "filter-",
+    "select-",
+    "view-",
 )
-AWS_S3_WRITE = {"cp", "mv", "rm", "sync", "mb", "rb"}
+AWS_READ_OPERATIONS = {"help", "wait", "tail", "ls", "scan", "query", "list", "get"}
+AWS_GLOBAL_VALUES = {
+    "--profile",
+    "--region",
+    "--output",
+    "--endpoint-url",
+    "--query",
+    "--cli-input-json",
+    "--cli-input-yaml",
+    "--color",
+    "--ca-bundle",
+    "--cli-read-timeout",
+    "--cli-connect-timeout",
+    "--cli-binary-format",
+}
+# Secret reads among the aws read operations, asked as credential reads.
+AWS_SECRET_OPERATIONS = {"get-secret-value", "get-login-password", "get-session-token"}
 TF_WRITE = {"apply", "destroy", "import", "taint", "untaint", "force-unlock", "refresh"}
 TF_STATE_WRITE = {"mv", "rm", "push", "replace-provider"}
 CLOUD_VERB_FIRST = {"gcloud", "gsutil", "bq", "az", "cf", "gws"}
@@ -197,8 +227,46 @@ CREDENTIAL_EXCEPTIONS = [
     "~/.ssh/known_hosts",
     "~/.ssh/id_ed25519.pub",
 ]
-# ssh options that query configuration or a control master instead of connecting.
-SSH_NO_SESSION = {"-G", "-V", "-O", "-Q"}
+# Name tokens that mark an MCP tool as changing state even after a read verb
+# (find_and_replace, getOrCreateUser).
+MCP_WRITE_TOKENS = {
+    "create",
+    "update",
+    "delete",
+    "remove",
+    "replace",
+    "set",
+    "write",
+    "insert",
+    "put",
+    "add",
+    "upsert",
+    "send",
+    "apply",
+    "run",
+    "exec",
+    "execute",
+    "drop",
+    "truncate",
+    "modify",
+    "patch",
+    "post",
+    "publish",
+    "deploy",
+    "move",
+    "rename",
+    "grant",
+    "revoke",
+    "kill",
+    "stop",
+    "start",
+    "restart",
+    "reset",
+    "purge",
+    "trash",
+}
+# Build commands whose --target names a build stage or platform, not an environment.
+BUILD_TARGET_COMMANDS = {"docker", "podman", "buildah", "nerdctl", "cargo", "rustup"}
 
 # Remote commands treated as read-only on a prod host; everything else asks.
 REMOTE_READ = {
@@ -258,7 +326,6 @@ REMOTE_READ = {
     "diff",
     "cmp",
     "comm",
-    "xxd",
     "hexdump",
     "od",
     "tac",
@@ -275,7 +342,6 @@ REMOTE_READ = {
     "top",
     "set",
     "shopt",
-    "trap",
     "exit",
     "return",
     "break",
@@ -292,7 +358,6 @@ REMOTE_READ = {
     "zgrep",
     "less",
     "more",
-    "tree",
     "findmnt",
     "blkid",
     "lsmod",
@@ -325,6 +390,29 @@ CLOUD_VALUE_OPTIONS = {
     "-o",
     "-n",
     "-l",
+}
+GIT_CLONE_VALUES = {
+    "--branch",
+    "--origin",
+    "--depth",
+    "--config",
+    "--reference",
+    "--separate-git-dir",
+    "--template",
+    "--jobs",
+    "--filter",
+    "--shallow-since",
+    "--shallow-exclude",
+    "--upload-pack",
+    "--server-option",
+    "--bundle-uri",
+}
+GIT_INIT_VALUES = {
+    "--template",
+    "--separate-git-dir",
+    "--object-format",
+    "--initial-branch",
+    "--shared",
 }
 RSYNC_SHORT_VALUES = set("efTBM")
 RSYNC_LONG_VALUES = {
@@ -440,6 +528,19 @@ class Shell:
         self.targets = targets
         self.cwd = cwd
         self.nesting = 0
+        # Directories an earlier command in this call creates (mkdir, git clone/init,
+        # git worktree add), so their absence now is expected rather than a failed cd.
+        self.created = set()
+        # An exported or assigned GIT_DIR/GIT_WORK_TREE earlier in the call.
+        self.git_elsewhere = False
+
+    def is_created(self, path):
+        return any(path == c or path.startswith(c + "/") for c in self.created)
+
+    def resolve(self, path):
+        if path is None or self.cwd is None:
+            return None
+        return posixpath.normpath(posixpath.join(self.cwd, expand_home(path)))
 
     # -- parsing -----------------------------------------------------------------
 
@@ -515,10 +616,25 @@ class Shell:
         # A subshell and each pipeline stage run in a child shell, so a cd inside does
         # not move the commands that follow. The consumer handles each yielded command
         # before the generator resumes, so restoring after the children is in order.
+        if kind in {"declaration_command", "variable_assignment"}:
+            names = {
+                self.text(c.child_by_field_name("name"), data)
+                for c in (
+                    [node] if kind == "variable_assignment" else node.named_children
+                )
+                if c.type == "variable_assignment" and c.child_by_field_name("name")
+            }
+            if names & {"GIT_DIR", "GIT_WORK_TREE"}:
+                self.git_elsewhere = True
         saved = self.cwd
         for child in node.children:
             yield from self.commands(child, data)
-        if kind in {"subshell", "pipeline"}:
+        if kind in {
+            "subshell",
+            "pipeline",
+            "command_substitution",
+            "process_substitution",
+        }:
             self.cwd = saved
 
     def nested_substitutions(self, node, data):
@@ -602,6 +718,11 @@ class Shell:
             # The directory stack is not tracked.
             self.cwd = None
             return
+        if base == "mkdir":
+            for operand in positional(args, set("m"), {"--mode"}):
+                created = self.resolve(operand)
+                if created is not None:
+                    self.created.add(created)
         if base in SHELLS:
             code = shell_code(args)
             if code is DYNAMIC:
@@ -614,11 +735,13 @@ class Shell:
             self.nested(" ".join(args), words_seen)
         if base == "git":
             # GIT_DIR/GIT_WORK_TREE point git at another repository than the directory.
-            elsewhere = any(
-                n in {"GIT_DIR", "GIT_WORK_TREE"} for n, _ in assignments
-            ) or any(
-                w is not None and w.startswith(("GIT_DIR=", "GIT_WORK_TREE="))
-                for w in words
+            elsewhere = (
+                self.git_elsewhere
+                or any(n in {"GIT_DIR", "GIT_WORK_TREE"} for n, _ in assignments)
+                or any(
+                    w is not None and w.startswith(("GIT_DIR=", "GIT_WORK_TREE="))
+                    for w in words
+                )
             )
             self.git(args, elsewhere)
         elif base == "ssh":
@@ -659,7 +782,11 @@ class Shell:
         elif target is None:
             self.cwd = HOME
         elif self.cwd is not None:
-            self.cwd = posixpath.normpath(posixpath.join(self.cwd, expand_home(target)))
+            moved = posixpath.normpath(posixpath.join(self.cwd, expand_home(target)))
+            # A cd into a directory that is missing and not created earlier in the call
+            # fails (or is a glob or ~user), so where later commands run is unknown.
+            exists = os.path.isdir(moved) or self.is_created(moved)
+            self.cwd = moved if exists else None
 
     # -- H4: git ---------------------------------------------------------------------
 
@@ -669,6 +796,7 @@ class Shell:
             return
         if elsewhere:
             repo = None
+        self.record_created(repo, sub, rest)
         flags = {a for a in rest if a is not None}
         if (
             sub == "worktree"
@@ -690,7 +818,31 @@ class Shell:
             return
         operation = git_discard(sub, rest, flags)
         if operation is not None:
-            self.decisions.discards.append((repo, operation))
+            created = repo is not None and self.is_created(repo)
+            self.decisions.discards.append((repo, operation, created))
+
+    def record_created(self, repo, sub, rest):
+        """Remember the directory git clone/init/worktree add creates."""
+        if repo is None:
+            return
+        target = None
+        if sub == "clone":
+            operands = positional(rest, set("bocj"), GIT_CLONE_VALUES)
+            if len(operands) > 1:
+                target = operands[1]
+            elif operands and operands[0] is not None:
+                name = operands[0].rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+                target = name.removesuffix(".git")
+        elif sub == "init":
+            operands = positional(rest, set("b"), GIT_INIT_VALUES)
+            target = operands[0] if operands else "."
+        elif sub == "worktree" and rest[:1] == ["add"]:
+            operands = positional(rest[1:], set("bB"), {"--reason"})
+            target = operands[0] if operands else None
+        if target:
+            self.created.add(
+                posixpath.normpath(posixpath.join(repo, expand_home(target)))
+            )
 
     # -- H1: prod over ssh, scp/rsync, script arguments --------------------------------
 
@@ -754,10 +906,27 @@ class Shell:
         if matches(host, self.targets.get("ssh_hosts", [])):
             self.decisions.ask(f"{base} writes to prod host {host}")
 
+    @staticmethod
+    def rollout(words):
+        """True when the command names a rollout action (deploy.sh, db:migrate, apply)."""
+        tokens = set()
+        for word in words:
+            if word is not None:
+                tokens |= set(re.split(r"[\s:_/.=-]", word.lower()))
+        return bool(tokens & DEPLOY_ACTIONS)
+
+    # A prod environment value alone is often a local build flavour (NODE_ENV=production
+    # npm run build, webpack --env production); it asks only next to a rollout action.
+
     def prod_assignments(self, assignments, words):
         values = self.targets.get("values", [])
         for name, value in assignments:
-            if name and PROD_ASSIGNMENT.fullmatch(name) and matches(value, values):
+            if (
+                name
+                and PROD_ASSIGNMENT.fullmatch(name)
+                and matches(value, values)
+                and self.rollout(words + [name])
+            ):
                 self.decisions.ask(f"{name}={value} targets prod: {summary(words)}")
 
     def prod_arguments(self, base, args, words):
@@ -766,7 +935,9 @@ class Shell:
             if arg is None:
                 continue
             option, equals, value = arg.partition("=")
-            if option in PROD_OPTIONS:
+            if option == "--target" and base in BUILD_TARGET_COMMANDS:
+                continue
+            if option in PROD_OPTIONS and self.rollout(words):
                 candidate = (
                     value
                     if equals
@@ -792,22 +963,31 @@ class Shell:
     # -- H8: cloud mutations -------------------------------------------------------------
 
     def cloud(self, base, args):
+        if base == "bq" and bq_writes(args):
+            self.decisions.ask("bq query may change data (not a plain SELECT/WITH)")
+            return
         verb = first_verb(args)
         if verb is not None:
             self.decisions.ask(f"{base} {verb} changes cloud or account state")
 
     def aws(self, args):
-        # Global option values (--profile prod) are not told apart from the service, so
-        # any later operand that names a mutating operation asks.
-        operands = [a for a in args if a is not None and not a.startswith("-")]
-        for index, operand in enumerate(operands[1:], start=1):
-            if AWS_MUTATE.fullmatch(operand) or (
-                operands[index - 1] == "s3" and operand in AWS_S3_WRITE
-            ):
-                self.decisions.ask(
-                    f"aws {operands[index - 1]} {operand} changes cloud state"
-                )
-                return
+        # Read operations are a small, regular set; everything else changes state.
+        operands = positional(args, set(), AWS_GLOBAL_VALUES)
+        if len(operands) < 2:
+            return
+        service, operation = operands[0], operands[1]
+        if service is None or operation is None:
+            self.decisions.ask("aws with a service or operation built at run time")
+            return
+        if service == "s3":
+            write = operation not in {"ls", "presign"}
+        else:
+            write = not (
+                operation in AWS_READ_OPERATIONS
+                or operation.startswith(AWS_READ_PREFIXES)
+            )
+        if write:
+            self.decisions.ask(f"aws {service} {operation} changes cloud state")
 
     def terraform(self, base, args):
         operands = [a for a in args if a is not None and not a.startswith("-")]
@@ -1002,9 +1182,14 @@ class Shell:
                 base == "aws"
                 and (
                     operands[:2] == ["configure", "get"]
-                    or operands[:2] == ["sts", "get-session-token"]
+                    or bool(AWS_SECRET_OPERATIONS & set(operands))
+                    or (
+                        "--with-decryption" in args
+                        and any(o.startswith("get-parameter") for o in operands)
+                    )
                 )
             )
+            or (base == "gcloud" and "secrets" in operands and "access" in operands)
             or (base == "az" and operands[:2] == ["account", "get-access-token"])
             or (base == "op" and operands[:1] and operands[0] in {"read", "item"})
             or (base == "bw" and operands[:1] == ["get"])
@@ -1067,7 +1252,7 @@ class Remote:
                     for c in node.named_children
                     if c.type != "file_descriptor"
                 ]
-                if operator in {">", ">>", "&>", "&>>", ">|", "<>"} and not all(
+                if operator in {">", ">>", "&>", "&>>", ">|", "<>", ">&"} and not all(
                     t is not None and (t.startswith("/dev/") or t.isdigit())
                     for t in targets
                 ):
@@ -1097,8 +1282,18 @@ class Remote:
             "gawk",
             "mawk",
             "nawk",
+            "tree",
+            "xxd",
+            "bq",
         }:
             # The rules below read every argument; a run-time word could be a write flag.
+            return False
+        if base == "tree":
+            return not any(a == "-o" or a.startswith("-o") for a in args)
+        if base == "xxd":
+            # A second operand is the output file.
+            return len(positional(args, set("cglsoC"))) <= 1
+        if base == "bq" and bq_writes(args):
             return False
         if base == "sort":
             return not any(
@@ -1592,6 +1787,13 @@ def git_discard(sub, rest, flags):
     # Any operand may be a path (git checkout src/foo.py discards its changes); with a
     # branch operand the snapshot is only an unused ref. Creating a branch keeps the
     # working tree.
+    if sub in {"checkout", "restore"} and (
+        {"--ours", "--theirs", "-m", "--merge"} & flags
+        or any(a.startswith("--conflict") for a in flags)
+    ):
+        # Picking a side of a conflict is resolution, and git stash create cannot run
+        # while paths are unmerged.
+        return None
     if (
         sub == "checkout"
         and not {"-b", "-B", "--orphan"} & flags
@@ -1634,13 +1836,14 @@ def ssh_target(args):
             break
         if value.startswith("-") and len(value) > 1:
             option = value[1:]
-            no_session |= value in SSH_NO_SESSION or bool(set(option) & {"G", "V"})
             takes = False
+            # Letters after a value option are its value (-oLogLevel=VERBOSE), not flags.
             for position, letter in enumerate(option):
                 if letter in SSH_VALUE_OPTIONS:
                     no_session |= letter in {"O", "Q"}
                     takes = position == len(option) - 1
                     break
+                no_session |= letter in {"G", "V"}
             index += 2 if takes else 1
             continue
         break
@@ -1730,14 +1933,38 @@ def mcp(tool, targets, decisions):
     server, name = parts[1], "__".join(parts[2:])
     if not matches(server, targets.get("mcp_servers", [])):
         return
-    if not name.lower().startswith(READ_PREFIXES):
+    words = re.findall(
+        r"[a-z0-9]+", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).lower()
+    )
+    if not words or words[0] not in READ_PREFIXES or MCP_WRITE_TOKENS & set(words):
         decisions.ask(f"MCP tool {name} on prod server {server} may change prod")
+
+
+def bq_writes(args):
+    """True for a bq query that is not a plain SELECT/WITH or that writes a table."""
+    operands = [a for a in args if a is None or not a.startswith("-")]
+    if operands[:1] != ["query"]:
+        return False
+    if any(
+        a is not None
+        and a.split("=", 1)[0]
+        in {
+            "--destination_table",
+            "--replace",
+            "--append_table",
+            "--destination_schema",
+        }
+        for a in args
+    ):
+        return True
+    sql = operands[-1] if len(operands) > 1 else None
+    return sql is None or not re.match(r"\s*\(?\s*(select|with)\b", sql, re.IGNORECASE)
 
 
 # -- git snapshots ------------------------------------------------------------------------
 
 
-def snapshot(repo, operation, stamp, decisions):
+def snapshot(repo, operation, stamp, decisions, created=False):
     def git(*args):
         return subprocess.run(
             [GIT, "-c", "core.hooksPath=/dev/null", "-C", repo, *args],
@@ -1748,8 +1975,14 @@ def snapshot(repo, operation, stamp, decisions):
         )
 
     if not os.path.isdir(repo):
-        # Not there yet: an earlier command in the same call creates it (git clone,
-        # mkdir), so it holds no uncommitted work.
+        if created:
+            # An earlier command in the same call creates it (git clone, mkdir), so it
+            # holds no uncommitted work yet.
+            return
+        decisions.ask(
+            f"{repo} does not exist, so where git {operation} runs is unknown and "
+            "nothing was snapshotted"
+        )
         return
     if git("rev-parse", "--is-inside-work-tree").returncode != 0:
         # Either the tracked directory is wrong or git will fail anyway; asking is
@@ -1771,7 +2004,11 @@ def snapshot(repo, operation, stamp, decisions):
     else:
         created = git("stash", "create")
         if created.returncode != 0:
-            decisions.ask(f"could not snapshot local changes before git {operation}")
+            unmerged = git("ls-files", "-u").stdout.strip()
+            state = " while a merge or rebase has unmerged paths" if unmerged else ""
+            decisions.ask(
+                f"could not snapshot local changes before git {operation}{state}"
+            )
             return
         commits = created.stdout.split()[:1]
     for index, commit in enumerate(commits):
@@ -1864,13 +2101,13 @@ def analyse(payload, decisions):
     if decisions.denies:
         return
     stamp = datetime.now().strftime("%Y%m%dT%H%M%S") + f"-{os.getpid()}"
-    for repo, operation in decisions.discards:
+    for repo, operation, created in decisions.discards:
         if repo is None:
             decisions.ask(
                 f"cannot tell which repository git {operation} runs in to snapshot it"
             )
         else:
-            snapshot(repo, operation, stamp, decisions)
+            snapshot(repo, operation, stamp, decisions, created)
 
 
 def main():

@@ -65,27 +65,25 @@ def parse(argv):
     return recursive, force, verbose, options, operands
 
 
-def temp_roots():
-    temp = os.environ.get("TMPDIR")
-    if not temp:
-        return []
-    return [r.rstrip("/") for r in {os.path.realpath(temp), os.path.abspath(temp)} if r]
-
-
 def exempt(path):
-    """Scratch, regenerable and already-trashed paths are removed for real."""
+    """Scratch, regenerable and already-trashed paths are removed for real.
+
+    Only the resolved location counts (parent symlinks followed, the operand itself
+    kept), so a link in scratch or node_modules that points into a project does not
+    make the project deletable.
+    """
     real = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
-    for candidate in {path, real}:
-        if candidate.startswith(SCRATCH_PREFIXES):
+    if real.startswith(SCRATCH_PREFIXES):
+        return True
+    temp = os.environ.get("TMPDIR")
+    if temp:
+        root = os.path.realpath(temp).rstrip("/")
+        if real == root or real.startswith(root + "/"):
             return True
-        if any(candidate == r or candidate.startswith(r + "/") for r in temp_roots()):
-            return True
-        if candidate.startswith(TRASH + "/"):
-            return True
-        parts = candidate.split("/")
-        if parts[-1] in REGENERABLE or GENERATED_ANCESTORS & set(parts[:-1]):
-            return True
-    return False
+    if real.startswith(os.path.realpath(TRASH) + "/"):
+        return True
+    parts = real.split("/")
+    return parts[-1] in REGENERABLE or bool(GENERATED_ANCESTORS & set(parts[:-1]))
 
 
 def trash_root():
