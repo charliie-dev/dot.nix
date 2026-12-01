@@ -19,9 +19,11 @@ import os
 import posixpath
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import tomllib
 from datetime import datetime
 
@@ -1115,13 +1117,16 @@ class Shell:
         elif base == "brew" and sub in {"install", "reinstall", "upgrade", "tap"}:
             reason = f"brew {sub} installs software"
         elif (
+            # Options, with values, may come before install (pip --index-url U install,
+            # python -m pip -q install), so look for install anywhere.
             base in {"pip", "pip3"}
-            and sub == "install"
+            and "install" in args
             and pip_adds(args)
             or (
                 re.fullmatch(r"python[0-9.]*", base)
                 and args[:2] == ["-m", "pip"]
-                and ("install" in args[2:3] and pip_adds(args[2:]))
+                and "install" in args[2:]
+                and pip_adds(args[2:])
             )
         ):
             reason = "pip install adds packages"
@@ -1967,13 +1972,14 @@ def bq_writes(args):
 
 
 def snapshot(repo, operation, stamp, decisions, created=False):
-    def git(*args):
+    def git(*args, env=None):
         return subprocess.run(
             [GIT, "-c", "core.hooksPath=/dev/null", "-C", repo, *args],
             capture_output=True,
             text=True,
             timeout=3,
             check=False,
+            env={**os.environ, **(env or {})},
         )
 
     if not os.path.isdir(repo):
@@ -2004,7 +2010,16 @@ def snapshot(repo, operation, stamp, decisions, created=False):
             return
         commits = listed.stdout.split()
     else:
-        created = git("stash", "create")
+        # git stash create refreshes the index under .git/index.lock; a timeout would
+        # kill it and leave that lock behind, blocking every later git write in the
+        # repository. A private copy of the index keeps the real one untouched.
+        index = git("rev-parse", "--git-path", "index").stdout.strip()
+        index = index if os.path.isabs(index) else os.path.join(repo, index)
+        with tempfile.TemporaryDirectory(prefix="agent-guard-") as scratch:
+            private = os.path.join(scratch, "index")
+            if os.path.isfile(index):
+                shutil.copyfile(index, private)
+            created = git("stash", "create", env={"GIT_INDEX_FILE": private})
         if created.returncode != 0:
             unmerged = git("ls-files", "-u").stdout.strip()
             state = " while a merge or rebase has unmerged paths" if unmerged else ""
