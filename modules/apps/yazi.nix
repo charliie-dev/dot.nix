@@ -9,7 +9,7 @@
       # ffmpeg # for video thumbnails
       # _7zz-rar # for archive extraction and preview, requires non-standalone version
       ouch # # ouch stands for Obvious Unified Compression Helper
-      poppler # for PDF preview
+      # PDF preview uses pdftoppm from poppler-utils in the dev-core package set
       resvg # for SVG preview
       imagemagick # for Font, HEIC, and JPEG XL preview
       yq-go # jq but for YAML, JSON, XML, CSV, TOML

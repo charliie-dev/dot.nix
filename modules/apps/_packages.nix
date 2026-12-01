@@ -62,7 +62,7 @@
 
       # yazi
       # ffmpeg # for video thumbnails
-      poppler # for PDF preview
+      poppler-utils # pdftoppm: yazi PDF preview and Claude Code's Read on PDFs (poppler alone ships no binaries)
       resvg # for SVG preview
       imagemagick # for Font, HEIC, and JPEG XL preview
       hexyl # Command-line hex viewer
