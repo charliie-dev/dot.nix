@@ -627,17 +627,24 @@ class Shell:
             if names & {"GIT_DIR", "GIT_WORK_TREE"}:
                 self.git_elsewhere = True
         saved = (self.cwd, self.git_elsewhere)
+        if kind == "pipeline":
+            # Every stage runs in its own child shell, so a cd in one stage moves neither
+            # the next stage nor what follows the pipeline.
+            for child in node.children:
+                self.cwd, self.git_elsewhere = saved
+                yield from self.commands(child, data)
+            self.cwd, self.git_elsewhere = saved
+            return
         for child in node.children:
             yield from self.commands(child, data)
-        # A function body only runs when called, so its cd and exports do not move the
-        # commands after the definition either.
-        if kind in {
-            "subshell",
-            "pipeline",
-            "command_substitution",
-            "process_substitution",
-            "function_definition",
-        }:
+        if kind == "function_definition":
+            # The body runs only if the function is called later in the call, which is
+            # not tracked: a cd or export inside it makes the directory or repository
+            # unknown from here on instead of moving or keeping it.
+            cwd, elsewhere = self.cwd, self.git_elsewhere
+            self.cwd = saved[0] if cwd == saved[0] else None
+            self.git_elsewhere = saved[1] or elsewhere
+        elif kind in {"subshell", "command_substitution", "process_substitution"}:
             self.cwd, self.git_elsewhere = saved
 
     def nested_substitutions(self, node, data):
@@ -915,24 +922,22 @@ class Shell:
     @staticmethod
     def rollout(base, args, extra=()):
         """True when the command names a rollout action in its executable (deploy.sh),
-        its subcommand (db:migrate, apply) or, for task runners, a task (install).
+        an operand (kubectl -n api rollout, bash scripts/deploy.sh) or a runner task.
 
-        Path operands are not names (npm run build -- --out dist/up), and install, up and
-        push count only as task names (NODE_ENV=production npm install is a local build).
+        Operands count by their last path component, so scripts/deploy.sh names deploy.
+        install, up and push count only as task names: as plain words they are local
+        work (NODE_ENV=production npm install, npm run build -- --out dist/up).
         """
-        # The value of --context/--env/… is not the subcommand (kubectl --context prod
-        # apply).
         operands = [a for a in positional(args, set(), PROD_OPTIONS) if a is not None]
-        if base in RUNNERS:
-            names, actions = operands, DEPLOY_ACTIONS
-        elif base in SCRIPT_RUNNERS | {"mise"} and operands[:1] in (["run"], ["r"]):
-            names, actions = operands[1:], DEPLOY_ACTIONS
-        else:
-            names, actions = operands[:1], DEPLOY_ACTIONS - {"install", "up", "push"}
+        tasks = task_names(base, operands)
         tokens = set()
-        for word in [base, *(n for n in names if "/" not in n), *extra]:
-            tokens |= set(re.split(r"[\s:_.=-]", word.lower()))
-        return bool(tokens & actions)
+        for word in [base, *(o for o in operands if o not in tasks), *extra]:
+            tokens |= words_of(posixpath.basename(word.rstrip("/")))
+        task_tokens = set().union(*(words_of(t) for t in tasks)) if tasks else set()
+        return bool(
+            tokens & (DEPLOY_ACTIONS - {"install", "up", "push"})
+            or task_tokens & DEPLOY_ACTIONS
+        )
 
     # A prod environment value alone is often a local build flavour (NODE_ENV=production
     # npm run build, webpack --env production); it asks only next to a rollout action.
@@ -967,16 +972,28 @@ class Shell:
                         f"{option} {candidate} targets prod: {summary(words)}"
                     )
                     return
-        runner = base in RUNNERS or (
-            base in SCRIPT_RUNNERS | {"mise"} and args[:1] and args[0] in {"run", "r"}
-        )
-        if runner:
-            # A prod token alone is often a local build flavour (build:prod); only a task
-            # that also names a rollout action is treated as changing prod.
-            for arg in args:
-                tokens = set(re.split(r"[:_/.-]", arg)) if arg is not None else set()
-                if tokens & set(values) and tokens & DEPLOY_ACTIONS:
-                    self.decisions.ask(f"task {arg} targets prod: {summary(words)}")
+        operands = [a for a in positional(args, set(), PROD_OPTIONS) if a is not None]
+        tasks = task_names(base, operands)
+        if tasks:
+            # A prod token alone is often a local build flavour (build:prod); only tasks
+            # that also name a rollout action (deploy:prod, just deploy prod) ask.
+            tokens = set().union(*(words_of(t) for t in tasks))
+            if tokens & set(values) and tokens & DEPLOY_ACTIONS:
+                self.decisions.ask(
+                    f"task {' '.join(tasks)} targets prod: {summary(words)}"
+                )
+                return
+        if base in RUNNERS:
+            # make deploy ENV=prod passes the assignment as an argument.
+            for operand in operands:
+                name, equals, value = operand.partition("=")
+                if (
+                    equals
+                    and PROD_ASSIGNMENT.fullmatch(name)
+                    and matches(value, values)
+                    and self.rollout(base, args, [name])
+                ):
+                    self.decisions.ask(f"{operand} targets prod: {summary(words)}")
                     return
 
     # -- H8: cloud mutations -------------------------------------------------------------
@@ -1888,6 +1905,22 @@ def positional(args, value_options, long_values=frozenset()):
         found.append(value)
         index += 1
     return found
+
+
+def words_of(text):
+    """Lower-case name tokens of a word: deploy:prod, db_migrate, build-prod.sh."""
+    return set(re.split(r"[\s:_.=/-]", text.lower())) - {""}
+
+
+def task_names(base, operands):
+    """Task operands of runner commands (make deploy release, npm --prefix web run x)."""
+    if base in RUNNERS:
+        return [o for o in operands if "/" not in o and "=" not in o]
+    if base in SCRIPT_RUNNERS | {"mise"}:
+        for index, operand in enumerate(operands):
+            if operand in {"run", "r"}:
+                return operands[index + 1 : index + 2]
+    return []
 
 
 def short_has(word, letters):

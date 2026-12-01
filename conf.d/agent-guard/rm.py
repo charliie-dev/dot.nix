@@ -137,6 +137,11 @@ def main(argv):
         os.execv(REAL_RM, [REAL_RM, *argv])
     real, trashed, status = [], [], 0
     for operand in operands:
+        if not operand:
+            # abspath("") is the working directory; rm itself only reports an empty
+            # operand (rm -rf "$UNSET" in a script).
+            real.append(operand)
+            continue
         path = os.path.normpath(os.path.abspath(operand))
         if os.path.basename(operand.rstrip("/")) in {".", ".."}:
             # rm refuses a last component of . or ..; normpath would turn it into the
