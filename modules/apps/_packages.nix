@@ -9,6 +9,7 @@
     lazyjournal # TUI for journalctl, filesystem logs, and Docker container logs
     gum # Tool for glamorous shell scripts (prompts, spinners, styling)
     antidote # Zsh plugin manager
+    diffutils # GNU diff; unlike Apple diff it reads <(...) streams inside the Claude Code sandbox
 
     # Secrets Management
     age # Modern, secure file encryption tool

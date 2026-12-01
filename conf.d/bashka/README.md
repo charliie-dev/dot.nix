@@ -52,11 +52,13 @@ this does not defend against a malicious process running as the same user.
 
 The hook also denies forms that fail with `Operation not permitted` under the
 Claude Code sandbox, with a separate "Sandbox guard" reason. It applies with or
-without `dangerouslyDisableSandbox`, so disabling the sandbox is no way around it: `diff` with `<(...)` operands, any output
-`>(...)`, and static writes under `/tmp` or `/private/tmp` outside the sandbox's
+without `dangerouslyDisableSandbox`, so disabling the sandbox is no way around it:
+Apple `/usr/bin/diff` named with `<(...)` operands, any output `>(...)`, and static writes under `/tmp` or `/private/tmp` outside the sandbox's
 own `/tmp/claude*` tree (write redirects, `mktemp`/`mkdir`/`touch`/`tee` operands,
-and the destination of `cp`/`mv`/`install`/`ln`). Input `<(...)` to other tools
-passes. An installer deny takes precedence. Dynamic paths such as `$TMPDIR/...`
+and the destination of `cp`/`mv`/`install`/`ln`). Input `<(...)` to other tools,
+including plain `diff`, passes: home-manager puts GNU diffutils ahead of
+`/usr/bin` on PATH, and GNU diff reads `/dev/fd/N` in the sandbox where Apple diff
+fails with `Operation not permitted`. An installer deny takes precedence. Dynamic paths such as `$TMPDIR/...`
 and temp paths chosen inside other languages are out of scope.
 
 Git operations listed in `sandbox.excludedCommands` (`push`, `fetch`, `pull`,

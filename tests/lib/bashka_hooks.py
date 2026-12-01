@@ -445,7 +445,7 @@ class Sandbox(Fixture):
                 self.assertNotIn(GUARD.ENTRY, output["permissionDecisionReason"])
 
     DENIED = (
-        "diff <(echo a) <(echo b)",
+        "/usr/bin/diff <(echo a) <(echo b)",
         "/usr/bin/diff -u <(sort a) b",
         "tee >(cat) <<< x",
         "echo x > >(cat)",
@@ -467,6 +467,9 @@ class Sandbox(Fixture):
             [
                 "cat <(echo a)",
                 "comm <(sort a) <(sort b)",
+                "diff <(echo a) <(echo b)",
+                "diff -u <(sort a) b",
+                "/usr/bin/diff a b",
                 "while read -r l; do :; done < <(echo a)",
                 'mktemp "$TMPDIR/x.XXXXXX"',
                 "echo x > /tmp/claude-501/x",

@@ -22,7 +22,9 @@ SHELLS = {"bash", "sh", "dash", "zsh", "ksh"}
 SINKS = SHELLS | {"source", ".", "eval", "bashka"}
 FETCHERS = {"curl", "wget"}
 # Claude Code sandbox: only $TMPDIR (/tmp/claude-<uid>/...) is writable under /tmp,
-# Apple diff cannot open /dev/fd/N, and nothing can write to /dev/fd/N.
+# Apple /usr/bin/diff cannot open /dev/fd/N there (GNU diff from PATH can), and nothing
+# can write to /dev/fd/N.
+APPLE_DIFF = "/usr/bin/diff"
 TMP_ROOTS = ("/tmp", "/private/tmp")
 TMP_ALLOWED = ("/tmp/claude", "/private/tmp/claude")
 WRITE_REDIRECTS = {">", ">>", "&>", "&>>", ">|", "<>", ">&"}
@@ -428,12 +430,12 @@ class Classifier:
             self.stdin(children)
         info.network |= name in FETCHERS
         operands = words[offset:]
-        if name == "diff" and any(
+        if words[offset - 1 : offset] == [APPLE_DIFF] and any(
             child.type == "process_substitution"
             for child, _ in children
             if fields[child.id] == "argument"
         ):
-            self.sandbox_issue("diff with <(...) operands")
+            self.sandbox_issue(f"{APPLE_DIFF} with <(...) operands")
         if (name in TMP_ANY_ARGUMENT and any(map(shared_tmp, operands))) or (
             name in TMP_LAST_ARGUMENT and operands and shared_tmp(operands[-1])
         ):
@@ -574,8 +576,9 @@ def emit_sandbox_deny(issues):
     if len(signing) + len(git) < len(issues):
         fixes.append(
             'Create temporary files with mktemp "$TMPDIR/name.XXXXXX" (never a fixed /tmp '
-            "path), and materialize each <(...) or >(...) stream as one of those files before "
-            "diff or tee use it. Input <(...) to other tools is fine."
+            "path), and materialize each >(...) stream as one of those files before tee "
+            "uses it. Input <(...) is fine, including to plain `diff` (GNU diff on PATH); "
+            "only Apple /usr/bin/diff cannot read it."
         )
     if signing:
         fixes.append(
