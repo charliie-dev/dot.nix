@@ -4,6 +4,7 @@ import time
 
 STARTED = time.monotonic()
 
+import itertools
 import json
 import shlex
 import signal
@@ -41,6 +42,52 @@ GIT_NO_SIGN_FLAGS = {"--no-gpg-sign", "--no-sign"}
 GIT_CONFIG_UNSET = {"--unset", "--unset-all", "unset"}
 SIGNING_AGENT = "gui/$(id -u)/org.nix-community.home.ssh-signing-agent"
 PARSE_FAILURE = "shell syntax could not be parsed completely"
+# Checks whose exit status the agent reads as pass/fail. Piping one into a pager without
+# pipefail, ending the script with an output command after it, or appending `|| true`
+# makes the call report success when the check failed.
+CHECKS = {
+    "pytest",
+    "py.test",
+    "vitest",
+    "jest",
+    "bats",
+    "tsc",
+    "eslint",
+    "prettier",
+    "stylelint",
+    "biome",
+    "ruff",
+    "mypy",
+    "pyright",
+    "basedpyright",
+    "ty",
+    "shellcheck",
+    "golangci-lint",
+    "make",
+}
+TESTS = {"pytest", "py.test", "vitest", "jest", "bats"}
+# Tool -> subcommands that run a check; "test" entries also count as tests.
+CHECK_SUBCOMMANDS = {
+    "cargo": {"test", "nextest", "build", "check", "clippy"},
+    "go": {"test", "build", "vet"},
+    "deno": {"test", "check", "lint"},
+    "nix": {"build"},
+    "home-manager": {"build", "switch"},
+    "darwin-rebuild": {"build", "switch", "check"},
+    "hk": {"check", "fix", "run", "test"},
+    "mise": {"run", "r", "test"},
+    "playwright": {"test"},
+}
+PACKAGE_MANAGERS = {"npm", "pnpm", "yarn", "bun", "aube"}
+PACKAGE_SCRIPTS = {"test", "lint", "check", "build", "typecheck"}
+PYTHONS = {"python", "python3"}
+PYTHON_MODULES = {"pytest": True, "unittest": True, "mypy": False, "ruff": False}
+# Launchers whose next non-option word is the real command; RUNNERS need `run` first.
+LAUNCHERS = {"time", "timeout", "npx", "bunx", "pnpx", "aubx"}
+RUNNERS = {"uv", "poetry", "pipenv"}
+PAGERS = {"tail", "head", "grep", "rg"}
+MASKERS = {"echo", "printf", "true", ":", "pwd", "date", "cat", "ls"}
+PIPEFAIL = ("pipefail", "PIPESTATUS", "pipestatus")
 # tree-sitter-bash 0.25.1 rejects these valid forms; most refused transcript commands
 # were one of them, and the installer text alone gave the agent no way forward.
 PARSE_HINT = (
@@ -96,6 +143,15 @@ class Info:
     sink: bool = False
     literal: str | None = None
     static_unknown: bool = False
+    # Set on a command (and copied to a redirected statement around it).
+    check: str | None = None
+    test: bool = False
+    pager: str | None = None
+    masker: bool = False
+    noop: bool = False
+    errexit: bool = False
+    # Anywhere below: reads $? or PIPESTATUS.
+    reads_status: bool = False
 
 
 def static_word(kind, text, children):
@@ -262,6 +318,54 @@ def prefix_end(name, words, index):
     return index
 
 
+def launched(name, operands):
+    """The words a launcher runs (`time`, `npx`, `uv run`, `pnpm exec`, `mise exec --`),
+    or None when name is not a launcher. Option values are not skipped."""
+    if name in LAUNCHERS:
+        rest = operands
+    elif (name in RUNNERS and operands[:1] == ["run"]) or (
+        name in PACKAGE_MANAGERS and operands[:1] in (["exec"], ["dlx"], ["x"])
+    ):
+        rest = operands[1:]
+    elif name == "mise" and operands[:1] in (["exec"], ["x"]) and "--" in operands:
+        rest = operands[operands.index("--") + 1 :]
+    else:
+        return None
+    rest = [w for w in rest if w is None or not w.startswith("-")]
+    return rest[1:] if name == "timeout" else rest
+
+
+def check_kind(name, operands):
+    """(label, is_test) when static words run a test, lint, type-check or build."""
+    for _ in range(4):
+        rest = launched(name, operands)
+        if rest is None:
+            break
+        if not rest or rest[0] is None:
+            return None
+        name, operands = rest[0].rsplit("/", 1)[-1], rest[1:]
+    words = [w for w in operands if w is not None and not w.startswith("-")]
+    first = words[0] if words else None
+    if name in CHECKS:
+        return name, name in TESTS
+    if name == "nix" and words[:2] == ["flake", "check"]:
+        return "nix flake check", False
+    if name in CHECK_SUBCOMMANDS and first in CHECK_SUBCOMMANDS[name]:
+        return f"{name} {first}", first in {"test", "nextest"} and name != "mise"
+    if name in PACKAGE_MANAGERS:
+        script = words[1] if first == "run" and len(words) > 1 else first
+        base = script.split(":", 1)[0] if script else None
+        if base in PACKAGE_SCRIPTS:
+            return f"{name} {script}", base == "test"
+    if name in PYTHONS:
+        module = next(
+            (operands[i + 1] for i, w in enumerate(operands[:-1]) if w == "-m"), None
+        )
+        if module in PYTHON_MODULES:
+            return f"{name} -m {module}", PYTHON_MODULES[module]
+    return None
+
+
 def shell_code(arguments):
     index = 0
     command_mode = False
@@ -319,6 +423,8 @@ class Classifier:
         self.sandbox_issues = []
         self.git_ops = []
         self.nesting = 0
+        # One entry per source being parsed: whether it mentions pipefail or PIPESTATUS.
+        self.pipefail = []
 
     def sandbox_issue(self, issue):
         if issue not in self.sandbox_issues:
@@ -356,7 +462,12 @@ class Classifier:
         self.budget.check()
         if tree is None or tree.root_node.has_error:
             raise Deny(PARSE_FAILURE)
-        info = self.visit(tree.root_node, source, 0)
+        text = source.decode("utf-8", "replace")
+        self.pipefail.append(any(word in text for word in PIPEFAIL))
+        try:
+            info = self.visit(tree.root_node, source, 0)
+        finally:
+            self.pipefail.pop()
         if not nested:
             self.check_git(tree.root_node)
         return info
@@ -372,8 +483,15 @@ class Classifier:
             network=any(i.network for _, i in named),
             static_unknown=node.type == "ansi_c_string"
             or any(i.static_unknown for _, i in named),
+            reads_status=(node.type == "special_variable_name" and text == "?")
+            or (node.type == "variable_name" and text == "PIPESTATUS")
+            or any(i.reads_status for _, i in named),
         )
         info.literal = static_word(node.type, text, named)
+        if node.type in {"program", "compound_statement", "subshell", "do_group"}:
+            self.sequence(named)
+        if node.type == "list":
+            self.or_true(node, named)
         if node.type == "process_substitution" and text.startswith(">("):
             self.sandbox_issue("output process substitution >(...)")
         if node.type == "file_redirect":
@@ -386,8 +504,14 @@ class Classifier:
             return self.command(node, named, info)
         if node.type == "pipeline":
             self.pipeline(named)
+            self.masked_pipeline(named)
         if node.type == "redirected_statement":
             self.redirected(named, source)
+            body = node.child_by_field_name("body")
+            inner = next((i for c, i in named if c == body), None)
+            if inner is not None:
+                info.check, info.test, info.pager = inner.check, inner.test, inner.pager
+                info.masker, info.noop = inner.masker, inner.noop
         if node.type not in {
             "command_substitution",
             "process_substitution",
@@ -430,6 +554,20 @@ class Classifier:
             self.stdin(children)
         info.network |= name in FETCHERS
         operands = words[offset:]
+        kind = check_kind(name, operands) if name is not None else None
+        if kind is not None:
+            info.check, info.test = kind
+        info.pager = name if name in PAGERS else None
+        info.masker = name in MASKERS
+        info.noop = name in {"true", ":"} and not operands
+        info.errexit = name == "set" and any(
+            w is not None
+            and (
+                (w.startswith("-") and not w.startswith("--") and "e" in w)
+                or w == "errexit"
+            )
+            for w in operands
+        )
         if words[offset - 1 : offset] == [APPLE_DIFF] and any(
             child.type == "process_substitution"
             for child, _ in children
@@ -465,6 +603,46 @@ class Classifier:
             if network and info.sink:
                 raise Deny("a visible network pipeline feeds a shell or raw Bashka")
             network |= info.network
+
+    def masked_pipeline(self, children):
+        """A check piped into a pager reports the pager's status unless pipefail is on."""
+        if self.pipefail[-1]:
+            return
+        for index, (_, info) in enumerate(children):
+            pager = next((i.pager for _, i in children[index + 1 :] if i.pager), None)
+            if info.check and pager:
+                self.sandbox_issue(
+                    f"exit status of {info.check} hidden by | {pager} without pipefail"
+                )
+
+    def sequence(self, children):
+        """`check; echo …` ends with the output command's status, unless set -e is first."""
+        statements = [(c, i) for c, i in children if c.type != "comment"]
+        if statements and statements[0][1].errexit:
+            return
+        for (node, info), (_, after) in itertools.pairwise(statements):
+            if (
+                node.type in {"command", "redirected_statement"}
+                and info.check
+                and after.masker
+                and not after.reads_status
+            ):
+                self.sandbox_issue(
+                    f"exit status of {info.check} overwritten by a later command"
+                )
+
+    def or_true(self, node, children):
+        """`test || true` turns a failing test run into success."""
+        operator = next((c.type for c in node.children if not c.is_named), None)
+        if operator != "||" or len(children) != 2:
+            return
+        (left, before), (_, after) = children
+        if (
+            left.type in {"command", "redirected_statement"}
+            and before.test
+            and after.noop
+        ):
+            self.sandbox_issue(f"failure of {before.check} discarded with || true")
 
     def stdin(self, children):
         for child, info in children:
@@ -573,7 +751,10 @@ def emit_sandbox_deny(issues):
     fixes = []
     signing = [issue for issue in issues if issue.startswith("signing disabled")]
     git = [issue for issue in issues if issue.startswith("git ")]
-    if len(signing) + len(git) < len(issues):
+    status = [
+        issue for issue in issues if issue.startswith(("exit status", "failure of"))
+    ]
+    if len(signing) + len(git) + len(status) < len(issues):
         fixes.append(
             'Create temporary files with mktemp "$TMPDIR/name.XXXXXX" (never a fixed /tmp '
             "path), and materialize each >(...) stream as one of those files before tee "
@@ -596,6 +777,14 @@ def emit_sandbox_deny(issues):
             "matches sandbox.excludedCommands and runs outside the sandbox. A `git -C <path>` "
             "form never matches excludedCommands; if that single command fails on sandbox "
             "limits, rerun just it with dangerouslyDisableSandbox: true."
+        )
+    if status:
+        fixes.append(
+            "A test, lint, type-check or build must report its own exit status: start "
+            "the command with `set -o pipefail;` when piping it into tail/head/grep/rg "
+            "(or read ${PIPESTATUS[0]}), do not end the script with echo/printf/cat/true "
+            "after it (put `set -e` first, end with the check, or print its $?), and "
+            "never append `|| true` to a test run."
         )
     emit(
         f"Policy guard: {'; '.join(issues)}. The original command was not run. "

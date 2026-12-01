@@ -532,6 +532,37 @@ class Sandbox(Fixture):
             False,
         )
 
+    def test_check_exit_status_is_kept(self):
+        self.sandbox(
+            [
+                "pytest -x 2>&1 | tail -n 20",
+                "uv run pytest | grep FAIL",
+                "timeout 600 nix build .#x 2>&1 | tail",
+                "mise run ci:eval | head",
+                "pnpm run test:unit | rg fail",
+                "pytest; echo done",
+                "cargo test\necho finished",
+                "pytest || true",
+                "bash -c 'bats t.bats | tail'",
+            ],
+            True,
+        )
+        self.sandbox(
+            [
+                "set -o pipefail; pytest | tail",
+                "set -euo pipefail\nnix build .#x 2>&1 | tail",
+                "pytest | tail; echo ${PIPESTATUS[0]}",
+                "pytest; echo $?",
+                "set -e\npytest\necho done",
+                "pytest && echo ok",
+                "ruff check . || true",
+                "git log | head",
+                "nix flake update | tail",
+                "pytest 2>&1 | tee log",
+            ],
+            False,
+        )
+
     def test_signing_cannot_be_turned_off(self):
         unsigned = (
             "git commit --no-gpg-sign -m x",
