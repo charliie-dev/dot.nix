@@ -75,3 +75,7 @@ check() {
 @test "registration refuses unsafe files, conflicting hooks and concurrent changes" {
   check RegistrationSafety
 }
+
+@test "activation registers on Darwin only, quietly, and never fails the switch" {
+  check Activation
+}

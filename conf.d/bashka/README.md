@@ -73,8 +73,9 @@ When the failure text shows an unreachable signing agent or missing signing key,
 adds context telling the agent to stop and ask the user to restart the
 ssh-signing-agent service instead of bypassing signing; other failures, successes
 and malformed input produce no output. Claude reports the failure as
-`PostToolUseFailure` with an `error` string, registered in Claude settings directly
-(`register-hooks` manages only the PreToolUse group). Grok reads those settings too,
+`PostToolUseFailure` with an `error` string; on Darwin, `register-hooks` registers it
+as a `PostToolUseFailure`/`Bash` group (other hosts do not register it in Claude
+settings). Grok reads those settings too,
 but reports a non-zero `run_terminal_command` exit as `PostToolUse` with
 `toolResult.exit_code`, so home-manager also installs `~/.config/grok/hooks/bashka.json`
 registering the same script for Grok's `PostToolUse` only.
@@ -114,6 +115,36 @@ new local source files are included:
 
 ```sh
 home-manager switch --flake 'path:/Users/charles/.config/home-manager#charles@24041-LABNB01'
+```
+
+On Darwin hosts, activation (`home.activation.registerClaudeHooks`, after
+`linkGeneration`) runs `register-hooks install --settings-idle --quiet` on every
+switch, with `$TMPDIR` set to the Claude config directory. While the Bashka binary is
+missing it adds `--without-guard`, which leaves `PreToolUse` as it is, and warns. A
+failed registration only warns; the switch still succeeds. Other hosts have no
+activation and do not get `precompact-handoff.sh`; their `register-hooks` manages
+only `PreToolUse`. On Darwin it owns four Claude hook groups:
+
+| Event | Matcher | Command |
+|---|---|---|
+| `PreToolUse` | `Bash` | `~/.config/bashka/pre-tool-use` (timeout 10, `onFailure: block`) |
+| `PostToolUseFailure` | `Bash` | `~/.config/bashka/post-tool-use-failure` (timeout 5) |
+| `PreCompact` | `*` | `bash ~/.config/claude/hooks/precompact-handoff.sh` (timeout 5) |
+| `Stop` | — | `hk agent stop-hook`, only under a directory with `hk.pkl` or `.config/hk.pkl` (timeout 600) |
+
+`precompact-handoff.sh` comes from `conf.d/claude-hooks/` with `force = true`: a
+hand-installed copy that differs is replaced instead of failing the collision check;
+an identical copy stays a regular file until the source changes. `install` upgrades
+in place the hand-registered forms (`bash '<path>'` for PreCompact; for Stop, the
+bare `hk agent hooks --target claude-code` output and the earlier
+`sh -c 'd=$PWD; …'` wrapper).
+
+A switch while cc/gb runs gives up `--settings-idle`: a concurrent settings write
+it detects makes activation print a warning and leave settings unchanged (the
+switch still succeeds); an undetected one in the last-check/replace window can
+still lose one of the two writes. After such a warning, stop cc/gb and run:
+
+```sh
 "$HOME/.config/bashka/register-hooks" install --settings-idle
 ```
 
@@ -124,21 +155,27 @@ shell. The agent does not install or refresh that binary.
 
 The helper targets the configured XDG Claude `settings.json`, not an environment
 selected alternative. It preserves unrelated JSON values and hook order, retains
-file mode/group, rejects unexpected links/owners/conflicts, and atomically replaces
+file mode/group, rejects unexpected links/owners, leaves conflicting hooks unchanged,
+and atomically replaces
 from a restricted temporary file under `$TMPDIR`. `$TMPDIR` must be absolute and
 on the same filesystem. It checks for concurrent changes before replacement, but
 the last-check/replace window requires exclusive writers; `--settings-idle` is an
 explicit acknowledgment, not a filesystem compare-and-swap guarantee. Existing
 ACLs and extended attributes are not copied; review them before deployment if used.
 
-Only one Claude `PreToolUse`/`Bash` group is added. Grok's enabled Claude
-compatibility supplies the same hook; do not register a second Grok hook.
-SessionStart/PreCompact groups and their indices are not reordered. Restart cc/gb
+At most one group per owned event is added, and only when no owned hook is
+registered yet; a command that names an owned hook in any other form or place is a
+conflict to reconcile by hand. A conflicting hook is left as it is and reported
+while the other owned hooks are still written; events skipped by `--without-guard`
+are neither added nor checked. Grok's enabled Claude compatibility supplies the
+same `PreToolUse` hook; do not register a second Grok hook. Existing groups and
+their indices are not reordered. Restart cc/gb
 and verify one loaded hook in each, a bare installer denial, and the expected
 fixed-entry allow/deny behavior. Check project/plugin hooks for later rewrites.
 Live loading is a separate user-run acceptance check.
 
-Remove only this hook before removing its managed executables:
+Remove only these hooks before removing their managed executables (and drop the
+activation first, or the next switch registers them again):
 
 ```sh
 "$HOME/.config/bashka/register-hooks" remove --settings-idle

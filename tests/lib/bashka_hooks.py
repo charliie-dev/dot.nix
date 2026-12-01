@@ -1,5 +1,7 @@
 """Synthetic-only regressions for the generated Bashka integration."""
 
+import collections
+import fcntl
 import hashlib
 import importlib.util
 import io
@@ -1016,9 +1018,81 @@ class NativeDeny(NativeFixture):
         self.assertFalse(self.marker.exists())
 
 
-class Registration(Fixture):
+HAND_STOP_COMMAND = (
+    'sh -c \'d=$PWD; while :; do if [ -f "$d/hk.pkl" ] || '
+    '[ -f "$d/.config/hk.pkl" ]; then exec hk agent stop-hook --target claude-code '
+    '--timeout 570; fi; [ "$d" = / ] && exit 0; d=$(dirname "$d"); done\''
+)
+STOP_COMMAND = (
+    "sh -c 'd=$(pwd -P 2>/dev/null); case $d in /*) ;; *) exit 0;; esac; "
+    'while :; do if [ -f "$d/hk.pkl" ] || [ -f "$d/.config/hk.pkl" ]; then exec hk '
+    'agent stop-hook --target claude-code --timeout 570; fi; [ "$d" = / ] && exit 0; '
+    'd=$(dirname "$d") || exit 0; done\''
+)
+
+
+def nested_script(command, depth):
+    """`command` wrapped in `depth` levels of `sh -c`."""
+    for _ in range(depth):
+        command = "sh -c " + shlex.quote(command)
+    return command
+
+
+def own_groups():
+    """The groups install adds, spelled out independently of register_hooks.managed()."""
+    return {
+        "PreToolUse": {
+            "matcher": "Bash",
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": shlex.quote(REGISTER.HANDLER),
+                    "timeout": 10,
+                    "onFailure": "block",
+                }
+            ],
+        },
+        "PostToolUseFailure": {
+            "matcher": "Bash",
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": shlex.quote(REGISTER.FAILURE_HANDLER),
+                    "timeout": 5,
+                }
+            ],
+        },
+        "PreCompact": {
+            "matcher": "*",
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": "bash " + shlex.quote(REGISTER.PRECOMPACT),
+                    "timeout": 5,
+                }
+            ],
+        },
+        "Stop": {
+            "hooks": [{"type": "command", "command": STOP_COMMAND, "timeout": 600}]
+        },
+    }
+
+
+def merge(original, action):
+    result, conflicts = REGISTER.plan(original, action)
+    if conflicts:
+        raise REGISTER.Conflict("; ".join(conflicts))
+    return result
+
+
+class Settings(Fixture):
     def setUp(self):
         super().setUp()
+        # In-process merges cover every managed hook on any build platform; the
+        # generated script's own list is checked in Activation.test_platform_gating.
+        patcher = mock.patch.object(REGISTER, "ENABLED", list(own_groups()))
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.settings = self.root / "settings.json"
         self.original = {
             "env": {"SYNTHETIC": "do-not-print"},
@@ -1045,32 +1119,46 @@ class Registration(Fixture):
         with mock.patch.dict(os.environ, {"TMPDIR": str(self.root)}):
             return REGISTER.update(self.settings, action)
 
+    def live_settings(self):
+        """Lock and return the bundle's fixed settings path for the generated script."""
+        if sys.platform != "darwin":
+            self.skipTest(
+                "the generated register-hooks manages every hook only on Darwin"
+            )
+        lock = os.open(ROOT / "live-settings.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, lock)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        target = Path(REGISTER.SETTINGS)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.parent.chmod(0o700)
+        self.addCleanup(target.parent.chmod, 0o700)
+        return target
+
+    def cli(self, *arguments):
+        return subprocess.run(
+            [BUNDLE / "register-hooks", *arguments],
+            cwd=self.root,
+            env=self.env,
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+
+
+class Registration(Settings):
     def test_idempotent_and_remove_only_own(self):
         self.assertTrue(self.update("install"))
         data = self.settings.read_bytes()
         current = json.loads(data)
         for key in ["env", "permissions", "grokFixture"]:
             self.assertEqual(current[key], self.original[key])
-        for event in ["SessionStart", "PreCompact"]:
-            self.assertEqual(current["hooks"][event], self.original["hooks"][event])
-        self.assertEqual(
-            current["hooks"]["PreToolUse"][0], self.original["hooks"]["PreToolUse"][0]
-        )
-        own = current["hooks"]["PreToolUse"][1]
-        self.assertEqual(
-            own,
-            {
-                "matcher": "Bash",
-                "hooks": [
-                    {
-                        "type": "command",
-                        "command": shlex.quote(REGISTER.HANDLER),
-                        "timeout": 10,
-                        "onFailure": "block",
-                    }
-                ],
-            },
-        )
+        own = own_groups()
+        hooks = self.original["hooks"]
+        self.assertEqual(current["hooks"]["SessionStart"], hooks["SessionStart"])
+        for event in ["PreCompact", "PreToolUse"]:
+            self.assertEqual(current["hooks"][event], hooks[event] + [own[event]])
+        for event in ["PostToolUseFailure", "Stop"]:
+            self.assertEqual(current["hooks"][event], [own[event]])
         self.assertFalse(self.update("install"))
         self.assertEqual(self.settings.read_bytes(), data)
         self.assertEqual(stat.S_IMODE(self.settings.stat().st_mode), 0o600)
@@ -1079,8 +1167,7 @@ class Registration(Fixture):
         self.assertFalse(self.update("remove"))
 
     def test_generated_cli_and_permissions(self):
-        target = Path(REGISTER.SETTINGS)
-        target.parent.mkdir(parents=True, exist_ok=True)
+        target = self.live_settings()
         target.write_text(json.dumps(self.original))
         target.chmod(0o640)
         result = subprocess.run(
@@ -1093,24 +1180,63 @@ class Registration(Fixture):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn(b"do-not-print", result.stdout + result.stderr)
-        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
-        result = subprocess.run(
-            [BUNDLE / "register-hooks", "remove"],
-            cwd=self.root,
-            env=self.env,
-            capture_output=True,
-            timeout=5,
-            check=False,
+        self.assertEqual(
+            result.stdout,
+            f"Claude hooks updated in {target}; restart cc/gb to load them.\n".encode(),
         )
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
+        for flags, stdout in [([], b"Claude hooks unchanged.\n"), (["--quiet"], b"")]:
+            result = self.cli("install", "--settings-idle", *flags)
+            self.assertEqual((result.returncode, result.stdout), (0, stdout))
+        result = self.cli("remove")
         self.assertNotEqual(result.returncode, 0)
+        conflicting = json.loads(json.dumps(self.original))
+        conflicting["hooks"]["Stop"] = [
+            {"hooks": [{"type": "command", "command": "hk agent stop-hook"}]}
+        ]
+        target.write_text(json.dumps(conflicting))
+        result = self.cli("install", "--settings-idle", "--quiet")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(
+            result.stdout,
+            f"Claude hooks updated in {target}; restart cc/gb to load them.\n".encode(),
+        )
+        stopped = (
+            b"Claude hook registration stopped: conflicting Stop registration; "
+            b"reconcile it manually"
+        )
+        self.assertEqual(result.stderr, stopped + b"; the other hooks were updated\n")
+        current = json.loads(target.read_bytes())
+        self.assertEqual(current["hooks"]["Stop"], conflicting["hooks"]["Stop"])
+        self.assertEqual(current["hooks"]["PreToolUse"][-1], own_groups()["PreToolUse"])
+        result = self.cli("install", "--settings-idle", "--quiet")
+        self.assertEqual((result.returncode, result.stdout), (1, b""))
+        self.assertEqual(result.stderr, stopped + b"\n")
+        self.assertEqual(json.loads(target.read_bytes()), current)
 
     def test_quoted_handler_path(self):
-        with mock.patch.object(
-            REGISTER, "HANDLER", "/synthetic/it's a home/pre-tool-use"
-        ):
-            installed = REGISTER.merge(self.original, "install")
-            self.assertEqual(REGISTER.merge(installed, "install"), installed)
-            self.assertEqual(REGISTER.merge(installed, "remove"), self.original)
+        home = "/synthetic/it's a home"
+        paths = {
+            "HANDLER": f"{home}/bashka/pre-tool-use",
+            "FAILURE_HANDLER": f"{home}/bashka/post-tool-use-failure",
+            "PRECOMPACT": f"{home}/claude/hooks/precompact-handoff.sh",
+        }
+        with mock.patch.multiple(REGISTER, **paths):
+            installed = merge(self.original, "install")
+            commands = {
+                event: installed["hooks"][event][-1]["hooks"][0]["command"]
+                for event in ["PreToolUse", "PostToolUseFailure", "PreCompact"]
+            }
+            self.assertEqual(
+                commands,
+                {
+                    "PreToolUse": shlex.quote(paths["HANDLER"]),
+                    "PostToolUseFailure": shlex.quote(paths["FAILURE_HANDLER"]),
+                    "PreCompact": "bash " + shlex.quote(paths["PRECOMPACT"]),
+                },
+            )
+            self.assertEqual(merge(installed, "install"), installed)
+            self.assertEqual(merge(installed, "remove"), self.original)
 
     def test_upgrades_legacy_registration_in_place(self):
         legacy = {
@@ -1132,10 +1258,196 @@ class Registration(Fixture):
             [other, {**legacy, "onFailure": "block"}],
         )
         current["hooks"]["PreToolUse"][1]["hooks"][1] = legacy
-        self.assertEqual(current, original)
+        self.assertEqual(
+            current["hooks"]["PreToolUse"], original["hooks"]["PreToolUse"]
+        )
         self.assertFalse(self.update("install"))
-        removed = REGISTER.merge(original, "remove")
+        removed = merge(original, "remove")
         self.assertEqual(removed["hooks"]["PreToolUse"][1]["hooks"], [other])
+
+    def test_upgrades_hand_registrations_in_place(self):
+        compact = {
+            "type": "command",
+            "command": "bash '" + REGISTER.PRECOMPACT + "'",
+            "timeout": 5,
+        }
+        own = own_groups()
+        before = {"type": "command", "command": "before"}
+        after = {"type": "command", "command": "after"}
+        for stop_command in [
+            "hk agent stop-hook --target claude-code --timeout 570",
+            HAND_STOP_COMMAND,
+        ]:
+            with self.subTest(stop_command=stop_command):
+                stop = {"type": "command", "command": stop_command, "timeout": 600}
+                original = json.loads(json.dumps(self.original))
+                # Neighbours on both sides and a later group: an upgrade that removes
+                # and re-appends, reorders or drops neighbours changes these lists.
+                original["hooks"]["PreCompact"].insert(
+                    0, {"matcher": "*", "hooks": [before, compact, after]}
+                )
+                original["hooks"]["Stop"] = [
+                    {"hooks": [before, stop, after]},
+                    {"hooks": [after]},
+                ]
+                self.settings.write_text(json.dumps(original))
+                self.assertTrue(self.update("install"))
+                current = json.loads(self.settings.read_bytes())
+                expected = json.loads(json.dumps(original))
+                expected["hooks"]["PreCompact"][0]["hooks"][1] = own["PreCompact"][
+                    "hooks"
+                ][0]
+                expected["hooks"]["Stop"][0]["hooks"][1] = own["Stop"]["hooks"][0]
+                for event in ["PreCompact", "Stop"]:
+                    self.assertEqual(current["hooks"][event], expected["hooks"][event])
+                self.assertFalse(self.update("install"))
+                self.assertTrue(self.update("remove"))
+                removed = json.loads(json.dumps(original))
+                del removed["hooks"]["PreCompact"][0]["hooks"][1]
+                del removed["hooks"]["Stop"][0]["hooks"][1]
+                self.assertEqual(json.loads(self.settings.read_bytes()), removed)
+
+    def test_stop_command_runs_hk_only_inside_hk_projects(self):
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        log = self.root / "hk.log"
+        fake = bin_dir / "hk"
+        fake.write_text(
+            '#!/bin/sh\nprintf "%s|%s\\n" "$PWD" "$*" >> '
+            + shlex.quote(str(log))
+            + "\n"
+        )
+        fake.chmod(0o755)
+        project = self.root / "project"
+        nested = project / "a" / "b"
+        nested.mkdir(parents=True)
+        (project / "hk.pkl").write_text("")
+        dotted = self.root / "dotted"
+        (dotted / ".config").mkdir(parents=True)
+        (dotted / ".config" / "hk.pkl").write_text("")
+        outside = self.root / "outside"
+        outside.mkdir()
+        env = {**self.env, "PATH": f"{bin_dir}:/usr/bin:/bin"}
+        for cwd in [outside, nested, dotted]:
+            result = subprocess.run(
+                ["/bin/sh", "-c", REGISTER.STOP_COMMAND],
+                cwd=cwd,
+                env=env,
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+        arguments = "agent stop-hook --target claude-code --timeout 570"
+        self.assertEqual(
+            log.read_text().splitlines(),
+            [f"{nested}|{arguments}", f"{dotted}|{arguments}"],
+        )
+        # A deleted cwd, with PWD unset or still naming another hk project.
+        for inherited in ["unset PWD", f"export PWD={shlex.quote(str(project))}"]:
+            with self.subTest(inherited=inherited):
+                gone = self.root / "gone"
+                gone.mkdir()
+                result = subprocess.run(
+                    [
+                        "/bin/sh",
+                        "-c",
+                        f'cd "$1" && rmdir "$1" && {inherited} && exec /bin/sh -c "$2"',
+                        "sh",
+                        str(gone),
+                        REGISTER.STOP_COMMAND,
+                    ],
+                    cwd=self.root,
+                    env=env,
+                    capture_output=True,
+                    timeout=5,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                # The shell's own start-up warning is expected; the hook adds none.
+                self.assertNotIn(b"pwd:", result.stderr)
+                self.assertEqual(len(log.read_text().splitlines()), 2)
+        # A directory named hk.pkl is not a project.
+        not_project = self.root / "not-project"
+        (not_project / "hk.pkl").mkdir(parents=True)
+        result = subprocess.run(
+            ["/bin/sh", "-c", REGISTER.STOP_COMMAND],
+            cwd=not_project,
+            env=env,
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        self.assertEqual(len(log.read_text().splitlines()), 2)
+        # Inside a project without hk on PATH the hook fails visibly (exit 127).
+        result = subprocess.run(
+            ["/bin/sh", "-c", REGISTER.STOP_COMMAND],
+            cwd=nested,
+            env={**env, "PATH": "/usr/bin:/bin"},
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 127)
+        self.assertIn(b"hk", result.stderr)
+        # Symlinked cwds follow the physical path, not the logical PWD.
+        physical = self.root / "outside" / "link"
+        physical.symlink_to(nested)
+        (self.root / "logical-only" / "sub").mkdir(parents=True)
+        (self.root / "logical-only" / "hk.pkl").write_text("")
+        (self.root / "elsewhere" / "real").mkdir(parents=True)
+        logical = self.root / "logical-only" / "sub" / "link"
+        logical.symlink_to(self.root / "elsewhere" / "real")
+        for link, runs in [(physical, True), (logical, False)]:
+            with self.subTest(link=link):
+                before = log.read_text().splitlines()
+                result = subprocess.run(
+                    ["/bin/sh", "-c", REGISTER.STOP_COMMAND],
+                    cwd=link,
+                    env={**env, "PWD": str(link)},
+                    capture_output=True,
+                    timeout=5,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                added = log.read_text().splitlines()[len(before) :]
+                self.assertEqual(
+                    [line.endswith(arguments) for line in added], [runs] * runs
+                )
+        # Without dirname on PATH the walk stops instead of looping until the timeout.
+        result = subprocess.run(
+            ["/bin/sh", "-c", REGISTER.STOP_COMMAND],
+            cwd=outside,
+            env={**env, "PATH": f"{bin_dir}:/bin"},
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0)
+        fake.write_text("#!/bin/sh\ncat > " + shlex.quote(str(log)) + "\n")
+        payload = b'{"stop_hook_active":false}'
+        result = subprocess.run(
+            ["/bin/sh", "-c", REGISTER.STOP_COMMAND],
+            cwd=nested,
+            env=env,
+            input=payload,
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(log.read_bytes(), payload)
+        fake.write_text("#!/bin/sh\nexit 7\n")
+        result = subprocess.run(
+            ["/bin/sh", "-c", REGISTER.STOP_COMMAND],
+            cwd=nested,
+            env=env,
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 7)
 
     def test_missing_file_and_mixed_group(self):
         self.settings.unlink()
@@ -1144,7 +1456,7 @@ class Registration(Fixture):
         installed = json.loads(self.settings.read_bytes())
         other = {"type": "command", "command": "unrelated"}
         installed["hooks"]["PreToolUse"][0]["hooks"].append(other)
-        removed = REGISTER.merge(installed, "remove")
+        removed = merge(installed, "remove")
         self.assertEqual(removed["hooks"]["PreToolUse"][0]["hooks"], [other])
 
 
@@ -1160,24 +1472,593 @@ class RegistrationSafety(Registration):
             with self.assertRaises((REGISTER.Conflict, ValueError)):
                 self.update("install")
             self.assertEqual(self.settings.read_text(), content)
-        installed = REGISTER.merge(self.original, "install")
+        for content, reason in [
+            ('{"hooks":{},"hooks":{}}', "duplicate JSON keys"),
+            ('{"x": NaN}', "non-JSON numeric constant"),
+        ]:
+            self.settings.write_text(content)
+            with self.assertRaises(REGISTER.Invalid) as raised:
+                self.update("install")
+            self.assertEqual(str(raised.exception), reason)
+            self.assertEqual(self.settings.read_text(), content)
+        installed = merge(self.original, "install")
         installed["hooks"]["PreToolUse"].append(installed["hooks"]["PreToolUse"][-1])
         with self.assertRaises(REGISTER.Conflict):
-            REGISTER.merge(installed, "install")
-        installed = REGISTER.merge(self.original, "install")
+            merge(installed, "install")
+        installed = merge(self.original, "install")
         installed["hooks"]["PreToolUse"][-1]["hooks"][0]["timeout"] = 1
         with self.assertRaises(REGISTER.Conflict):
-            REGISTER.merge(installed, "remove")
-        installed = REGISTER.merge(self.original, "install")
+            merge(installed, "remove")
+        installed = merge(self.original, "install")
         installed["hooks"]["PreToolUse"][-1]["hooks"][0]["onFailure"] = "continue"
         for action in ["install", "remove"]:
             with self.assertRaises(REGISTER.Conflict):
-                REGISTER.merge(installed, action)
-        legacy = REGISTER.merge(self.original, "install")
+                merge(installed, action)
+        legacy = merge(self.original, "install")
         del legacy["hooks"]["PreToolUse"][-1]["hooks"][0]["onFailure"]
         legacy["hooks"]["PreToolUse"].append(legacy["hooks"]["PreToolUse"][-1])
         with self.assertRaises(REGISTER.Conflict):
-            REGISTER.merge(legacy, "install")
+            merge(legacy, "install")
+
+    def test_duplicates_and_hand_variants_of_every_hook_conflict(self):
+        for event in own_groups():
+            with self.subTest(event=event):
+                installed = merge(self.original, "install")
+                installed["hooks"][event].append(installed["hooks"][event][-1])
+                for action in ["install", "remove"]:
+                    with self.assertRaisesRegex(
+                        REGISTER.Conflict, f"duplicate {event}"
+                    ):
+                        merge(installed, action)
+        variants = {
+            "PreToolUse": (
+                "Bash",
+                "env HOOK=1 " + shlex.quote(REGISTER.HANDLER),
+                {"timeout": 10, "onFailure": "block"},
+            ),
+            "PostToolUseFailure": (
+                "Bash",
+                "env HOOK=1 " + shlex.quote(REGISTER.FAILURE_HANDLER),
+                {"timeout": 5},
+            ),
+            "PreCompact": (
+                "*",
+                "sh " + shlex.quote(REGISTER.PRECOMPACT),
+                {"timeout": 5},
+            ),
+            "Stop": (
+                None,
+                "hk agent stop-hook --target claude-code --timeout 60",
+                {"timeout": 600},
+            ),
+        }
+        self.assertEqual(list(variants), list(own_groups()))
+        for event, (matcher, command, extra) in variants.items():
+            with self.subTest(variant=event):
+                group = {} if matcher is None else {"matcher": matcher}
+                group["hooks"] = [{"type": "command", "command": command, **extra}]
+                variant = json.loads(json.dumps(self.original))
+                variant["hooks"][event] = variant["hooks"].get(event, []) + [group]
+                for action in ["install", "remove"]:
+                    with self.assertRaisesRegex(
+                        REGISTER.Conflict, f"conflicting {event} registration"
+                    ):
+                        merge(variant, action)
+
+    def test_home_relative_spellings_conflict_instead_of_duplicating(self):
+        for event, matcher, command in [
+            ("PreToolUse", "Bash", "~/.config/bashka/pre-tool-use"),
+            ("PostToolUseFailure", "Bash", "~/.config/bashka/post-tool-use-failure"),
+            (
+                "PostToolUseFailure",
+                "Bash",
+                '"$HOME/.config/bashka/post-tool-use-failure"',
+            ),
+            ("PreCompact", "*", "bash ~/.config/claude/hooks/precompact-handoff.sh"),
+            (
+                "PreCompact",
+                "*",
+                'bash "$HOME/.config/claude/hooks/precompact-handoff.sh"',
+            ),
+            (
+                "PreCompact",
+                "*",
+                "bash /Users/someone/.claude/hooks/precompact-handoff.sh",
+            ),
+            # A substitution that only starts the word keeps the path after it.
+            (
+                "PreCompact",
+                "*",
+                (
+                    'bash "$(git rev-parse --show-toplevel)/.claude/hooks/'
+                    'precompact-handoff.sh"'
+                ),
+            ),
+            ("PreToolUse", "Bash", "/Users/someone/.config/bashka//pre-tool-use"),
+            ("Stop", None, "hk -v agent stop-hook --target claude-code"),
+            ("Stop", None, "hk  agent stop-hook --target claude-code --timeout 570"),
+            ("Stop", None, "/usr/local/bin/hk agent stop-hook"),
+            # Shell operators, nested scripts and odd quoting around the managed word.
+            ("PreToolUse", "Bash", f"{REGISTER.HANDLER}||true"),
+            ("PreToolUse", "Bash", f"'{REGISTER.HANDLER}'; exit 0"),
+            ("PreToolUse", "Bash", f"{REGISTER.HANDLER}>/dev/null"),
+            ("PreToolUse", "Bash", f"`{REGISTER.HANDLER}`"),
+            ("PreToolUse", "Bash", f"sh -c \"sh -c '{REGISTER.HANDLER} x'\""),
+            ("PreToolUse", "Bash", f'env "A=b c" {REGISTER.HANDLER}'),
+            ("PreToolUse", "Bash", f"sh -c 'true' && {REGISTER.HANDLER}"),
+            ("PreToolUse", "Bash", f"{REGISTER.HANDLER} 'unterminated"),
+            ("PreCompact", "*", f"bash {REGISTER.PRECOMPACT}; true"),
+            ("Stop", None, "sh -c 'hk agent stop-hook; exit 0'"),
+            ("Stop", None, "if [ -f hk.pkl ]; then hk agent stop-hook; fi"),
+            ("Stop", None, "(hk agent stop-hook)"),
+            ("Stop", None, "hk agent stop-hook|cat"),
+            ("Stop", None, "$(command -v hk) agent stop-hook"),
+            ("Stop", None, "sh -c \"sh -c 'hk agent stop-hook'\""),
+            ("Stop", None, "hk --cd /x -j 2 agent stop-hook"),
+            ("Stop", None, "hk -p x --jobs 2 agent stop-hook"),
+            ("Stop", None, "hk --profile x --format json agent stop-hook"),
+            # Each value-taking flag on its own, spaced and attached.
+            ("Stop", None, "hk --cd /x agent stop-hook"),
+            ("Stop", None, "hk -j 2 agent stop-hook"),
+            ("Stop", None, "hk --jobs 2 agent stop-hook"),
+            ("Stop", None, "hk -p x agent stop-hook"),
+            ("Stop", None, "hk --profile x agent stop-hook"),
+            ("Stop", None, "hk --format json agent stop-hook"),
+            ("Stop", None, "hk --jobs=2 agent stop-hook"),
+            ("Stop", None, "hk --format=json agent stop-hook"),
+            ("Stop", None, "hk --cd '' agent stop-hook"),
+            # Separators inside a substitution do not end the hk command.
+            (
+                "Stop",
+                None,
+                (
+                    'hk --cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)"'
+                    " agent stop-hook --target claude-code"
+                ),
+            ),
+            (
+                "Stop",
+                None,
+                'hk --cd "$(git rev-parse --show-toplevel || echo .)" agent stop-hook',
+            ),
+            (
+                "Stop",
+                None,
+                "hk --cd $(git rev-parse --show-toplevel 2>/dev/null || pwd) agent stop-hook",
+            ),
+            (
+                "Stop",
+                None,
+                'hk --cd "$(cd "$CLAUDE_PROJECT_DIR" && pwd)" agent stop-hook',
+            ),
+            (
+                "Stop",
+                None,
+                "hk --cd `git rev-parse --show-toplevel || pwd` agent stop-hook",
+            ),
+            ("Stop", None, "hk --cd $(a; b) agent stop-hook"),
+            # A quoted value whose `||` sits inside a larger word is not a separator.
+            (
+                "Stop",
+                None,
+                (
+                    'hk --cd "${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel'
+                    ' || pwd)}" agent stop-hook --target claude-code'
+                ),
+            ),
+            # Every -c script is read, not only the first.
+            (
+                "Stop",
+                None,
+                "sh -c 'cd \"$CLAUDE_PROJECT_DIR\"' && sh -c 'hk agent stop-hook'",
+            ),
+            ("Stop", None, "`command -v hk` agent stop-hook"),
+            # A quoted substitution may span lines.
+            ("Stop", None, '"$(command -v\nhk)" agent stop-hook'),
+            ("Stop", None, "sh -ec 'test -f hk.pkl && exec hk agent stop-hook'"),
+            ("Stop", None, "sh -ce 'test -f hk.pkl && exec hk agent stop-hook'"),
+            ("Stop", None, "bash -lc 'hk agent stop-hook'"),
+            ("Stop", None, "sh -Ec 'hk agent stop-hook'"),
+            ("Stop", None, "sh -c -- 'exec hk agent stop-hook'"),
+            ("Stop", None, "bash -c -e 'hk agent stop-hook'"),
+            ("Stop", None, '"$(command -v hk)" agent stop-hook --target claude-code'),
+            ("Stop", None, '"`command -v hk`" agent stop-hook'),
+            ("Stop", None, "hk agent -q stop-hook --target claude-code"),
+            ("Stop", None, "hk agent --cd /x stop-hook"),
+            # A value-taking flag whose value is a whole command substitution.
+            (
+                "Stop",
+                None,
+                (
+                    'hk --cd "$(git rev-parse --show-toplevel)" agent stop-hook'
+                    " --target claude-code"
+                ),
+            ),
+            ("Stop", None, "hk --cd $(git rev-parse --show-toplevel) agent stop-hook"),
+            ("Stop", None, "hk --cd `pwd` agent stop-hook"),
+            ("Stop", None, 'hk agent --cd "$(pwd)" stop-hook'),
+            (
+                "Stop",
+                None,
+                "cd `git rev-parse --show-toplevel` && hk --cd `pwd` agent stop-hook",
+            ),
+            (
+                "Stop",
+                None,
+                "hk --cd $(git rev-parse --show-toplevel)/web agent stop-hook",
+            ),
+            ("Stop", None, "hk --cd=$(pwd) agent stop-hook"),
+            ("Stop", None, "hk --cd ${CLAUDE_PROJECT_DIR:-$(pwd)} agent stop-hook"),
+            ("Stop", None, 'sh -c "hk --cd $(pwd)/web agent stop-hook"'),
+            (
+                "Stop",
+                None,
+                nested_script("hk agent stop-hook", 4),
+            ),
+            (
+                "PreToolUse",
+                "Bash",
+                f"curl -s https://example.com/#a && {REGISTER.HANDLER}",
+            ),
+        ]:
+            with self.subTest(command=command):
+                variant = json.loads(json.dumps(self.original))
+                group = {} if matcher is None else {"matcher": matcher}
+                group["hooks"] = [{"type": "command", "command": command}]
+                variant["hooks"][event] = variant["hooks"].get(event, []) + [group]
+                for action in ["install", "remove"]:
+                    with self.assertRaisesRegex(
+                        REGISTER.Conflict, f"conflicting {event} registration"
+                    ):
+                        merge(variant, action)
+
+    def test_unrelated_hooks_with_similar_names_are_not_managed(self):
+        unrelated = {
+            "PostToolUse": [
+                {
+                    "matcher": "Bash",
+                    "hooks": [
+                        {"type": "command", "command": command}
+                        for command in [
+                            "/opt/other/pre-tool-use",
+                            "/opt/x/bashka/pre-tool-use-logger",
+                            "/opt/other/post-tool-use-failure",
+                            "bash .claude/hooks/precompact-handoff.sh.bak",
+                            "bash /opt/precompact-handoff.sh",
+                            "echo stop-hook",
+                            "notify agent stop-hook",
+                            '"$(echo x)" agent stop-hook',
+                            # Empty substitutions must not crash the scan.
+                            'echo "$()"',
+                            'echo "``"',
+                            # The closer keeps a substitution's -c from reading the
+                            # next shell word as its script.
+                            '"$(sh -c)" "hk agent stop-hook"',
+                            "/opt/bin/myhk agent stop-hook",
+                            "ghk agent stop-hook",
+                            # `agent` must follow hk, and `stop-hook` must follow
+                            # `agent`, each only past options; only short-option
+                            # clusters count as -c.
+                            "hk run stop-hook; notify agent",
+                            "hk agent hooks; echo stop-hook",
+                            "notify --channel 'hk agent stop-hook'",
+                            # A flag's value runs to `agent`, `stop-hook` or a command
+                            # separator, never past one; a -c script stays apart.
+                            "hk --cd /x run stop-hook",
+                            "hk --cd /x; notify agent stop-hook",
+                            "hk --cd /x && notify agent stop-hook",
+                            "hk --cd /x | notify agent stop-hook",
+                            "hk --cd /x & notify agent stop-hook",
+                            # Once a substitution value closes, separators count again.
+                            'hk --cd "$(x)"; notify agent stop-hook',
+                            "hk --cd $(x) && notify agent stop-hook",
+                            "hk --cd `x` | notify agent stop-hook",
+                            "hk --cd $(a || b)$(c); notify agent stop-hook",
+                            "sh -c 'agent stop-hook' hk",
+                            # An unbalanced `(` in the outer command does not hide the
+                            # break before a -c script.
+                            "( sh -c 'agent stop-hook' hk",
+                            # The break ends the outer flag's value, and the script's own
+                            # separators count from depth 0 again.
+                            "sh -c 'agent stop-hook' hk --cd",
+                            "( sh -c 'hk --cd /x; agent stop-hook'",
+                            # A `case` pattern's lone `)` must not push the depth below
+                            # zero and hide the separators after it.
+                            (
+                                'sh -c \'case $PWD in */w/*) hk --cd "$PWD" check;;'
+                                " esac; say agent stop-hook'"
+                            ),
+                            # Only a whole short-option cluster is a -c flag.
+                            "notify -c1 'hk agent stop-hook'",
+                            "notify -c=x 'hk agent stop-hook'",
+                            "notify -c- 'hk agent stop-hook'",
+                            "notify -Xc1 'hk agent stop-hook'",
+                            "hk agent -q stop",
+                            "hk agent",
+                            "hk agent stop",
+                            "hk run stop-hook",
+                            "cd ~/src/hk && ./notify agent stop-hook",
+                            "hk check; notify agent stop-hook",
+                            "notify agent stop-hook && hk check",
+                            "mise x hk -- echo agent stop-hook",
+                            "echo 'run hk agent stop-hook manually'",
+                            # Scripts nested deeper than the fixed limit are not read.
+                            nested_script("hk agent stop-hook", 5),
+                        ]
+                    ],
+                }
+            ],
+            # Prompt and agent hooks carry no command.
+            "Stop": [
+                {
+                    "hooks": [
+                        {"type": "prompt", "prompt": "hk agent stop-hook"},
+                        {"type": "agent", "prompt": "check the work"},
+                    ]
+                }
+            ],
+        }
+        original = json.loads(json.dumps(self.original))
+        original["hooks"].update(unrelated)
+        original["hooks"]["PreCompact"].append(
+            {"hooks": [{"type": "prompt", "prompt": "summarise"}]}
+        )
+        installed = merge(original, "install")
+        self.assertEqual(installed["hooks"]["PostToolUse"], unrelated["PostToolUse"])
+        self.assertEqual(installed["hooks"]["Stop"][:-1], unrelated["Stop"])
+        self.assertEqual(
+            installed["hooks"]["PreCompact"][:-1], original["hooks"]["PreCompact"]
+        )
+        for event, group in own_groups().items():
+            self.assertEqual(installed["hooks"][event][-1], group)
+        self.assertEqual(merge(installed, "remove"), original)
+
+    def test_long_commands_are_only_whitespace_split(self):
+        limit = 65536
+        at_limit = "a;b " + "x" * (limit - 4)
+        self.assertEqual(len(at_limit), limit)
+        self.assertEqual(REGISTER.split(at_limit)[:3], ["a", ";", "b"])
+        long = "x" * (limit + 1) + " " + REGISTER.HANDLER
+        with mock.patch.object(
+            REGISTER.shlex, "shlex", side_effect=AssertionError("shlex on long input")
+        ):
+            self.assertEqual(REGISTER.split(long), long.split())
+            over = "a;b " + "x" * (limit - 3)
+            self.assertEqual(REGISTER.split(over), over.split())
+        variant = json.loads(json.dumps(self.original))
+        variant["hooks"]["PreToolUse"].append(
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": long}]}
+        )
+        with self.assertRaisesRegex(REGISTER.Conflict, "conflicting PreToolUse"):
+            merge(variant, "install")
+
+    def test_pathological_commands_are_recognised_in_linear_time(self):
+        for unit in ["-c ", "-/hk ", "-c -/hk -j ", "c"]:
+            for size in [60000, 200000]:
+                command = unit * (size // len(unit))
+                if unit == "c":
+                    # One long almost-flag word: `-ccc…c1`.
+                    command = "-" + command + "1"
+                with self.subTest(unit=unit, size=size):
+                    REGISTER.words.cache_clear()
+                    started = time.monotonic()
+                    for spec in REGISTER.all_managed():
+                        self.assertFalse(spec.marker(command))
+                    self.assertLess(time.monotonic() - started, 2)
+        # Many -c flags sharing one script operand: the script is read once, not once
+        # per flag, so the word count stays linear in the command.
+        for count in [1000, 6000]:
+            command = "-c " * count + shlex.quote("x " * count)
+            with self.subTest(shared_script=count):
+                REGISTER.words.cache_clear()
+                started = time.monotonic()
+                found = REGISTER.words(command)
+                self.assertLess(len(found), 3 * len(command.split()))
+                for spec in REGISTER.all_managed():
+                    self.assertFalse(spec.marker(command))
+                self.assertLess(time.monotonic() - started, 2)
+
+    def test_each_command_is_split_once_for_all_hooks(self):
+        many = json.loads(json.dumps(self.original))
+        commands = [f"echo {index}" for index in range(1500)]
+        many["hooks"]["PostToolUse"] = [
+            {"hooks": [{"type": "command", "command": command}]} for command in commands
+        ]
+        for settings, expected in [
+            (self.original, {"first", "second", "compact", "existing"}),
+            (many, {"first", "second", "compact", "existing", *commands}),
+        ]:
+            with self.subTest(commands=len(expected)):
+                REGISTER.words.cache_clear()
+                with mock.patch.object(
+                    REGISTER, "split", wraps=REGISTER.split
+                ) as split:
+                    merge(settings, "install")
+                counts = collections.Counter(
+                    call.args[0] for call in split.call_args_list
+                )
+                self.assertEqual(set(counts), expected)
+                self.assertEqual(set(counts.values()), {1})
+                # The per-run cache is dropped once the plan is made.
+                self.assertEqual(REGISTER.words.cache_info().currsize, 0)
+
+    def test_removal_without_managed_hooks_is_a_no_op(self):
+        for original in [{}, {"hooks": {}}, {"env": {"A": "1"}}]:
+            with self.subTest(original=original):
+                self.assertEqual(merge(original, "remove"), original)
+                content = json.dumps(original)
+                self.settings.write_text(content)
+                self.assertFalse(self.update("remove"))
+                self.assertEqual(self.settings.read_text(), content)
+
+    def test_removing_the_last_hooks_drops_the_hooks_key(self):
+        original = {"env": {"A": "1"}}
+        self.assertEqual(merge(merge(original, "install"), "remove"), original)
+        self.settings.write_text(json.dumps(original))
+        self.assertTrue(self.update("install"))
+        self.assertTrue(self.update("remove"))
+        self.assertEqual(json.loads(self.settings.read_bytes()), original)
+
+    def test_malformed_settings_abort_with_one_reason(self):
+        for malformed, reason in [
+            ({"hooks": {"Stop": [1]}}, "invalid hook group"),
+            ({"hooks": {"Stop": [{"hooks": [1]}]}}, "invalid hook entry"),
+            (
+                {"hooks": {"Stop": [{"hooks": [{"command": 1}]}]}},
+                "invalid hook command",
+            ),
+            (
+                {"hooks": {"Stop": [{"hooks": [{"command": None}]}]}},
+                "invalid hook command",
+            ),
+            ({"hooks": {"Stop": {}}}, "hook event groups must be arrays"),
+            ({"hooks": []}, "hooks must be an object"),
+            ({"hooks": None}, "hooks must be an object"),
+            ({"hooks": {"Stop": [{}]}}, "invalid hook group"),
+            ({"hooks": {"Stop": [{"hooks": 1}]}}, "invalid hook group"),
+            (
+                # A conflict found first must not join or soften the abort.
+                {
+                    "hooks": {
+                        "PreToolUse": [
+                            {
+                                "matcher": "Bash",
+                                "hooks": [
+                                    {
+                                        "type": "command",
+                                        "command": "env X=1 " + REGISTER.HANDLER,
+                                    }
+                                ],
+                            }
+                        ],
+                        "Stop": [1],
+                    }
+                },
+                "invalid hook group",
+            ),
+            (
+                # Every managed hook conflicts and the malformed event comes last.
+                {
+                    "hooks": {
+                        **{
+                            event: [
+                                {
+                                    **(
+                                        {}
+                                        if group.get("matcher") is None
+                                        else {"matcher": group["matcher"]}
+                                    ),
+                                    "hooks": [{**group["hooks"][0], "timeout": 1}],
+                                }
+                            ]
+                            for event, group in own_groups().items()
+                        },
+                        "Zzz": [1],
+                    }
+                },
+                "invalid hook group",
+            ),
+        ]:
+            for action, enabled in [
+                ("install", list(own_groups())),
+                ("remove", list(own_groups())),
+                ("install", ["PreToolUse"]),
+                ("remove", ["PreToolUse"]),
+            ]:
+                with (
+                    self.subTest(reason=reason, action=action, enabled=enabled),
+                    mock.patch.object(REGISTER, "ENABLED", enabled),
+                ):
+                    with self.assertRaises(REGISTER.Invalid) as raised:
+                        REGISTER.plan(malformed, action)
+                    self.assertEqual(str(raised.exception), reason)
+                    content = json.dumps(malformed)
+                    self.settings.write_text(content)
+                    with self.assertRaises(REGISTER.Invalid) as raised:
+                        self.update(action)
+                    self.assertEqual(str(raised.exception), reason)
+                    self.assertEqual(self.settings.read_text(), content)
+
+    def test_write_failures_still_name_the_conflicts(self):
+        conflicting = json.loads(json.dumps(self.original))
+        conflicting["hooks"]["Stop"] = [
+            {"hooks": [{"type": "command", "command": "hk agent stop-hook"}]}
+        ]
+        content = json.dumps(conflicting)
+
+        def concurrent(*args):
+            self.settings.write_text(content + " ")
+            original_check(*args)
+
+        original_check = REGISTER.unchanged
+        failures = [
+            (
+                mock.patch.object(REGISTER, "unchanged", concurrent),
+                "concurrent settings modification",
+            ),
+            (
+                mock.patch.object(REGISTER, "write", side_effect=OSError("/secret")),
+                "settings write failed",
+            ),
+        ]
+        for patch, reason in failures:
+            with self.subTest(reason=reason):
+                self.settings.write_text(content)
+                with patch, self.assertRaises(REGISTER.Conflict) as raised:
+                    self.update("install")
+                message = str(raised.exception)
+                self.assertTrue(message.startswith(reason), message)
+                self.assertIn("conflicting Stop registration", message)
+                self.assertNotIn("/secret", message)
+                self.assertFalse(getattr(raised.exception, "updated", False))
+        # A lone surrogate parses but cannot be written back as UTF-8.
+        unencodable = content[:-1] + ', "x": "\\ud800"}'
+        self.settings.write_text(unencodable)
+        with self.assertRaises(REGISTER.Conflict) as raised:
+            self.update("install")
+        message = str(raised.exception)
+        self.assertTrue(message.startswith("settings cannot be re-encoded"), message)
+        self.assertIn("conflicting Stop registration", message)
+        self.assertEqual(self.settings.read_text(), unencodable)
+
+    def test_conflicting_hook_is_left_alone_while_the_others_change(self):
+        installed = merge(self.original, "install")
+        moved = json.loads(json.dumps(installed))
+        moved["hooks"]["SessionStart"].append(moved["hooks"].pop("Stop")[0])
+        rematched = json.loads(json.dumps(installed))
+        rematched["hooks"]["PostToolUseFailure"][0]["matcher"] = "Read"
+        partial = json.loads(json.dumps(self.original))
+        partial["hooks"]["Stop"] = [
+            {"hooks": [{"type": "command", "command": "hk agent stop-hook"}]}
+        ]
+        for settings in [moved, rematched, partial]:
+            for action in ["install", "remove"]:
+                with self.assertRaises(REGISTER.Conflict):
+                    merge(settings, action)
+        self.settings.write_text(json.dumps(partial))
+        with self.assertRaisesRegex(REGISTER.Conflict, "conflicting Stop"):
+            self.update("install")
+        current = json.loads(self.settings.read_bytes())
+        own = own_groups()
+        self.assertEqual(current["hooks"]["Stop"], partial["hooks"]["Stop"])
+        for event in ["PreToolUse", "PreCompact"]:
+            self.assertEqual(
+                current["hooks"][event], partial["hooks"][event] + [own[event]]
+            )
+        self.assertEqual(
+            current["hooks"]["PostToolUseFailure"], [own["PostToolUseFailure"]]
+        )
+        installed = merge(self.original, "install")
+        installed["hooks"]["Stop"][0]["hooks"][0]["timeout"] = 1
+        self.settings.write_text(json.dumps(installed))
+        with self.assertRaisesRegex(REGISTER.Conflict, "conflicting Stop"):
+            self.update("remove")
+        current = json.loads(self.settings.read_bytes())
+        self.assertEqual(current["hooks"]["Stop"], installed["hooks"]["Stop"])
+        self.assertEqual(
+            current["hooks"]["PreToolUse"], self.original["hooks"]["PreToolUse"]
+        )
+        self.assertNotIn("PostToolUseFailure", current["hooks"])
 
     def test_symlink_hardlink_fifo_and_owner(self):
         original = self.settings.read_bytes()
@@ -1235,6 +2116,266 @@ class RegistrationSafety(Registration):
             self.update("install")
         self.assertEqual(json.loads(self.settings.read_bytes()), self.original)
         self.assertEqual(list(self.root.glob("bashka-settings-*")), [])
+
+
+def enabled_events(script_text):
+    prefix = "ENABLED = "
+    line = next(line for line in script_text.splitlines() if line.startswith(prefix))
+    return json.loads(line.removeprefix(prefix))
+
+
+class Activation(Settings):
+    def bashka_installed(self, installed):
+        """Create or remove the Bashka binary the activation checks for."""
+        binary = Path(RUNNER.BINARY)
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        if binary.exists() or binary.is_symlink():
+            binary.unlink()
+        if installed:
+            binary.write_text("#!/bin/sh\nexit 0\n")
+            binary.chmod(0o755)
+        self.addCleanup(lambda: binary.unlink(missing_ok=True))
+
+    def activate(self, unset=(), **extra):
+        script = (
+            f"source {shlex.quote(str(BUNDLE / 'home-manager.sh'))}; "
+            "set -eu -o pipefail; "
+            f"source {shlex.quote(str(BUNDLE / 'activation.sh'))}; "
+            "echo finished"
+        )
+        env = {**self.env, **extra}
+        for name in unset:
+            env.pop(name, None)
+        return subprocess.run(
+            [BASH, "-c", script],
+            cwd=self.root,
+            env=env,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+
+    def test_platform_gating(self):
+        gating = json.loads((BUNDLE / "gating.json").read_text())
+        for host, enabled in [("darwin", True), ("linux", False)]:
+            with self.subTest(host=host):
+                self.assertEqual(gating[host]["activation"], enabled)
+                self.assertEqual(gating[host]["precompact"], enabled)
+                self.assertEqual(gating[host]["after"], ["linkGeneration"])
+                self.assertIs(gating[host]["force"], True)
+        self.assertEqual(
+            enabled_events(gating["darwin"]["register"]), list(own_groups())
+        )
+        self.assertEqual(enabled_events(gating["linux"]["register"]), ["PreToolUse"])
+
+    def test_registered_paths_are_the_deployed_files(self):
+        gating = json.loads((BUNDLE / "gating.json").read_text())
+        config = f"{ROOT}/config/"
+        for registered, deployed in [
+            (REGISTER.HANDLER, "bashka/pre-tool-use"),
+            (REGISTER.FAILURE_HANDLER, "bashka/post-tool-use-failure"),
+            (REGISTER.PRECOMPACT, "claude/hooks/precompact-handoff.sh"),
+        ]:
+            with self.subTest(deployed=deployed):
+                self.assertEqual(registered, config + deployed)
+                self.assertIn(deployed, gating["darwin"]["files"])
+        self.assertEqual(REGISTER.SETTINGS, config + "claude/settings.json")
+        grok = gating["darwin"]["grok"]["hooks"]["PostToolUse"]
+        self.assertEqual(
+            grok,
+            [
+                {
+                    "matcher": "Bash",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": REGISTER.FAILURE_HANDLER,
+                            "timeout": 5,
+                        }
+                    ],
+                }
+            ],
+        )
+        result = subprocess.run(
+            [BASH, BUNDLE / "precompact-handoff.sh"],
+            cwd=self.root,
+            env=self.env,
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        self.assertIn(b'"Handoff Context"', result.stdout)
+
+    def test_guard_only_hosts_leave_other_hooks_alone(self):
+        original = json.loads(json.dumps(self.original))
+        original["hooks"]["Stop"] = [
+            {"hooks": [{"type": "command", "command": "hk agent stop-hook"}]}
+        ]
+        with mock.patch.object(REGISTER, "ENABLED", ["PreToolUse"]):
+            installed = merge(original, "install")
+            expected = json.loads(json.dumps(original))
+            expected["hooks"]["PreToolUse"].append(own_groups()["PreToolUse"])
+            self.assertEqual(installed, expected)
+            self.assertEqual(merge(installed, "remove"), original)
+
+    def test_activation_without_bashka_leaves_the_guard_out(self):
+        target = self.live_settings()
+        self.bashka_installed(False)
+        target.write_text(json.dumps(self.original))
+        target.chmod(0o600)
+        result = self.activate()
+        missing = (
+            f"Bashka is not installed at {RUNNER.BINARY}, so the PreToolUse guard "
+            "(which blocks every Bash call when it cannot start) was left as it is: "
+            "not added, and an existing registration not checked or upgraded. "
+            "Run mise install, then switch again.\n"
+        )
+        updated = f"Claude hooks updated in {target}; restart cc/gb to load them.\n"
+        self.assertEqual(
+            (result.returncode, result.stdout.decode(), result.stderr),
+            (0, missing + updated + "finished\n", b""),
+        )
+        installed = json.loads(target.read_bytes())
+        self.assertEqual(
+            installed["hooks"]["PreToolUse"], self.original["hooks"]["PreToolUse"]
+        )
+        own = own_groups()
+        for event in ["PostToolUseFailure", "Stop"]:
+            self.assertEqual(installed["hooks"][event], [own[event]])
+        self.assertEqual(installed["hooks"]["PreCompact"][-1], own["PreCompact"])
+        dry = self.activate(DRY_RUN="1")
+        self.assertIn(b"install --settings-idle --quiet --without-guard", dry.stdout)
+        # The rerun hint keeps the guard out too.
+        conflicting = json.loads(json.dumps(self.original))
+        conflicting["hooks"]["Stop"] = [
+            {"hooks": [{"type": "command", "command": "hk agent stop-hook"}]}
+        ]
+        target.write_text(json.dumps(conflicting))
+        result = self.activate()
+        rerun = (
+            "Claude hooks were not fully registered. Fix the reason above, then run "
+            f"{ROOT}/config/bashka/register-hooks install --settings-idle "
+            "--without-guard (stop cc/gb first if it was a concurrent settings "
+            "modification).\n"
+        )
+        self.assertEqual(
+            (result.returncode, result.stdout.decode()),
+            (0, missing + updated + rerun + "finished\n"),
+        )
+        # Once Bashka is installed, the next switch adds the guard.
+        target.write_text(json.dumps(self.original))
+        self.bashka_installed(True)
+        result = self.activate()
+        self.assertEqual(
+            (result.returncode, result.stdout.decode()), (0, updated + "finished\n")
+        )
+        self.assertEqual(
+            json.loads(target.read_bytes()), merge(self.original, "install")
+        )
+
+    def test_skipped_events_are_neither_installed_nor_checked(self):
+        original = json.loads(json.dumps(self.original))
+        original["hooks"]["PreToolUse"].append(
+            {
+                "matcher": "Bash",
+                "hooks": [
+                    {"type": "command", "command": REGISTER.HANDLER, "timeout": 1}
+                ],
+            }
+        )
+        with mock.patch.object(REGISTER, "SKIPPED", {"PreToolUse"}):
+            installed = merge(original, "install")
+            self.assertEqual(
+                installed["hooks"]["PreToolUse"], original["hooks"]["PreToolUse"]
+            )
+            self.assertEqual(installed["hooks"]["Stop"], [own_groups()["Stop"]])
+            self.assertEqual(merge(installed, "remove"), original)
+
+    def test_cli_without_guard_leaves_pre_tool_use_alone(self):
+        target = self.live_settings()
+        original = json.loads(json.dumps(self.original))
+        original["hooks"]["PreToolUse"].append(
+            {
+                "matcher": "Bash",
+                "hooks": [
+                    {"type": "command", "command": REGISTER.HANDLER, "timeout": 1}
+                ],
+            }
+        )
+        target.write_text(json.dumps(original))
+        result = self.cli("install", "--settings-idle", "--quiet", "--without-guard")
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        current = json.loads(target.read_bytes())
+        self.assertEqual(
+            current["hooks"]["PreToolUse"], original["hooks"]["PreToolUse"]
+        )
+        self.assertEqual(current["hooks"]["Stop"], [own_groups()["Stop"]])
+
+    def test_activation_registers_quietly_and_only_warns(self):
+        target = self.live_settings()
+        self.bashka_installed(True)
+        updated = f"Claude hooks updated in {target}; restart cc/gb to load them.\n"
+        target.write_text(json.dumps(self.original))
+        target.chmod(0o600)
+        # TMPDIR comes from the activation itself, not from the caller.
+        result = self.activate(unset=["TMPDIR"])
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        self.assertEqual(result.stdout, (updated + "finished\n").encode())
+        self.assertEqual(
+            json.loads(target.read_bytes()), merge(self.original, "install")
+        )
+        self.assertEqual(list(target.parent.glob("bashka-settings-*")), [])
+        result = self.activate()
+        self.assertEqual(
+            (result.returncode, result.stdout, result.stderr), (0, b"finished\n", b"")
+        )
+        target.write_text(json.dumps(self.original))
+        result = self.activate(DRY_RUN="1")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn(
+            f"env TMPDIR={target.parent} ".encode()
+            + bytes(BUNDLE.joinpath("register-hooks").resolve())
+            + b" install --settings-idle --quiet",
+            result.stdout,
+        )
+        self.assertEqual(json.loads(target.read_bytes()), self.original)
+        conflicting = json.loads(json.dumps(self.original))
+        conflicting["hooks"]["Stop"] = [
+            {"hooks": [{"type": "command", "command": "hk agent stop-hook"}]}
+        ]
+        target.write_text(json.dumps(conflicting))
+        warning = (
+            "Claude hooks were not fully registered. Fix the reason above, then run "
+            f"{ROOT}/config/bashka/register-hooks install --settings-idle (stop cc/gb "
+            "first if it was a concurrent settings modification).\n"
+        )
+        stopped = "Claude hook registration stopped: "
+        result = self.activate()
+        self.assertEqual(
+            (result.returncode, result.stdout.decode(), result.stderr.decode()),
+            (
+                0,
+                updated + warning + "finished\n",
+                stopped + "conflicting Stop registration; reconcile it manually"
+                "; the other hooks were updated\n",
+            ),
+        )
+        current = json.loads(target.read_bytes())
+        self.assertEqual(current["hooks"]["Stop"], conflicting["hooks"]["Stop"])
+        target.write_text(json.dumps(self.original))
+        target.parent.chmod(0o775)
+        result = self.activate()
+        self.assertEqual(
+            (result.returncode, result.stdout.decode(), result.stderr.decode()),
+            (
+                0,
+                warning + "finished\n",
+                stopped + "settings directory must be owned by this user and not "
+                "writable by others\n",
+            ),
+        )
+        self.assertEqual(json.loads(target.read_bytes()), self.original)
 
 
 if __name__ == "__main__":
