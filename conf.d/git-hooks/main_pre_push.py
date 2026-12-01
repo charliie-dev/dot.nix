@@ -5,7 +5,8 @@ when every commit it adds along the branch's first-parent line is a merge commit
 local `git merge --no-ff <branch>`, or a merge made on GitHub and pulled. Commits made
 directly on main, fast-forward merges, deleting the branch and rewriting it (force
 push) are refused. Creating the branch on a remote that does not have it yet (a new
-repository's first push) passes.
+repository's first push) passes, and so do commits already on another remote's main
+or master (syncing a fork from upstream, mirroring to a second remote).
 
 Scope: one client-side hook. `git push --no-verify`, a remote API, or another clone
 without this hook skip it; branch protection on the server is the hard guarantee.
@@ -53,6 +54,19 @@ def check(remote, local_ref, local_oid, remote_ref, remote_oid):
         raise Refused(f"the push rewrites {remote}/{branch} (force push)")
     if ancestor != 0:
         raise Refused(f"cannot compare {local_ref} with {remote}/{branch}")
+    published = git(
+        "for-each-ref",
+        "--format=%(refname)",
+        "refs/remotes/*/main",
+        "refs/remotes/*/master",
+    )
+    if published.returncode != 0:
+        raise Refused("cannot list the other remotes' main and master")
+    others = [
+        ref
+        for ref in published.stdout.splitlines()
+        if not ref.startswith(f"refs/remotes/{remote}/")
+    ]
     direct = git(
         "rev-list",
         "--first-parent",
@@ -60,6 +74,7 @@ def check(remote, local_ref, local_oid, remote_ref, remote_oid):
         "--format=%h %s",
         "--no-commit-header",
         f"{remote_oid}..{local_oid}",
+        *(["--not", *others] if others else []),
     )
     if direct.returncode != 0:
         raise Refused(f"cannot list the commits pushed to {remote}/{branch}")
