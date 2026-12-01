@@ -217,11 +217,9 @@ REMOTE_READ = {
     "du",
     "free",
     "uptime",
-    "hostname",
     "uname",
     "id",
     "whoami",
-    "date",
     "ps",
     "pgrep",
     "ss",
@@ -230,11 +228,8 @@ REMOTE_READ = {
     "lscpu",
     "lsof",
     "cut",
-    "sort",
-    "uniq",
     "tr",
     "jq",
-    "yq",
     "echo",
     "printf",
     "true",
@@ -275,13 +270,9 @@ REMOTE_READ = {
     "last",
     "w",
     "who",
-    "dmesg",
     "vmstat",
     "iostat",
     "top",
-    "awk",
-    "gawk",
-    "mawk",
     "set",
     "shopt",
     "trap",
@@ -305,8 +296,91 @@ REMOTE_READ = {
     "findmnt",
     "blkid",
     "lsmod",
-    "sysctl",
 }
+# awk programs that run commands or write through redirects or pipes.
+AWK_WRITE = re.compile(r"system\s*\(|\|\s*getline|\b(print|printf)\b[^;}]*[>|]")
+# Global options of verb-first cloud CLIs whose next word is a value, not a verb.
+CLOUD_VALUE_OPTIONS = {
+    "--project",
+    "--account",
+    "--configuration",
+    "--format",
+    "--region",
+    "--zone",
+    "--location",
+    "--impersonate-service-account",
+    "--billing-project",
+    "--verbosity",
+    "--flags-file",
+    "--filter",
+    "--sort-by",
+    "--limit",
+    "--page-size",
+    "--subscription",
+    "--resource-group",
+    "--output",
+    "--query",
+    "--name",
+    "-g",
+    "-o",
+    "-n",
+    "-l",
+}
+RSYNC_SHORT_VALUES = set("efTBM")
+RSYNC_LONG_VALUES = {
+    "--exclude",
+    "--include",
+    "--filter",
+    "--exclude-from",
+    "--include-from",
+    "--files-from",
+    "--rsh",
+    "--rsync-path",
+    "--log-file",
+    "--log-file-format",
+    "--backup-dir",
+    "--suffix",
+    "--chmod",
+    "--chown",
+    "--usermap",
+    "--groupmap",
+    "--partial-dir",
+    "--temp-dir",
+    "--compare-dest",
+    "--copy-dest",
+    "--link-dest",
+    "--timeout",
+    "--contimeout",
+    "--port",
+    "--address",
+    "--bwlimit",
+    "--max-size",
+    "--min-size",
+    "--max-delete",
+    "--out-format",
+    "--password-file",
+    "--info",
+    "--debug",
+    "--block-size",
+    "--remote-option",
+    "--sockopts",
+    "--modify-window",
+    "--skip-compress",
+    "--iconv",
+    "--checksum-choice",
+    "--compress-choice",
+    "--compress-level",
+    "--max-alloc",
+    "--outbuf",
+    "--stop-after",
+    "--stop-at",
+    "--write-batch",
+    "--only-write-batch",
+    "--read-batch",
+    "--protocol",
+}
+# A -c script that is built at run time, so it cannot be checked.
+DYNAMIC = object()
 
 
 class Decisions:
@@ -438,13 +512,21 @@ class Shell:
             for child in node.children:
                 yield from self.nested_substitutions(child, data)
             return
+        # A subshell and each pipeline stage run in a child shell, so a cd inside does
+        # not move the commands that follow. The consumer handles each yielded command
+        # before the generator resumes, so restoring after the children is in order.
+        saved = self.cwd
         for child in node.children:
             yield from self.commands(child, data)
+        if kind in {"subshell", "pipeline"}:
+            self.cwd = saved
 
     def nested_substitutions(self, node, data):
         if node.type in {"command_substitution", "process_substitution"}:
+            saved = self.cwd
             for child in node.children:
                 yield from self.commands(child, data)
+            self.cwd = saved
             return
         for child in node.children:
             yield from self.nested_substitutions(child, data)
@@ -518,7 +600,10 @@ class Shell:
             return
         if base in SHELLS:
             code = shell_code(args)
-            if code is None and self.has_stdin(redirects, data):
+            if code is DYNAMIC:
+                self.decisions.ask(f"{base} -c runs code built at run time")
+                code = None
+            elif code is None and self.has_stdin(redirects, data):
                 code = self.heredoc_body(redirects, data)
             self.nested(code, words_seen)
         elif base == "eval" and args and all(a is not None for a in args):
@@ -552,7 +637,8 @@ class Shell:
 
     def change_directory(self, args):
         target = next((a for a in args if a is None or not a.startswith("-")), None)
-        if target is None and args and args[-1] is None:
+        if args[-1:] == ["-"] or (target is None and args and args[-1] is None):
+            # cd - returns to $OLDPWD, which is not tracked.
             self.cwd = None
         elif target is None:
             self.cwd = HOME
@@ -591,9 +677,9 @@ class Shell:
     # -- H1: prod over ssh, scp/rsync, script arguments --------------------------------
 
     def ssh(self, args, redirects, data, words_seen):
-        if SSH_NO_SESSION & {a for a in args if a is not None}:
+        host, remote, dynamic, no_session = ssh_target(args)
+        if no_session:
             return
-        host, remote, dynamic = ssh_target(args)
         prod_hosts = self.targets.get("ssh_hosts", [])
         if host is None:
             if not dynamic:
@@ -637,7 +723,10 @@ class Shell:
         remote_check.script(command)
 
     def copy_to_host(self, base, args):
-        operands = positional(args, SCP_VALUE_OPTIONS if base == "scp" else set())
+        if base == "scp":
+            operands = positional(args, SCP_VALUE_OPTIONS)
+        else:
+            operands = positional(args, RSYNC_SHORT_VALUES, RSYNC_LONG_VALUES)
         if len(operands) < 2:
             return
         destination = operands[-1]
@@ -978,12 +1067,71 @@ class Remote:
         flags = {a for a in args if a is not None}
         if base in REMOTE_READ:
             return True
+        if None in args and base in {
+            "sort",
+            "uniq",
+            "sysctl",
+            "hostname",
+            "date",
+            "yq",
+            "dmesg",
+            "awk",
+            "gawk",
+            "mawk",
+            "nawk",
+        }:
+            # The rules below read every argument; a run-time word could be a write flag.
+            return False
+        if base == "sort":
+            return not any(
+                a == "--output" or a.startswith("--output=") or short_has(a, "o")
+                for a in args
+            )
+        if base == "uniq":
+            return len(positional(args, set("fsw"))) <= 1
+        if base == "sysctl":
+            return not any(
+                a in {"--write", "--load", "--system"}
+                or short_has(a, "wp")
+                or ("=" in a and not a.startswith("-"))
+                for a in args
+            )
+        if base == "hostname":
+            return not positional(args, set()) and not (
+                {"-F", "--file", "-b", "--boot"} & flags
+            )
+        if base == "date":
+            values = positional(args, set("rdf"), {"--date", "--reference", "--file"})
+            return not any(
+                a == "--set" or a.startswith("--set=") or short_has(a, "s")
+                for a in args
+            ) and all(v.startswith("+") for v in values)
+        if base == "yq":
+            return not any(a == "--inplace" or short_has(a, "i") for a in args)
+        if base == "dmesg":
+            return not any(
+                a
+                in {
+                    "--clear",
+                    "--read-clear",
+                    "--console-off",
+                    "--console-on",
+                    "--console-level",
+                }
+                or short_has(a, "CcDEn")
+                for a in args
+            )
+        if base in {"awk", "gawk", "mawk", "nawk"}:
+            return not (
+                {"-f", "--file", "-i", "--include"} & flags
+                or any(AWK_WRITE.search(a) for a in args)
+            )
         if base == "ssh":
             # A hop from the prod host to another host runs there; only a hop to another
             # prod host is checked again.
-            if SSH_NO_SESSION & flags:
+            host, remote, dynamic, no_session = ssh_target(args)
+            if no_session:
                 return True
-            host, remote, dynamic = ssh_target(args)
             prod_hosts = self.shell.targets.get("ssh_hosts", [])
             if dynamic:
                 # A loop variable host resolves to the prod names written in the script.
@@ -1003,7 +1151,7 @@ class Remote:
             return True
         if base in SHELLS:
             code = shell_code(args)
-            if code is not None:
+            if isinstance(code, str):
                 self.script(code)
                 return True
             return False
@@ -1323,6 +1471,9 @@ def unwrap(words):
         index += 1
         if base not in WRAPPERS:
             return value, words[index:]
+        if base == "command" and words[index : index + 1] in (["-v"], ["-V"]):
+            # command -v/-V only looks a name up; it runs nothing.
+            return None, []
         skip_positional = POSITIONAL_PREFIX.get(base, 0)
         operands = WRAPPER_OPERANDS.get(base, set())
         while index < len(words):
@@ -1351,15 +1502,31 @@ def unwrap(words):
 
 
 def shell_code(args):
-    """The static -c script of a shell call, if any."""
-    for index, arg in enumerate(args):
+    """The -c script of a shell call: its text, DYNAMIC, or None without -c.
+
+    Options are skipped with their values (-o pipefail, -euo pipefail, --rcfile f), so
+    the script is the first operand once -c has been seen.
+    """
+    index, command = 0, False
+    while index < len(args):
+        arg = args[index]
         if arg is None:
-            return None
-        if not arg.startswith("-"):
-            return None
-        if not arg.startswith("--") and "c" in arg[1:]:
-            return args[index + 1] if index + 1 < len(args) else None
-    return None
+            return DYNAMIC if command else None
+        if arg in {"--", "-"}:
+            index += 1
+            break
+        if arg.startswith("--"):
+            index += 2 if arg in {"--rcfile", "--init-file"} else 1
+            continue
+        if arg[:1] in {"-", "+"} and len(arg) > 1:
+            letters = arg[1:]
+            command |= "c" in letters
+            index += 2 if letters[-1] in {"o", "O"} else 1
+            continue
+        break
+    if not command or index >= len(args):
+        return None
+    return DYNAMIC if args[index] is None else args[index]
 
 
 def reads_stdin_script(command):
@@ -1401,7 +1568,12 @@ def git_parts(args, cwd):
 
 
 def git_discard(sub, rest, flags):
-    if sub == "checkout" and ({"--", "-f", "--force", "."} & flags):
+    # Any operand may be a path (git checkout src/foo.py discards its changes); with a
+    # branch operand the snapshot is only an unused ref.
+    if sub == "checkout" and (
+        {"--", "-f", "--force", "."} & flags
+        or any(a is None or not a.startswith("-") for a in rest)
+    ):
         return "checkout"
     if sub == "restore":
         staged_only = {"--staged", "-S"} & flags and not {"--worktree", "-W"} & flags
@@ -1414,51 +1586,76 @@ def git_discard(sub, rest, flags):
 
 
 def ssh_target(args):
-    """(host, remote words, host was dynamic) of ssh arguments."""
-    index = 0
+    """(host, remote words, host was dynamic, no session) of ssh arguments.
+
+    No session means an option before the host queries configuration or a control
+    master (-G, -V, -O, -Q) instead of connecting; options in the remote command,
+    such as wget -O, do not count.
+    """
+    index, no_session = 0, False
     while index < len(args):
         value = args[index]
         if value is None:
             # A run-time word is taken as the host, so its remote command is still read.
-            return None, args[index + 1 :], True
+            return None, args[index + 1 :], True, no_session
         if value == "--":
             index += 1
             break
         if value.startswith("-") and len(value) > 1:
             option = value[1:]
+            no_session |= value in SSH_NO_SESSION or bool(set(option) & {"G", "V"})
             takes = False
             for position, letter in enumerate(option):
                 if letter in SSH_VALUE_OPTIONS:
+                    no_session |= letter in {"O", "Q"}
                     takes = position == len(option) - 1
                     break
             index += 2 if takes else 1
             continue
         break
     if index >= len(args):
-        return None, [], False
-    return args[index].rsplit("@", 1)[-1], args[index + 1 :], False
+        return None, [], False, no_session
+    return args[index].rsplit("@", 1)[-1], args[index + 1 :], False, no_session
 
 
-def positional(args, value_options):
+def positional(args, value_options, long_values=frozenset()):
+    """Operands, skipping options and the values of the listed value options."""
     found, index = [], 0
     while index < len(args):
         value = args[index]
         if value is not None and value.startswith("-") and len(value) > 1:
-            index += (
-                2 if value[-1] in value_options and not value.startswith("--") else 1
-            )
+            if value.startswith("--"):
+                index += 2 if value in long_values else 1
+            else:
+                index += 2 if value[-1] in value_options else 1
             continue
         found.append(value)
         index += 1
     return found
 
 
+def short_has(word, letters):
+    """A short-option word (-uo, -ofile) whose letters include one of letters."""
+    return (
+        word is not None
+        and word.startswith("-")
+        and not word.startswith("--")
+        and len(word) > 1
+        and any(letter in word[1:] for letter in letters)
+    )
+
+
 def first_verb(args):
     """The first mutating verb before any read verb in verb-first cloud CLIs."""
+    skip = False
     for arg in args:
+        if skip:
+            skip = False
+            continue
         if arg is None:
             return None
         if arg.startswith("-"):
+            skip = arg in CLOUD_VALUE_OPTIONS
             continue
         if arg in READ_VERBS or arg.startswith(
             ("get-", "list-", "describe-", "print-")
@@ -1517,6 +1714,12 @@ def snapshot(repo, operation, stamp, decisions):
         )
 
     if git("rev-parse", "--is-inside-work-tree").returncode != 0:
+        # Either the tracked directory is wrong or git will fail anyway; asking is
+        # cheap, a discard without a snapshot is not.
+        decisions.ask(
+            f"{repo} is not a git work tree, so nothing was snapshotted before "
+            f"git {operation}"
+        )
         return
     if operation.startswith("stash"):
         listed = git("stash", "list", "--format=%H")

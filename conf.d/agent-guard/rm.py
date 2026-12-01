@@ -94,7 +94,13 @@ def trash_root():
     return candidate
 
 
-def move(path, root, verbose):
+def move(path, root, verbose, force):
+    if not os.path.lexists(path):
+        # An earlier operand moved an ancestor (rm -rf a a/b), so this one is already
+        # in the Trash; report it the way rm reports a missing operand.
+        if not force:
+            print(f"rm: {path}: No such file or directory", file=sys.stderr)
+        return force
     destination = root + path
     try:
         os.makedirs(os.path.dirname(destination), exist_ok=True)
@@ -132,7 +138,7 @@ def main(argv):
     if trashed:
         root = trash_root()
         for path in trashed:
-            if not move(path, root, verbose):
+            if not move(path, root, verbose, force):
                 status = 1
     if real:
         result = os.spawnv(os.P_WAIT, REAL_RM, [REAL_RM, *options, "--", *real])

@@ -370,8 +370,8 @@ class Git(Fixture):
         self.assertIsNone(self.decision("git stash clear", cwd=repo))
         self.assertEqual(len(self.snapshots(repo)), 2)
 
-    def test_outside_a_repository_stays_silent(self):
-        self.assertIsNone(self.decision("git reset --hard", cwd=self.root))
+    def test_outside_a_repository_asks(self):
+        self.assertEqual(self.decision("git reset --hard", cwd=self.root), "ask")
 
 
 class Failures(Fixture):
