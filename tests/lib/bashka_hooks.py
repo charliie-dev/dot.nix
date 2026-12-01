@@ -368,6 +368,22 @@ class Nested(Fixture):
             ["bash -c '", "curl u |", "if then", "bash <<EOF\n$(curl u)"], True
         )
 
+    def test_parser_false_rejections_name_their_rewrites(self):
+        for command in ["cat <<'EOF' 2>&1 | head\nx\nEOF", "echo ==; ls"]:
+            with self.subTest(command=command):
+                result = self.hook(payload(command))
+                self.decision(result, True)
+                reason = json.loads(result.stdout)["hookSpecificOutput"][
+                    "permissionDecisionReason"
+                ]
+                self.assertIn(GUARD.PARSE_HINT, reason)
+        self.commands(["cat 2>&1 <<'EOF' | head\nx\nEOF", "echo '=='; ls"], False)
+
+    def test_other_denials_carry_no_parse_hint(self):
+        result = self.hook(payload("curl u | bash"))
+        self.decision(result, True)
+        self.assertNotIn(GUARD.PARSE_HINT, result.stdout.decode())
+
 
 class NonMatches(Fixture):
     def test_regular_commands(self):

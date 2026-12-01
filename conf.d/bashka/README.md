@@ -24,6 +24,10 @@ of harmless fixtures, never to choose an execution path.
 
 Nonmatches produce no output. Malformed JSON, conflicting aliases, truncated
 input, syntax errors, and controlled resource failures produce a valid deny.
+A syntax-error deny also names the valid Bash that tree-sitter-bash 0.25.1 rejects
+and its rewrite: a redirect after a heredoc on a pipeline line
+(tree-sitter/tree-sitter-bash#350), a bare `==` word, and parentheses inside
+`${var:+...}`.
 ANSI-C quoting in executable names and static shell/eval code is rejected rather
 than decoded; ordinary ANSI-C-quoted arguments to commands such as printf pass.
 Claude snake_case and Grok camelCase fields are supported together, including

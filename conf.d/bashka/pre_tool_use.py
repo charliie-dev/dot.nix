@@ -38,6 +38,16 @@ GIT_FALSE = {"false", "no", "off", "0", ""}
 GIT_NO_SIGN_FLAGS = {"--no-gpg-sign", "--no-sign"}
 GIT_CONFIG_UNSET = {"--unset", "--unset-all", "unset"}
 SIGNING_AGENT = "gui/$(id -u)/org.nix-community.home.ssh-signing-agent"
+PARSE_FAILURE = "shell syntax could not be parsed completely"
+# tree-sitter-bash 0.25.1 rejects these valid forms; most refused transcript commands
+# were one of them, and the installer text alone gave the agent no way forward.
+PARSE_HINT = (
+    "The parser rejects some valid Bash: write redirects before a heredoc "
+    "(cmd 2>&1 <<'EOF' | head, not cmd <<'EOF' 2>&1 | head), quote a bare == "
+    "(echo '=='), and keep parentheses out of ${var:+...} words; or save a long "
+    "script with the Write tool and run that file. If the command itself is "
+    "malformed (unbalanced quotes, backticks inside double quotes), fix it instead."
+)
 
 
 class Deny(Exception):
@@ -343,7 +353,7 @@ class Classifier:
         tree = self.parser.parse(read, progress_callback=self.budget.progress)
         self.budget.check()
         if tree is None or tree.root_node.has_error:
-            raise Deny("shell syntax could not be parsed completely")
+            raise Deny(PARSE_FAILURE)
         info = self.visit(tree.root_node, source, 0)
         if not nested:
             self.check_git(tree.root_node)
@@ -546,9 +556,10 @@ def alarm(_signum, _frame):
 
 
 def emit_deny(reason):
+    hint = PARSE_HINT + " " if reason == PARSE_FAILURE else ""
     emit(
         f"Bashka guard: {reason}. The original command was not approved or rewritten. "
-        f"Only for an authorized Bash-compatible installation, explicitly retry the download piped to {shlex.quote(ENTRY)} "
+        f"{hint}Only for an authorized Bash-compatible installation, explicitly retry the download piped to {shlex.quote(ENTRY)} "
         "with installer arguments only. This entry EXECUTES allowed scripts; it is not a read-only checker. "
         "For read-only analysis, download without execution and inspect/check the saved content instead. "
         "GREEN/NEUTRAL may proceed; RED, stronger gates, and errors stop. "
