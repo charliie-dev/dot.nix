@@ -1406,10 +1406,9 @@ class Remote:
             return False
         if base in {".", "source"}:
             return bool(args) and args[0] is not None and args[0].startswith("/etc/")
-        if base == "sed":
-            return not any(
-                a is None or a.startswith(("-i", "--in-place")) for a in args
-            )
+        # sed, curl, wget, openssl and kubectl have write forms hidden in option clusters
+        # and scripts (sed -ri, sed 'w f', curl -fsSLo f, openssl -out, kubectl auth
+        # reconcile); on a prod host they always ask instead of being parsed.
         if base == "find":
             return not (
                 {
@@ -1489,23 +1488,6 @@ class Remote:
                     "stats",
                     None,
                 }
-            )
-        if base == "kubectl":
-            return sub in {
-                "get",
-                "describe",
-                "logs",
-                "top",
-                "explain",
-                "api-resources",
-                "api-versions",
-                "version",
-                "cluster-info",
-                "diff",
-                "auth",
-            } or (
-                sub == "config"
-                and operands[1:2] in (["view"], ["get-contexts"], ["current-context"])
             )
         if base == "git":
             _repo, git_sub, rest = git_parts(args, "/")
@@ -1608,27 +1590,6 @@ class Remote:
                 }
                 and "-write" not in flags
             )
-        if base == "curl":
-            outputs = [
-                args[index + 1] if index + 1 < len(args) else None
-                for index, a in enumerate(args)
-                if a in {"-o", "--output"}
-            ]
-            return (
-                _method(args) in {None, "GET", "HEAD"}
-                and all(o is not None and o.startswith("/dev/") for o in outputs)
-                and not any(
-                    a is not None
-                    and (
-                        a in CURL_DATA
-                        or a in {"-O", "--remote-name"}
-                        or a.startswith(
-                            ("--data", "--json", "--form", "--upload-file", "--output=")
-                        )
-                    )
-                    for a in args
-                )
-            )
         if base == "mise":
             return sub in {
                 "which",
@@ -1658,23 +1619,12 @@ class Remote:
                 ["version"],
                 [],
             )
-        if base == "wget":
-            return (
-                "--spider" in flags
-                or "-O-" in flags
-                or (
-                    "-O" in args
-                    and args[args.index("-O") + 1 : args.index("-O") + 2] == ["-"]
-                )
-            )
         if base in {"crontab"}:
             return flags == {"-l"}
         if base in {"dpkg", "rpm"}:
             return bool({"-l", "-s", "-L", "-q", "-qa", "--list", "--status"} & flags)
         if base in {"apt", "apt-cache"}:
             return sub in {"list", "show", "search", "policy", "depends", "rdepends"}
-        if base == "openssl":
-            return sub in {"x509", "s_client", "version", "verify", "crl", "dgst"}
         if base in {
             "timedatectl",
             "hostnamectl",
@@ -1687,15 +1637,6 @@ class Remote:
         if base in {"env", "printenv"}:
             return False
         return False
-
-
-def _method(args):
-    for index, arg in enumerate(args):
-        if arg in {"-X", "--request"} and index + 1 < len(args):
-            return (args[index + 1] or "").upper()
-        if arg is not None and arg.startswith("-X") and len(arg) > 2:
-            return arg[2:].upper()
-    return None
 
 
 def short_cluster(word, letter):
@@ -1958,7 +1899,8 @@ def first_verb(args):
 def pip_adds(args):
     """True unless every input comes from -r/-c requirement or constraint files."""
     index = 0
-    rest = args[1:] if args[:1] == ["install"] else args
+    # Options may come before install (pip -q install -r requirements.txt).
+    rest = args[args.index("install") + 1 :] if "install" in args else args
     while index < len(rest):
         value = rest[index]
         if value is None:

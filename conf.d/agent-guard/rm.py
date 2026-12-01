@@ -65,20 +65,22 @@ def parse(argv):
     return recursive, force, verbose, options, operands
 
 
-def exempt(path, follow):
-    """Scratch, regenerable and already-trashed paths are removed for real.
+def physical(operand):
+    """The operand's location with its parent's symlinks and .. resolved the way the
+    kernel does; normpath would drop link/.. textually and name another directory. The
+    last component is kept, so a symlink operand stays the link itself."""
+    joined = os.path.join(os.getcwd(), operand).rstrip("/") or "/"
+    return os.path.join(
+        os.path.realpath(os.path.dirname(joined)), os.path.basename(joined)
+    )
 
-    Only the resolved location counts (parent symlinks followed, the operand itself
-    kept), so a link in scratch or node_modules that points into a project does not
-    make the project deletable. With a trailing slash (follow) rm follows a symlink
-    operand too, so the whole path is resolved.
+
+def exempt(real):
+    """Scratch, regenerable and already-trashed locations are removed for real.
+
+    Only the resolved location counts, so a link in scratch or node_modules that
+    points into a project does not make the project deletable.
     """
-    if follow:
-        real = os.path.realpath(path)
-    else:
-        real = os.path.join(
-            os.path.realpath(os.path.dirname(path)), os.path.basename(path)
-        )
     if real.startswith(SCRATCH_PREFIXES):
         return True
     temp = os.environ.get("TMPDIR")
@@ -142,18 +144,30 @@ def main(argv):
             # operand (rm -rf "$UNSET" in a script).
             real.append(operand)
             continue
-        path = os.path.normpath(os.path.abspath(operand))
+        literal = os.path.normpath(os.path.abspath(operand))
+        path = physical(operand)
         if os.path.basename(operand.rstrip("/")) in {".", ".."}:
             # rm refuses a last component of . or ..; normpath would turn it into the
             # working directory or its parent.
             print(f'rm: "." and ".." may not be removed: {operand}', file=sys.stderr)
             status = 1
-        elif path in REFUSED:
+        elif {literal, path} & REFUSED:
             print(f"rm: refusing to remove {path}", file=sys.stderr)
             status = 1
-        elif not os.path.lexists(path) or exempt(path, operand.endswith("/")):
+        elif not os.path.lexists(path):
+            # Nothing there; rm reports it (or stays quiet with -f).
+            real.append(operand)
+        elif (
+            ".." not in operand.split("/")
+            # rm follows a symlink operand written with a trailing slash into its
+            # target, so the link itself goes to the Trash instead.
+            and not (operand.endswith("/") and os.path.islink(path))
+            and exempt(path)
+        ):
             real.append(operand)
         else:
+            # Anything else, including every operand that climbs with .., goes to the
+            # Trash from the location the operand names; a symlink moves as the link.
             trashed.append(path)
     if trashed:
         root, moved = trash_root(), []

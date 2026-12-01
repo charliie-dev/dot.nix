@@ -111,7 +111,7 @@ class Prod(Fixture):
                     "ssh prod-deploy 'for h in prod-a prod-b; do ssh $h \"kill 1\"; done'",
                     "ask",
                 ),
-                ("ssh prod-x 'curl -s -o /dev/null -w %{http_code} http://x/'", None),
+                ("ssh prod-x 'curl -s -o /dev/null -w %{http_code} http://x/'", "ask"),
                 ("ssh prod-x 'curl -s -o page.html http://x/'", "ask"),
                 (
                     "ssh prod-x 'git -C repo tag --contains abc; git symbolic-ref HEAD'",
