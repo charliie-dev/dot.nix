@@ -626,16 +626,19 @@ class Shell:
             }
             if names & {"GIT_DIR", "GIT_WORK_TREE"}:
                 self.git_elsewhere = True
-        saved = self.cwd
+        saved = (self.cwd, self.git_elsewhere)
         for child in node.children:
             yield from self.commands(child, data)
+        # A function body only runs when called, so its cd and exports do not move the
+        # commands after the definition either.
         if kind in {
             "subshell",
             "pipeline",
             "command_substitution",
             "process_substitution",
+            "function_definition",
         }:
-            self.cwd = saved
+            self.cwd, self.git_elsewhere = saved
 
     def nested_substitutions(self, node, data):
         if node.type in {"command_substitution", "process_substitution"}:
@@ -706,11 +709,11 @@ class Shell:
             self.nesting -= 1
 
     def local(self, words, assignments, redirects, data, words_seen):
-        self.prod_assignments(assignments, words)
         name, args = unwrap(words)
         if name is None:
             return
         base = posixpath.basename(name)
+        self.prod_assignments(assignments, words, base, args)
         if base in {"cd", "pushd"}:
             self.change_directory(args, base)
             return
@@ -730,7 +733,10 @@ class Shell:
                 code = None
             elif code is None and self.has_stdin(redirects, data):
                 code = self.heredoc_body(redirects, data)
+            # A child shell's cd and exports end with it (eval below runs in this one).
+            saved = (self.cwd, self.git_elsewhere)
             self.nested(code, words_seen)
+            self.cwd, self.git_elsewhere = saved
         elif base == "eval" and args and all(a is not None for a in args):
             self.nested(" ".join(args), words_seen)
         if base == "git":
@@ -907,25 +913,38 @@ class Shell:
             self.decisions.ask(f"{base} writes to prod host {host}")
 
     @staticmethod
-    def rollout(words):
-        """True when the command names a rollout action (deploy.sh, db:migrate, apply)."""
+    def rollout(base, args, extra=()):
+        """True when the command names a rollout action in its executable (deploy.sh),
+        its subcommand (db:migrate, apply) or, for task runners, a task (install).
+
+        Path operands are not names (npm run build -- --out dist/up), and install, up and
+        push count only as task names (NODE_ENV=production npm install is a local build).
+        """
+        # The value of --context/--env/… is not the subcommand (kubectl --context prod
+        # apply).
+        operands = [a for a in positional(args, set(), PROD_OPTIONS) if a is not None]
+        if base in RUNNERS:
+            names, actions = operands, DEPLOY_ACTIONS
+        elif base in SCRIPT_RUNNERS | {"mise"} and operands[:1] in (["run"], ["r"]):
+            names, actions = operands[1:], DEPLOY_ACTIONS
+        else:
+            names, actions = operands[:1], DEPLOY_ACTIONS - {"install", "up", "push"}
         tokens = set()
-        for word in words:
-            if word is not None:
-                tokens |= set(re.split(r"[\s:_/.=-]", word.lower()))
-        return bool(tokens & DEPLOY_ACTIONS)
+        for word in [base, *(n for n in names if "/" not in n), *extra]:
+            tokens |= set(re.split(r"[\s:_.=-]", word.lower()))
+        return bool(tokens & actions)
 
     # A prod environment value alone is often a local build flavour (NODE_ENV=production
     # npm run build, webpack --env production); it asks only next to a rollout action.
 
-    def prod_assignments(self, assignments, words):
+    def prod_assignments(self, assignments, words, base, args):
         values = self.targets.get("values", [])
         for name, value in assignments:
             if (
                 name
                 and PROD_ASSIGNMENT.fullmatch(name)
                 and matches(value, values)
-                and self.rollout(words + [name])
+                and self.rollout(base, args, [name])
             ):
                 self.decisions.ask(f"{name}={value} targets prod: {summary(words)}")
 
@@ -937,7 +956,7 @@ class Shell:
             option, equals, value = arg.partition("=")
             if option == "--target" and base in BUILD_TARGET_COMMANDS:
                 continue
-            if option in PROD_OPTIONS and self.rollout(words):
+            if option in PROD_OPTIONS and self.rollout(base, args):
                 candidate = (
                     value
                     if equals
@@ -1943,8 +1962,11 @@ def mcp(tool, targets, decisions):
 def bq_writes(args):
     """True for a bq query that is not a plain SELECT/WITH or that writes a table."""
     operands = [a for a in args if a is None or not a.startswith("-")]
-    if operands[:1] != ["query"]:
+    # Global option values (--project_id p) come before the command, so look for query
+    # anywhere rather than first.
+    if "query" not in operands:
         return False
+    after = operands[operands.index("query") + 1 :]
     if any(
         a is not None
         and a.split("=", 1)[0]
@@ -1957,8 +1979,13 @@ def bq_writes(args):
         for a in args
     ):
         return True
-    sql = operands[-1] if len(operands) > 1 else None
-    return sql is None or not re.match(r"\s*\(?\s*(select|with)\b", sql, re.IGNORECASE)
+    sql = after[-1] if after else None
+    return (
+        sql is None
+        or not re.match(r"\s*\(?\s*(select|with)\b", sql, re.IGNORECASE)
+        # A script with more statements after the first may change data.
+        or re.search(r";\s*\S", sql) is not None
+    )
 
 
 # -- git snapshots ------------------------------------------------------------------------
@@ -2101,13 +2128,15 @@ def analyse(payload, decisions):
     if decisions.denies:
         return
     stamp = datetime.now().strftime("%Y%m%dT%H%M%S") + f"-{os.getpid()}"
-    for repo, operation, created in decisions.discards:
+    for number, (repo, operation, created) in enumerate(decisions.discards):
         if repo is None:
             decisions.ask(
                 f"cannot tell which repository git {operation} runs in to snapshot it"
             )
         else:
-            snapshot(repo, operation, stamp, decisions, created)
+            # One ref name per discard, so a later snapshot in the same call does not
+            # overwrite an earlier one (a dropped stash would be lost).
+            snapshot(repo, operation, f"{stamp}-{number}", decisions, created)
 
 
 def main():

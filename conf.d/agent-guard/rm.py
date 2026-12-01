@@ -65,14 +65,20 @@ def parse(argv):
     return recursive, force, verbose, options, operands
 
 
-def exempt(path):
+def exempt(path, follow):
     """Scratch, regenerable and already-trashed paths are removed for real.
 
     Only the resolved location counts (parent symlinks followed, the operand itself
     kept), so a link in scratch or node_modules that points into a project does not
-    make the project deletable.
+    make the project deletable. With a trailing slash (follow) rm follows a symlink
+    operand too, so the whole path is resolved.
     """
-    real = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+    if follow:
+        real = os.path.realpath(path)
+    else:
+        real = os.path.join(
+            os.path.realpath(os.path.dirname(path)), os.path.basename(path)
+        )
     if real.startswith(SCRATCH_PREFIXES):
         return True
     temp = os.environ.get("TMPDIR")
@@ -140,7 +146,7 @@ def main(argv):
         elif path in REFUSED:
             print(f"rm: refusing to remove {path}", file=sys.stderr)
             status = 1
-        elif not os.path.lexists(path) or exempt(path):
+        elif not os.path.lexists(path) or exempt(path, operand.endswith("/")):
             real.append(operand)
         else:
             trashed.append(path)
