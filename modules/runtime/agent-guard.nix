@@ -38,6 +38,7 @@ in
       script "agent-guard-session-start" ../../conf.d/agent-guard/session_start.py
         {
           "@bin@" = builtins.toJSON "${dir}/bin";
+          "@git@" = builtins.toJSON "${pkgs.git}/bin/git";
         };
     "agent-guard/bin/rm".source = script "agent-guard-rm" ../../conf.d/agent-guard/rm.py { };
     "agent-guard/prod-targets.toml".source = ../../conf.d/agent-guard/prod-targets.toml;
