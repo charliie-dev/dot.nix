@@ -247,11 +247,20 @@ WRITE_ANY = {
     "tee",
     "mv",
     "rmdir",
+    "sponge",
 }
 WRITE_LAST = {"cp", "install", "ln", "rsync"}
-IN_PLACE = {"sed", "perl", "gsed"}
-# Git settings that decide which hooks run.
+IN_PLACE = {"sed", "perl", "gsed", "yq"}
+# Git settings that decide which hooks run, and environment that replaces git config.
 HOOK_KEYS = ("core.hookspath", "hook.")
+GIT_CONFIG_ENV = (
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_CONFIG_NOSYSTEM",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+)
+HOOKED = {"push", "commit", "merge", "rebase", "am"}
 # Name tokens that mark an MCP tool as changing state even after a read verb
 # (find_and_replace, getOrCreateUser).
 MCP_WRITE_TOKENS = {
@@ -526,10 +535,16 @@ def human_switch(path):
     real = os.path.join(
         os.path.realpath(posixpath.dirname(path)), posixpath.basename(path)
     )
+    config = claude_dir()
     for candidate in {path, real}:
         parent, name = posixpath.split(candidate)
         if name in SETTINGS_NAMES and (
-            parent == claude_dir() or posixpath.basename(parent) == ".claude"
+            parent == config or posixpath.basename(parent) == ".claude"
+        ):
+            return True
+        # Hook scripts the settings register, and MCP servers and project trust.
+        if candidate == f"{config}/.claude.json" or candidate.startswith(
+            f"{config}/hooks/"
         ):
             return True
         for root in SWITCH_DIRS:
@@ -649,6 +664,11 @@ class Shell:
             extra = tuple(c for c in node.named_children if c != body)
             if body is not None:
                 yield from self.commands(body, data, redirects + extra)
+                if body.type != "command":
+                    # tree-sitter-bash hangs `cd x && echo > f`'s redirect on the whole
+                    # list; Bash applies it to the last command, so it resolves against
+                    # the directory the list ends in, which self.cwd now holds.
+                    self.redirect_writes("a redirect", extra, data)
             for child in extra:
                 yield from self.commands(child, data)
             return
@@ -809,7 +829,10 @@ class Shell:
                     for w in words
                 )
             )
-            self.git(args, elsewhere)
+            replaced = any(n in GIT_CONFIG_ENV for n, _ in assignments) or any(
+                w is not None and w.split("=", 1)[0] in GIT_CONFIG_ENV for w in words
+            )
+            self.git(args, elsewhere, replaced)
         elif base == "ssh":
             self.ssh(args, redirects, data, words_seen)
         elif base in {"scp", "rsync"}:
@@ -844,7 +867,7 @@ class Shell:
             return posixpath.normpath(path)
         return self.resolve(path)
 
-    def switch_writes(self, base, args, redirects, data):
+    def redirect_targets(self, redirects, data):
         targets = []
         for redirect in redirects:
             if redirect.type != "file_redirect":
@@ -853,19 +876,39 @@ class Shell:
             destination = redirect.child_by_field_name("destination")
             if operator in WRITE_REDIRECTS and destination is not None:
                 targets.append(self.literal(destination, data))
+        return targets
+
+    def redirect_writes(self, base, redirects, data):
+        self.ask_switches(base, self.redirect_targets(redirects, data))
+
+    def switch_writes(self, base, args, redirects, data):
+        targets = self.redirect_targets(redirects, data)
         operands = [a for a in args if a is not None and not a.startswith("-")]
         if base in WRITE_ANY or (
             base in IN_PLACE
             and any(
-                a is not None and (a.startswith("--in-place") or short_cluster(a, "i"))
+                a is not None
+                and (a.startswith(("--in-place", "--inplace")) or short_cluster(a, "i"))
                 for a in args
             )
         ):
             targets += operands
         elif base in WRITE_LAST:
             targets += operands[-1:]
+        elif base == "dd":
+            targets += [a[3:] for a in operands if a.startswith("of=")]
+        self.ask_switches(base, targets)
+
+    def ask_switches(self, base, targets):
         for target in targets:
-            if target is not None and human_switch(self.absolute(target)):
+            if target is None:
+                continue
+            path = self.absolute(target)
+            # Where a relative path lands is unknown after an untracked cd; a settings
+            # file name is enough to ask then.
+            if human_switch(path) or (
+                path is None and posixpath.basename(target) in SETTINGS_NAMES
+            ):
                 self.decisions.ask(
                     f"{base} writes {target}, a Claude setting or hook switch the user "
                     "controls"
@@ -893,7 +936,7 @@ class Shell:
 
     # -- H4: git ---------------------------------------------------------------------
 
-    def git(self, args, elsewhere=False):
+    def git(self, args, elsewhere=False, replaced=False):
         repo, sub, rest = git_parts(args, self.cwd)
         if sub is None:
             return
@@ -901,6 +944,10 @@ class Shell:
             repo = None
         self.record_created(repo, sub, rest)
         flags = {a for a in rest if a is not None}
+        if replaced and sub in HOOKED:
+            self.decisions.ask(
+                f"git {sub} with GIT_CONFIG_* set may drop the configured git hooks"
+            )
         self.git_hooks(args, sub, rest, flags)
         if (
             sub == "worktree"
@@ -927,10 +974,7 @@ class Shell:
 
     def git_hooks(self, args, sub, rest, flags):
         """Skipping or rerouting git hooks (main-pre-push among them) asks."""
-        if (
-            sub in {"push", "commit", "merge", "rebase", "am"}
-            and "--no-verify" in flags
-        ):
+        if sub in HOOKED and "--no-verify" in flags:
             self.decisions.ask(f"git {sub} --no-verify skips the git hooks")
             return
         if sub == "commit" and any(short_cluster(a, "n") for a in rest):
@@ -941,6 +985,10 @@ class Shell:
             if value == sub:
                 break
             if value == "-c" and index + 1 < len(args):
+                options.append(args[index + 1])
+            elif value is not None and value.startswith("--config-env="):
+                options.append(value.removeprefix("--config-env="))
+            elif value == "--config-env" and index + 1 < len(args):
                 options.append(args[index + 1])
         keys = [o.split("=", 1)[0].lower() for o in options if o is not None]
         if any(o is None for o in options) or any(

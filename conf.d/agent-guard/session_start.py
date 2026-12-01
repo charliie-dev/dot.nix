@@ -11,6 +11,7 @@ reports; any git failure or a slow repository skips that item.
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -21,6 +22,7 @@ GIT = "@git@"
 BUDGET = 3.0
 LISTED = 5
 SNAPSHOTS = "refs/agent-safety"
+TRUNKS = {"main", "master"}
 STARTED = time.monotonic()
 
 
@@ -46,11 +48,16 @@ def exists(top, ref):
     return git(top, "rev-parse", "--verify", "--quiet", ref) is not None
 
 
-def trunk(top):
+def merge_base(top):
+    """The branch merged work lands on: origin/HEAD, else origin's or the local main."""
     head = git(top, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
     if head:
-        return head[0].removeprefix("origin/")
-    return next((n for n in ("main", "master") if exists(top, f"refs/heads/{n}")), None)
+        return head[0]
+    for name in ("main", "master"):
+        for ref in (f"origin/{name}", name):
+            if exists(top, ref):
+                return ref
+    return None
 
 
 def listed(items):
@@ -64,28 +71,60 @@ def report(cwd):
         return []
     top = top[0]
     lines = []
-    main = trunk(top)
+    # Cheap and the item nothing else cleans up: before the per-worktree status calls
+    # can use up the time budget.
+    snapshots = git(top, "for-each-ref", "--format=%(refname)", SNAPSHOTS)
     current = git(top, "branch", "--show-current")
     current = current[0] if current else None
-    remote = main is not None and exists(top, f"refs/remotes/origin/{main}")
-    if remote and exists(top, f"refs/heads/{main}"):
-        ahead = git(top, "rev-list", "--count", f"origin/{main}..{main}")
-        if ahead and ahead[0] != "0":
-            lines.append(f"{main} is {ahead[0]} commit(s) ahead of origin/{main}")
+    tracks = git(
+        top,
+        "for-each-ref",
+        "--format=%(refname:short)\t%(upstream:short)\t%(upstream:track)",
+        "refs/heads",
+    )
+    tracks = [t.split("\t") for t in tracks or []]
+    for name, upstream, track in tracks:
+        if name not in TRUNKS:
+            continue
+        if upstream:
+            ahead = re.search(r"ahead (\d+)", track)
+            count = ahead.group(1) if ahead else "0"
+        elif exists(top, f"refs/remotes/origin/{name}"):
+            # Pushed without -u: compare with origin's copy instead.
+            upstream = f"origin/{name}"
+            found = git(top, "rev-list", "--count", f"{upstream}..{name}")
+            count = found[0] if found else "0"
+        else:
+            continue
+        if count != "0":
+            lines.append(f"{name} is {count} commit(s) ahead of {upstream}")
     stashes = git(top, "stash", "list", "--format=%gd %s")
     if stashes:
         lines.append(f"{len(stashes)} stash(es): {listed(stashes)}")
-    if main:
-        base = f"origin/{main}" if remote else main
-        merged = git(top, "branch", "--merged", base, "--format=%(refname:short)")
-        merged = [b for b in merged or [] if b not in {main, current}]
+    base = merge_base(top)
+    if base:
+        tip = git(top, "rev-parse", base)
+        develop = git(top, "config", "--get", "gitflow.branch.develop") or []
+        skip = {*TRUNKS, current, *develop}
+        merged = []
+        for entry in (
+            git(
+                top,
+                "for-each-ref",
+                "--merged",
+                base,
+                "--format=%(refname:short)\t%(objectname)\t%(worktreepath)",
+                "refs/heads",
+            )
+            or []
+        ):
+            name, oid, worktree = entry.split("\t")
+            # Checked out elsewhere, or just branched off the base with no work yet.
+            if name not in skip and not worktree and [oid] != tip:
+                merged.append(name)
         if merged:
             lines.append(f"branches merged into {base}: {listed(merged)}")
-    tracks = git(
-        top, "for-each-ref", "--format=%(refname:short) %(upstream:track)", "refs/heads"
-    )
-    gone = [t.split()[0] for t in tracks or [] if t.endswith("[gone]")]
-    gone = [b for b in gone if b != current]
+    gone = [n for n, _, track in tracks if track == "[gone]" and n != current]
     if gone:
         lines.append(f"branches whose upstream is gone: {listed(gone)}")
     worktrees = git(top, "worktree", "list", "--porcelain")
@@ -103,7 +142,6 @@ def report(cwd):
             dirty.append(f"{path} ({len(status)})")
     if dirty:
         lines.append(f"other worktrees with uncommitted changes: {listed(dirty)}")
-    snapshots = git(top, "for-each-ref", "--format=%(refname)", SNAPSHOTS)
     if snapshots:
         lines.append(
             f"{len(snapshots)} agent-guard snapshot ref(s) under {SNAPSHOTS}/; drop them "
