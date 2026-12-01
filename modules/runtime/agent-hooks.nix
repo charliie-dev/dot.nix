@@ -35,5 +35,20 @@ in
     "agent-hooks/read-image-shrink" = lib.mkIf isDarwin {
       source = pythonHook "agent-hooks-read-image-shrink" ../../conf.d/agent-hooks/read_image_shrink.py;
     };
+    "agent-hooks/always-on-size-gate".source =
+      pythonHook "agent-hooks-always-on-size-gate" ../../conf.d/agent-hooks/always_on_size_gate.py;
+    "agent-hooks/skill-description-gate".source =
+      script "agent-hooks-skill-description-gate" "${pkgs.bash}/bin/bash"
+        ../../conf.d/agent-hooks/skill_description_gate.sh
+        { "@jq@" = "${pkgs.jq}/bin/jq"; };
+    "agent-hooks/skill-install-scan".source =
+      pythonHook "agent-hooks-skill-install-scan" ../../conf.d/agent-hooks/skill_install_scan.py;
+    "agent-hooks/gate-authoring-nudge".source =
+      script "agent-hooks-gate-authoring-nudge" "${pkgs.bash}/bin/bash"
+        ../../conf.d/agent-hooks/gate_authoring_nudge.sh
+        { "@jq@" = "${pkgs.jq}/bin/jq"; };
+    # Calls `claude -p` from the hook's PATH, with the session's provider environment.
+    "agent-hooks/ask-explainer".source =
+      pythonHook "agent-hooks-ask-explainer" ../../conf.d/agent-hooks/ask_explainer.py;
   };
 }

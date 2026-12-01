@@ -3,7 +3,9 @@
 Claude Code hooks adapted from
 [GGGODLIN/gggodlin-cc-harness](https://github.com/GGGODLIN/gggodlin-cc-harness)
 (commit `7343944`, MIT). Each file names its upstream source on its first line. The
-changes are the paths below, and in the code-search gate, extra roots and the cwd check.
+changes are the paths below; in the code-search gate, extra roots and the cwd check; and
+`skill-install-scan`, rewritten to watch `skills add` / `claude plugin install` instead of
+upstream's git-author check.
 
 | Hook | Event / matcher | Type | What it does |
 |---|---|---|---|
@@ -11,6 +13,11 @@ changes are the paths below, and in the code-search gate, extra roots and the cw
 | `read-image-shrink` | PreToolUse `Read` | rewrite (Darwin) | Reads a copy of an image over 150 KB with a long edge above 1568 px, shrunk with `sips`. |
 | `dotenv-read-gate` | PreToolUse `Read\|Bash` | deny | Blocks printing `.env`-style files; listing key names and grepping non-secret keys pass. |
 | `code-search-root-gate` | PreToolUse `Bash` | deny | Blocks recursive search of `/`, `~`, `~/.config` or the Claude config dir without excluding `projects/`, and recursive bare `grep` (Claude Code's ugrep shim skips ignored files). |
+| `always-on-size-gate` | PreToolUse `Write\|Edit\|MultiEdit` | deny | Blocks growing the global `CLAUDE.md` (in `$CLAUDE_CONFIG_DIR`) past 10240 bytes, or `rules/{common,external}/*.md` past 9728 bytes each or 46080 in total. Shrinking or same-size edits always pass; `<!-- size-gate-suppress: reason -->` in the new text passes once and is logged. |
+| `skill-description-gate` | PostToolUse `Write\|Edit` | feedback (exit 2) | After a `*/skills/*/SKILL.md` write: a description under 40 characters is always sent back; a missing "Use when…", a missing "Do not use…" or one over 600 characters is sent back unless `<!-- desc-audit-suppress: field — reason -->` sits in the first 15 body lines. |
+| `skill-install-scan` | PostToolUse `Bash\|Write\|Edit` | context | After `skills add` of a third-party source, `claude plugin install` / `marketplace add`, or a write into an installed skill, command or agent, asks for a four-class soft-injection scan before use. Own skills (`~/.config/home-manager/skills`) are skipped. |
+| `gate-authoring-nudge` | PostToolUse `Edit\|Write\|MultiEdit` | context | Once per session, on editing hook sources (`conf.d/{bashka,agent-guard,agent-hooks,git-hooks}`, `.claude/hooks`), points to the `gate-authoring` skill unless it is already loaded. |
+| `ask-explainer` | wraps a PreToolUse hook | annotation | Runs the wrapped hook unchanged; when it answers `ask`, appends a Haiku reading (what it does, what it touches, reversibility, risk) from `claude -p --safe-mode` to the dialog. Never changes a decision. |
 
 The code-search gate points to `ccsi`
 ([GGGODLIN/cc-session-index](https://github.com/GGGODLIN/cc-session-index), MIT),
@@ -30,9 +37,28 @@ home-manager installs the files in `~/.config/agent-hooks/`. Register them by ha
   { "matcher": "Read|Bash", "hooks": [
     { "type": "command", "command": "/Users/charles/.config/agent-hooks/dotenv-read-gate", "timeout": 10 } ] },
   { "matcher": "Read", "hooks": [
-    { "type": "command", "command": "/Users/charles/.config/agent-hooks/read-image-shrink", "timeout": 30 } ] }
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/read-image-shrink", "timeout": 30 } ] },
+  { "matcher": "Write|Edit|MultiEdit", "hooks": [
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/always-on-size-gate", "timeout": 10 } ] }
+],
+"PostToolUse": [
+  { "matcher": "Write|Edit|MultiEdit", "hooks": [
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/skill-description-gate", "timeout": 10 },
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/gate-authoring-nudge", "timeout": 10 } ] },
+  { "matcher": "Bash|Write|Edit|MultiEdit", "hooks": [
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/skill-install-scan", "timeout": 10 } ] }
 ]
 ```
+
+`ask-explainer` takes the wrapped hook's argv, so it replaces that hook's command; raise
+the timeout to cover the 12-second model call:
+
+```json
+{ "type": "command", "command": "/Users/charles/.config/agent-hooks/ask-explainer /Users/charles/.config/agent-guard/pre-tool-use", "timeout": 30 }
+```
+
+`gate-authoring-nudge` points to the `gate-authoring` skill in `skills/`, installed with
+`mise run skills:install`.
 
 ## Turning one off
 
@@ -42,9 +68,24 @@ home-manager installs the files in `~/.config/agent-hooks/`. Register them by ha
 | `read-image-shrink` | `touch ~/.local/state/read-image-shrink/disabled` |
 | `dotenv-read-gate` | `touch ~/.local/state/agent-hooks/dotenv-read-gate.off`, or `DOTENV_READ_GATE_OFF=1` |
 | `code-search-root-gate` | `CODE_SEARCH_GATE_DISABLE=1` in Claude Code's environment |
+| `always-on-size-gate` | `touch ~/.local/state/agent-hooks/always-on-size-gate.disabled`, or `ALWAYS_ON_SIZE_GATE_DISABLE=1`; caps via `ALWAYS_ON_SIZE_GATE_{CLAUDE,RULE,TOTAL}_CAP` |
+| `skill-description-gate` | `touch ~/.local/state/agent-hooks/skill-description-gate.disabled` |
+| `skill-install-scan` | `touch ~/.local/state/agent-hooks/skill-install-scan.disabled` |
+| `gate-authoring-nudge` | `touch ~/.local/state/agent-hooks/gate-authoring-nudge.disabled` |
+| `ask-explainer` | `touch ~/.local/state/agent-hooks/ask-explainer.disabled` (decisions pass through unread) |
 
 Deny events are logged without secret values to
-`~/.local/state/agent-hooks/*-audit.jsonl`.
+`~/.local/state/agent-hooks/*-audit.jsonl`; the size gate logs every in-scope write to
+`always-on-size-gate.jsonl`, and `ask-explainer.log` keeps the last 500 readings (input
+masked and cut to 200 characters).
+
+## Not adopted from upstream
+
+| Hook | Why |
+|---|---|
+| `contract-test-preflight-gate`, `contract-test-receipt-gate` | Need `scripts/contract-test-helper.sh` and `scripts/contract-test-run`, which the upstream repository has never published. |
+| `agent-contract-validator-gate`, `agent-contract-gate-permit` | Validate the author's `agents/`, skill and hook contracts in a git-tracked `~/.claude`; the config dir here is not a repository and has no `agents/`. Its dirty-worktree rule allows only `--ff-only` merges, which conflicts with the `--no-ff` rule of `main-pre-push`. |
+| `skill-verify-once-gate` | Limits re-dispatching the `skill-verify-auditor` agent, which needs that agent, the `review-method` skill and Self-Verify sections in skills; revisit with the agents and skills. |
 
 ## Scope
 
@@ -57,4 +98,5 @@ before removing those rules.
 ## License
 
 The adapted hook files are under the upstream MIT license in [LICENSE](LICENSE)
-(Copyright (c) 2026 GGGODLIN).
+(Copyright (c) 2026 GGGODLIN). The `gate-authoring` skill carries its own
+`skills/gate-authoring/LICENSE`.
