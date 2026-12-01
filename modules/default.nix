@@ -7,6 +7,7 @@
     ./runtime/agent-hooks.nix
     ./runtime/bashka.nix
     ./runtime/docker.nix
+    ./runtime/main-pre-push.nix
     ./runtime/mise.nix
     ./runtime/neovim.nix
     ./runtime/topgrade.nix
