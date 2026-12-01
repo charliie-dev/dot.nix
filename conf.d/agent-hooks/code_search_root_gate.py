@@ -606,20 +606,30 @@ def consume_backticks(text, start):
     return "".join(chars), n
 
 
+class Segment(str):
+    """A simple command's text; piped is True for a later pipeline stage (reads stdin)."""
+
+    piped = False
+
+
 def split_shell_segments(text):
     segments = []
     cmd_subs = []
     buf = []
+    piped = [False]
     n = len(text)
     pos = 0
     in_sq = False
     in_dq = False
 
-    def flush():
+    def flush(next_piped=False):
         seg = "".join(buf).strip()
         buf.clear()
         if seg:
-            segments.append(seg)
+            segment = Segment(seg)
+            segment.piped = piped[0]
+            segments.append(segment)
+        piped[0] = next_piped
 
     while pos < n:
         ch = text[pos]
@@ -678,11 +688,11 @@ def split_shell_segments(text):
             buf.append('""')
             continue
         if text[pos : pos + 2] in ("&&", "||", "|&"):
-            flush()
+            flush(text[pos : pos + 2] == "|&")
             pos += 2
             continue
         if ch in ";\n|()":
-            flush()
+            flush(ch == "|")
             pos += 1
             continue
         if (
@@ -1230,11 +1240,17 @@ def inspect_command(command, _depth=0):
                 expanded_targets.append(current_cd_giant_root)
             else:
                 expanded_targets.append(t)
-        if current_cd_giant_root and (
-            not expanded_targets
-            or (
-                base in ("find", "fd")
-                and all(t.startswith("-") for t in expanded_targets[:1])
+        # A later pipeline stage with no path searches its stdin, not the directory.
+        reads_stdin = getattr(segment, "piped", False) and base not in ("find", "fd")
+        if (
+            current_cd_giant_root
+            and not reads_stdin
+            and (
+                not expanded_targets
+                or (
+                    base in ("find", "fd")
+                    and all(t.startswith("-") for t in expanded_targets[:1])
+                )
             )
         ):
             expanded_targets.append(current_cd_giant_root)
