@@ -183,14 +183,19 @@
       command grok-azure "$@"
     '';
 
+    # macOS sessions leave out Grep and Glob unless --allowedTools names them (either
+    # one restores both; both are named so this does not rest on that), and a settings
+    # allow rule does not restore them. Subcommands (mcp, plugin, doctor)
+    # accept the flag unchanged. The = form keeps the variadic flag from swallowing a
+    # positional prompt.
     claude = ''
       ${lib.optionalString enableSecrets ''
         if _cct_enabled "''${CLAUDE_CODE_USE_BEDROCK:-}"; then
-          command claude-bedrock "$@"
+          command claude-bedrock --allowedTools=Grep,Glob "$@"
           return $?
         fi
       ''}
-      command claude "$@"
+      command claude --allowedTools=Grep,Glob "$@"
     '';
 
     # skipDangerousModePermissionPrompt suppresses the workspace-trust dialog,
