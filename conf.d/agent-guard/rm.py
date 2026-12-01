@@ -15,7 +15,12 @@ from datetime import datetime
 REAL_RM = "/bin/rm"
 HOME = os.environ.get("HOME", "")
 TRASH = os.path.join(HOME, ".Trash")
+# A target with one of these names is regenerable; so is anything inside the
+# unambiguous ones. "target" counts only as the target itself, since a project can
+# have a real directory of that name with sources below it.
 REGENERABLE = {"node_modules", ".venv", "target", "__pycache__"}
+GENERATED_ANCESTORS = {"node_modules", ".venv", "__pycache__"}
+# Prefixes, not directories: /tmp/claude-501/… is scratch as well.
 SCRATCH_PREFIXES = ("/tmp/claude", "/private/tmp/claude")
 REFUSED = {
     "/",
@@ -60,26 +65,25 @@ def parse(argv):
     return recursive, force, verbose, options, operands
 
 
-def scratch_roots():
-    roots = list(SCRATCH_PREFIXES)
+def temp_roots():
     temp = os.environ.get("TMPDIR")
-    if temp:
-        roots.append(os.path.realpath(temp))
-        roots.append(os.path.abspath(temp))
-    return [r.rstrip("/") for r in roots if r]
+    if not temp:
+        return []
+    return [r.rstrip("/") for r in {os.path.realpath(temp), os.path.abspath(temp)} if r]
 
 
 def exempt(path):
     """Scratch, regenerable and already-trashed paths are removed for real."""
     real = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
     for candidate in {path, real}:
-        if any(
-            candidate == r or candidate.startswith(r + "/") for r in scratch_roots()
-        ):
+        if candidate.startswith(SCRATCH_PREFIXES):
+            return True
+        if any(candidate == r or candidate.startswith(r + "/") for r in temp_roots()):
             return True
         if candidate.startswith(TRASH + "/"):
             return True
-        if REGENERABLE & set(candidate.split("/")):
+        parts = candidate.split("/")
+        if parts[-1] in REGENERABLE or GENERATED_ANCESTORS & set(parts[:-1]):
             return True
     return False
 
@@ -94,10 +98,12 @@ def trash_root():
     return candidate
 
 
-def move(path, root, verbose, force):
+def move(path, root, verbose, force, moved):
+    if any(path.startswith(ancestor + "/") for ancestor in moved):
+        # An earlier operand moved an ancestor (rm -r a a/b), so this one is already in
+        # the Trash with it, as rm would have removed it.
+        return True
     if not os.path.lexists(path):
-        # An earlier operand moved an ancestor (rm -rf a a/b), so this one is already
-        # in the Trash; report it the way rm reports a missing operand.
         if not force:
             print(f"rm: {path}: No such file or directory", file=sys.stderr)
         return force
@@ -128,7 +134,12 @@ def main(argv):
     real, trashed, status = [], [], 0
     for operand in operands:
         path = os.path.normpath(os.path.abspath(operand))
-        if path in REFUSED:
+        if os.path.basename(operand.rstrip("/")) in {".", ".."}:
+            # rm refuses a last component of . or ..; normpath would turn it into the
+            # working directory or its parent.
+            print(f'rm: "." and ".." may not be removed: {operand}', file=sys.stderr)
+            status = 1
+        elif path in REFUSED:
             print(f"rm: refusing to remove {path}", file=sys.stderr)
             status = 1
         elif not os.path.lexists(path) or exempt(path):
@@ -136,9 +147,12 @@ def main(argv):
         else:
             trashed.append(path)
     if trashed:
-        root = trash_root()
-        for path in trashed:
-            if not move(path, root, verbose, force):
+        root, moved = trash_root(), []
+        # Ancestors first, so a descendant operand is skipped instead of colliding.
+        for path in sorted(trashed, key=lambda p: p.count("/")):
+            if move(path, root, verbose, force, moved):
+                moved.append(path)
+            else:
                 status = 1
     if real:
         result = os.spawnv(os.P_WAIT, REAL_RM, [REAL_RM, *options, "--", *real])

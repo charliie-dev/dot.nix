@@ -595,8 +595,12 @@ class Shell:
         if name is None:
             return
         base = posixpath.basename(name)
-        if base == "cd":
-            self.change_directory(args)
+        if base in {"cd", "pushd"}:
+            self.change_directory(args, base)
+            return
+        if base == "popd":
+            # The directory stack is not tracked.
+            self.cwd = None
             return
         if base in SHELLS:
             code = shell_code(args)
@@ -609,7 +613,14 @@ class Shell:
         elif base == "eval" and args and all(a is not None for a in args):
             self.nested(" ".join(args), words_seen)
         if base == "git":
-            self.git(args)
+            # GIT_DIR/GIT_WORK_TREE point git at another repository than the directory.
+            elsewhere = any(
+                n in {"GIT_DIR", "GIT_WORK_TREE"} for n, _ in assignments
+            ) or any(
+                w is not None and w.startswith(("GIT_DIR=", "GIT_WORK_TREE="))
+                for w in words
+            )
+            self.git(args, elsewhere)
         elif base == "ssh":
             self.ssh(args, redirects, data, words_seen)
         elif base in {"scp", "rsync"}:
@@ -635,10 +646,15 @@ class Shell:
         self.credentials(base, args)
         self.prod_arguments(base, args, words)
 
-    def change_directory(self, args):
+    def change_directory(self, args, base="cd"):
         target = next((a for a in args if a is None or not a.startswith("-")), None)
-        if args[-1:] == ["-"] or (target is None and args and args[-1] is None):
-            # cd - returns to $OLDPWD, which is not tracked.
+        if (
+            args[-1:] == ["-"]
+            or (target is None and args and args[-1] is None)
+            or (base == "pushd" and (target is None or target.startswith("+")))
+        ):
+            # cd - ($OLDPWD) and pushd without a directory or with +N use the directory
+            # stack, which is not tracked.
             self.cwd = None
         elif target is None:
             self.cwd = HOME
@@ -647,10 +663,12 @@ class Shell:
 
     # -- H4: git ---------------------------------------------------------------------
 
-    def git(self, args):
+    def git(self, args, elsewhere=False):
         repo, sub, rest = git_parts(args, self.cwd)
         if sub is None:
             return
+        if elsewhere:
+            repo = None
         flags = {a for a in rest if a is not None}
         if (
             sub == "worktree"
@@ -1561,6 +1579,9 @@ def git_parts(args, cwd):
                 repo = posixpath.normpath(posixpath.join(repo, expand_home(target)))
             index += 2
             continue
+        if value.split("=", 1)[0] in {"--git-dir", "--work-tree"}:
+            # The repository is named separately from the directory; not tracked.
+            repo = None
         index += 2 if value in {"-c", "--git-dir", "--work-tree", "--namespace"} else 1
     if index >= len(args) or args[index] is None:
         return repo, None, []
@@ -1569,12 +1590,22 @@ def git_parts(args, cwd):
 
 def git_discard(sub, rest, flags):
     # Any operand may be a path (git checkout src/foo.py discards its changes); with a
-    # branch operand the snapshot is only an unused ref.
-    if sub == "checkout" and (
-        {"--", "-f", "--force", "."} & flags
-        or any(a is None or not a.startswith("-") for a in rest)
+    # branch operand the snapshot is only an unused ref. Creating a branch keeps the
+    # working tree.
+    if (
+        sub == "checkout"
+        and not {"-b", "-B", "--orphan"} & flags
+        and (
+            {"--", "-f", "--force", "."} & flags
+            or any(a is None or not a.startswith("-") for a in rest)
+        )
     ):
         return "checkout"
+    if sub == "switch" and (
+        {"-f", "--force", "--discard-changes"} & flags
+        or any(short_cluster(a, "f") for a in rest)
+    ):
+        return "switch --discard-changes"
     if sub == "restore":
         staged_only = {"--staged", "-S"} & flags and not {"--worktree", "-W"} & flags
         return None if staged_only else "restore"
@@ -1615,6 +1646,9 @@ def ssh_target(args):
         break
     if index >= len(args):
         return None, [], False, no_session
+    if args[index] is None:
+        # ssh -- "$host" …: the host after -- is a run-time word as well.
+        return None, args[index + 1 :], True, no_session
     return args[index].rsplit("@", 1)[-1], args[index + 1 :], False, no_session
 
 
@@ -1713,6 +1747,10 @@ def snapshot(repo, operation, stamp, decisions):
             check=False,
         )
 
+    if not os.path.isdir(repo):
+        # Not there yet: an earlier command in the same call creates it (git clone,
+        # mkdir), so it holds no uncommitted work.
+        return
     if git("rev-parse", "--is-inside-work-tree").returncode != 0:
         # Either the tracked directory is wrong or git will fail anyway; asking is
         # cheap, a discard without a snapshot is not.
@@ -1720,6 +1758,9 @@ def snapshot(repo, operation, stamp, decisions):
             f"{repo} is not a git work tree, so nothing was snapshotted before "
             f"git {operation}"
         )
+        return
+    if git("rev-parse", "--verify", "-q", "HEAD").returncode != 0:
+        # An unborn branch has no commit for git stash create to build on.
         return
     if operation.startswith("stash"):
         listed = git("stash", "list", "--format=%H")
