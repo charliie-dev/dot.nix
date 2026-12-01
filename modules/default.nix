@@ -3,6 +3,7 @@
     ./core.nix
     ./apps
     ./platform
+    ./runtime/agent-guard.nix
     ./runtime/bashka.nix
     ./runtime/docker.nix
     ./runtime/mise.nix

@@ -1,0 +1,80 @@
+# agent-guard
+
+Claude Code runs with `permissions.defaultMode: "bypassPermissions"`. These hooks put
+back a confirmation for the calls that change production, cloud state or installed
+software, and make discarded work recoverable instead of asking about every deletion.
+
+| Area | Behaviour |
+|---|---|
+| Prod over ssh (`ssh_hosts`) | read-only remote commands pass; anything else, an interactive session or a piped script asks. Hops from a prod host to non-prod hosts pass |
+| Prod copies and arguments | `scp`/`rsync` to a prod host, `--env/--stage/--target/--profile/--context prod`, `*ENV=prod`, and runner tasks naming prod together with a rollout action (`deploy:prod`) ask |
+| Prod MCP servers (`mcp_servers`) | tools whose names do not start with a read verb ask |
+| Cloud and infrastructure | mutating verbs of `gcloud`, `gsutil`, `bq`, `az`, `cf`, `gws`, `aws`, `terraform`/`tofu`, and write requests from `curl` to cloud APIs ask |
+| Installers and package runners | `npx`, `bunx`, `aubx`, `uvx`, `npm exec/x`, `pnpm/yarn dlx`, `aube/bun x`, new or global package installs, `brew install`, `cargo/go install`, `mise exec/use/install <backend>:…`, `nix shell/run`, `nix-shell -p` ask; lockfile restores (`npm ci`, `npm install`, `--frozen-lockfile`, `uv sync`, `mise install`) pass |
+| Credentials | Bash words naming credential paths (gcloud, kube, sops-nix, age, aws, docker, netrc, gh, npmrc, pypirc, ssh keys) and token commands ask. The ssh files the sandbox allows reading pass |
+| git discards | `checkout --`/`.`/`-f`, `restore` (not `--staged` alone), `reset --hard`, `stash drop/clear` first save `git stash create` (or the stashes) as `refs/agent-safety/<time>`, then pass. Logged to `~/.local/state/agent-guard/snapshots.log`. An unknown repository (`git -C "$dir"`) asks; `git clean -f` asks |
+| Forced worktree removal | `git worktree remove --force` is denied with a pointer to the plain form, so git refuses when the worktree has local changes |
+| Recursive `rm` | the agent-only `rm` moves targets to `~/.Trash/agent-trash-<time>/<absolute path>`. `$TMPDIR`, `/tmp/claude*`, `node_modules`, `.venv`, `target` and `__pycache__` are deleted for real; `/`, `$HOME` and system roots are refused; a failed move deletes nothing |
+
+Prod names live in `prod-targets.toml` (installed to
+`~/.config/agent-guard/prod-targets.toml`). A missing or invalid list makes every
+call ask.
+
+## Boundary
+
+Only static words in the visible command are classified, and only common entry
+points are recognised; an unrecognised form passes. Text that merely mentions a
+command does not match, but a command built at run time where the decision depends
+on it asks. This guards against an honest agent drifting, not against deliberate
+evasion: `/bin/rm`, scripts written to disk and run later, other languages, aliases
+and dynamic executables are out of scope. Syntax the parser cannot read is left to
+Bashka's guard, which denies it. A hook failure asks instead of crashing, so
+`onFailure: block` only applies when the executable cannot start.
+
+## Registration
+
+home-manager installs the files. Hook registration is by hand in
+`~/.config/claude/settings.json`, after a switch has installed the executables
+(`onFailure: block` stops every Bash call while the PreToolUse executable is
+missing):
+
+```json
+"PreToolUse": [
+  {
+    "matcher": "Bash|mcp__.*",
+    "hooks": [
+      {
+        "type": "command",
+        "command": "/Users/charles/.config/agent-guard/pre-tool-use",
+        "timeout": 10,
+        "onFailure": "block"
+      }
+    ]
+  }
+],
+"SessionStart": [
+  {
+    "hooks": [
+      {
+        "type": "command",
+        "command": "/Users/charles/.config/agent-guard/session-start",
+        "timeout": 5
+      }
+    ]
+  }
+]
+```
+
+The `rm` move needs `~/.Trash` in `sandbox.filesystem.allowWrite`. Measured on
+Claude Code 2.1.332: a PreToolUse `ask` still prompts in `bypassPermissions`, and a
+SessionStart hook's `export PATH=…` in `$CLAUDE_ENV_FILE` reaches later Bash calls.
+
+## Tests
+
+```sh
+bats tests/apps/agent-guard.bats
+```
+
+The suite builds the module into a task-owned directory under `~/.cache` (outside
+`/tmp/claude*`, which the agent `rm` treats as scratch) and uses synthetic git
+repositories only.

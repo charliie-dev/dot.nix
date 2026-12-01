@@ -1,0 +1,17 @@
+# Names that mean production, read by ~/.config/agent-guard/pre-tool-use.
+# Globs use Python fnmatch syntax and match case-sensitively.
+
+# ssh destinations (after any user@). Writes over ssh to these ask; reads pass.
+ssh_hosts = ["prod-*"]
+
+# MCP server names (the <server> in mcp__<server>__<tool>). Tools whose names do
+# not start with a read verb ask.
+mcp_servers = ["*prod*"]
+
+# Values that name production in --env/--stage/--target/--profile/--context
+# options and *ENV/STAGE/TARGET/PROFILE=... assignments, and as a task-name token
+# for mise/just/make/task/npm-style runners.
+values = ["prod", "production"]
+
+# Add kube contexts or namespaces here when deployment moves to Kubernetes; the
+# hook has no Kubernetes channel yet.

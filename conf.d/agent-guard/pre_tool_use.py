@@ -1,0 +1,1658 @@
+"""Ask before risky agent shell and MCP calls; snapshot git work before it is discarded.
+
+Threat model: an honest agent that drifts while permissions run in bypass mode. Only
+static words in the visible command are classified; an unrecognised form passes
+unless the decision depends on it (then it asks). Not a shell interpreter, and no
+defence against deliberate evasion: absolute /bin paths, scripts written to disk and
+run later, other languages, aliases and dynamic executables are out of scope.
+Bashka's own PreToolUse hook still denies unparseable commands and installer
+pipelines; this hook stays silent on syntax it cannot parse.
+"""
+
+import time
+
+STARTED = time.monotonic()
+
+import fnmatch
+import json
+import os
+import posixpath
+import re
+import shlex
+import signal
+import subprocess
+import sys
+import tomllib
+from datetime import datetime
+
+PARSER_SITE = "@parserSite@"
+TARGETS = "@targets@"
+GIT = "@git@"
+TOTAL_SECONDS = 8.0
+MAX_BYTES = 1024 * 1024
+MAX_NESTING = 4
+HOME = os.environ.get("HOME", "")
+STATE = os.path.join(
+    os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local/state"),
+    "agent-guard",
+)
+
+SHELLS = {"bash", "sh", "dash", "zsh", "ksh"}
+WRAPPERS = {
+    "env",
+    "command",
+    "sudo",
+    "nohup",
+    "time",
+    "timeout",
+    "nice",
+    "stdbuf",
+    "exec",
+}
+WRAPPER_OPERANDS = {
+    "env": {"-u", "--unset", "-C", "--chdir"},
+    "sudo": {
+        "-u",
+        "--user",
+        "-g",
+        "--group",
+        "-h",
+        "--host",
+        "-p",
+        "--prompt",
+        "-C",
+        "-T",
+        "-D",
+        "--chdir",
+    },
+    "timeout": {"-s", "--signal", "-k", "--kill-after"},
+    "nice": {"-n", "--adjustment"},
+    "stdbuf": {"-i", "-o", "-e"},
+}
+# The first positional of timeout is the duration, not the command.
+POSITIONAL_PREFIX = {"timeout": 1}
+
+SSH_VALUE_OPTIONS = set("BbcDEeFIiJLlmOoPpQRSWw")
+SCP_VALUE_OPTIONS = set("cFiJloPS")
+
+READ_PREFIXES = (
+    "list",
+    "get",
+    "read",
+    "describe",
+    "search",
+    "show",
+    "view",
+    "find",
+    "count",
+    "status",
+    "explain",
+    "fetch",
+)
+READ_VERBS = {
+    "list",
+    "ls",
+    "describe",
+    "get",
+    "info",
+    "show",
+    "read",
+    "search",
+    "view",
+    "cat",
+    "help",
+    "version",
+    "explain",
+    "plan",
+    "validate",
+    "output",
+    "whoami",
+    "status",
+    "lookup",
+    "print-settings",
+}
+MUTATE_VERB = re.compile(
+    r"(create|delete|update|patch|deploy|apply|destroy|import|remove|add|set|unset|"
+    r"reset|start|stop|restart|resize|rollback|enable|disable|attach|detach|move|"
+    r"rename|replace|put|insert|modify|terminate|cancel|revoke|grant|purge|undelete|"
+    r"restore|upgrade|scale|promote|failover|send|trash|edit|write|upload|ssh|scp|"
+    r"reboot|suspend|resume|abandon|rollout|execute|submit|cp|mv|rm|rsync|mb|rb)([-_].*)?"
+)
+AWS_MUTATE = re.compile(
+    r"(create|delete|put|update|modify|terminate|run|start|stop|attach|detach|remove|"
+    r"set|tag|untag|reboot|associate|disassociate|import|register|deregister|enable|"
+    r"disable|replace|reset|restore|revoke|authorize|cancel|copy|send|publish|invoke)"
+    r"([-_].*)?"
+)
+AWS_S3_WRITE = {"cp", "mv", "rm", "sync", "mb", "rb"}
+TF_WRITE = {"apply", "destroy", "import", "taint", "untaint", "force-unlock", "refresh"}
+TF_STATE_WRITE = {"mv", "rm", "push", "replace-provider"}
+CLOUD_VERB_FIRST = {"gcloud", "gsutil", "bq", "az", "cf", "gws"}
+CLOUD_API = re.compile(
+    r"(^|[/@.])(api\.cloudflare\.com|[a-z0-9-]+\.googleapis\.com|"
+    r"[a-z0-9.-]*amazonaws\.com|management\.azure\.com)([/:]|$)"
+)
+CURL_WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+CURL_DATA = (
+    "-d",
+    "--data",
+    "--data-raw",
+    "--data-binary",
+    "--data-urlencode",
+    "--json",
+    "-F",
+    "--form",
+    "--form-string",
+    "-T",
+    "--upload-file",
+)
+
+RUNNERS = {"just", "make", "task"}
+DEPLOY_ACTIONS = {
+    "deploy",
+    "release",
+    "publish",
+    "apply",
+    "push",
+    "rollout",
+    "migrate",
+    "install",
+    "up",
+    "upgrade",
+    "provision",
+    "destroy",
+    "rollback",
+}
+SCRIPT_RUNNERS = {"npm", "pnpm", "bun", "aube", "yarn"}
+PROD_OPTIONS = {
+    "--env",
+    "--environment",
+    "--stage",
+    "--target",
+    "--profile",
+    "--context",
+}
+PROD_ASSIGNMENT = re.compile(
+    r"(.*_)?(ENV|ENVIRONMENT|STAGE|TARGET|PROFILE)", re.IGNORECASE
+)
+
+CREDENTIAL_PATHS = [
+    "~/.config/gcloud",
+    "~/.kube",
+    "~/.config/sops-nix",
+    "~/.config/age",
+    "~/.aws",
+    "~/.docker/config.json",
+    "~/.netrc",
+    "~/.config/gh/hosts.yml",
+    "~/.npmrc",
+    "~/.pypirc",
+    "~/.ssh",
+]
+# Readable inside the Claude Code sandbox on purpose (sandbox.filesystem.allowRead).
+CREDENTIAL_EXCEPTIONS = [
+    "~/.ssh/config",
+    "~/.ssh/config.d",
+    "~/.ssh/override_config",
+    "~/.ssh/known_hosts",
+    "~/.ssh/id_ed25519.pub",
+]
+# ssh options that query configuration or a control master instead of connecting.
+SSH_NO_SESSION = {"-G", "-V", "-O", "-Q"}
+
+# Remote commands treated as read-only on a prod host; everything else asks.
+REMOTE_READ = {
+    "cat",
+    "ls",
+    "head",
+    "tail",
+    "grep",
+    "egrep",
+    "fgrep",
+    "rg",
+    "wc",
+    "stat",
+    "file",
+    "df",
+    "du",
+    "free",
+    "uptime",
+    "hostname",
+    "uname",
+    "id",
+    "whoami",
+    "date",
+    "ps",
+    "pgrep",
+    "ss",
+    "netstat",
+    "lsblk",
+    "lscpu",
+    "lsof",
+    "cut",
+    "sort",
+    "uniq",
+    "tr",
+    "jq",
+    "yq",
+    "echo",
+    "printf",
+    "true",
+    "false",
+    "test",
+    "[",
+    "which",
+    "type",
+    "readlink",
+    "realpath",
+    "basename",
+    "dirname",
+    "pwd",
+    "cd",
+    "sleep",
+    "sha256sum",
+    "sha1sum",
+    "md5sum",
+    "nproc",
+    "getent",
+    "dig",
+    "nslookup",
+    "host",
+    "ping",
+    "column",
+    "diff",
+    "cmp",
+    "comm",
+    "xxd",
+    "hexdump",
+    "od",
+    "tac",
+    "nl",
+    "fold",
+    "paste",
+    "join",
+    "seq",
+    "last",
+    "w",
+    "who",
+    "dmesg",
+    "vmstat",
+    "iostat",
+    "top",
+    "awk",
+    "gawk",
+    "mawk",
+    "set",
+    "shopt",
+    "trap",
+    "exit",
+    "return",
+    "break",
+    "continue",
+    "wait",
+    "read",
+    ":",
+    "export",
+    "local",
+    "declare",
+    "typeset",
+    "unset",
+    "zcat",
+    "zgrep",
+    "less",
+    "more",
+    "tree",
+    "findmnt",
+    "blkid",
+    "lsmod",
+    "sysctl",
+}
+
+
+class Decisions:
+    def __init__(self):
+        self.asks = []
+        self.denies = []
+        self.discards = []
+
+    def ask(self, reason):
+        if reason not in self.asks:
+            self.asks.append(reason)
+
+    def deny(self, reason):
+        if reason not in self.denies:
+            self.denies.append(reason)
+
+
+def matches(value, patterns):
+    return value is not None and any(fnmatch.fnmatchcase(value, p) for p in patterns)
+
+
+def summary(words, limit=6):
+    shown = ["…" if w is None else w for w in words[:limit]]
+    text = shlex.join(shown)
+    return text if len(words) <= limit else text + " …"
+
+
+def expand_home(path):
+    if path == "~" or path.startswith("~/"):
+        return HOME + path[1:]
+    return path
+
+
+def unescape_double(text):
+    result, index = [], 0
+    while index < len(text):
+        if (
+            text[index] == "\\"
+            and index + 1 < len(text)
+            and text[index + 1] in '$`"\\\n'
+        ):
+            index += 1
+            if text[index] == "\n":
+                index += 1
+                continue
+        result.append(text[index])
+        index += 1
+    return "".join(result)
+
+
+class Shell:
+    """Static view of a Bash command: words per simple command, in source order."""
+
+    def __init__(self, parser, decisions, targets, cwd):
+        self.parser = parser
+        self.decisions = decisions
+        self.targets = targets
+        self.cwd = cwd
+        self.nesting = 0
+
+    # -- parsing -----------------------------------------------------------------
+
+    def parse(self, source):
+        data = source.encode("utf-8")
+        tree = self.parser.parse(data)
+        if tree is None or tree.root_node.has_error:
+            return None
+        return tree.root_node, data
+
+    def text(self, node, data):
+        return data[node.start_byte : node.end_byte].decode("utf-8")
+
+    def literal(self, node, data):
+        kind = node.type
+        text = self.text(node, data)
+        if kind == "word":
+            try:
+                parts = shlex.split(text.replace("\\\n", ""), comments=False)
+            except ValueError:
+                return None
+            return expand_home(parts[0]) if len(parts) == 1 else None
+        if kind == "number":
+            return text
+        if kind == "raw_string":
+            return text[1:-1]
+        if kind == "string_content":
+            return unescape_double(text)
+        if kind in {"string", "concatenation", "command_name"}:
+            values = [self.literal(c, data) for c in node.children if c.is_named]
+            return None if any(v is None for v in values) else "".join(values)
+        if kind in {"simple_expansion", "expansion"} and text in {"$HOME", "${HOME}"}:
+            return HOME
+        return None
+
+    def static_words(self, root, data):
+        """Every static word anywhere in the tree, to resolve loop-variable hosts."""
+        found, stack = set(), [root]
+        while stack:
+            node = stack.pop()
+            if node.type in {"word", "raw_string", "string"}:
+                value = self.literal(node, data)
+                if value is not None:
+                    found.add(value)
+            stack.extend(node.children)
+        return found
+
+    def commands(self, node, data, redirects=()):
+        """Yield (words, assignments, redirect nodes) for each simple command in order."""
+        kind = node.type
+        if kind == "redirected_statement":
+            body = node.child_by_field_name("body")
+            extra = tuple(c for c in node.named_children if c != body)
+            if body is not None:
+                yield from self.commands(body, data, redirects + extra)
+            for child in extra:
+                yield from self.commands(child, data)
+            return
+        if kind == "command":
+            words, assignments, inner = [], [], []
+            for index, child in enumerate(node.children):
+                field = node.field_name_for_child(index)
+                if child.type == "variable_assignment":
+                    assignments.append(self.assignment(child, data))
+                elif field in {"name", "argument"}:
+                    words.append(self.literal(child, data))
+                elif child.type.endswith("redirect"):
+                    inner.append(child)
+            yield words, assignments, tuple(redirects) + tuple(inner)
+            for child in node.children:
+                yield from self.nested_substitutions(child, data)
+            return
+        for child in node.children:
+            yield from self.commands(child, data)
+
+    def nested_substitutions(self, node, data):
+        if node.type in {"command_substitution", "process_substitution"}:
+            for child in node.children:
+                yield from self.commands(child, data)
+            return
+        for child in node.children:
+            yield from self.nested_substitutions(child, data)
+
+    def assignment(self, node, data):
+        name = node.child_by_field_name("name")
+        value = node.child_by_field_name("value")
+        return (
+            self.text(name, data) if name is not None else None,
+            self.literal(value, data) if value is not None else "",
+        )
+
+    def heredoc_body(self, redirects, data):
+        for redirect in redirects:
+            if redirect.type == "heredoc_redirect":
+                for child in redirect.named_children:
+                    if child.type == "heredoc_body":
+                        return self.text(child, data)
+                return ""
+        return None
+
+    def has_stdin(self, redirects, data):
+        for redirect in redirects:
+            if redirect.type in {"heredoc_redirect", "herestring_redirect"}:
+                return True
+            if redirect.type == "file_redirect":
+                operator = next(
+                    (c.type for c in redirect.children if not c.is_named), ""
+                )
+                if operator == "<":
+                    return True
+        return False
+
+    # -- local classification ------------------------------------------------------
+
+    def analyse(self, source):
+        parsed = self.parse(source)
+        if parsed is None:
+            return
+        root, data = parsed
+        words_seen = self.static_words(root, data)
+        for words, assignments, redirects in self.commands(root, data):
+            self.local(words, assignments, redirects, data, words_seen)
+
+    def nested(self, code, words_seen):
+        if code is None:
+            return
+        if self.nesting >= MAX_NESTING:
+            self.decisions.ask("shell code nested too deeply to check")
+            return
+        self.nesting += 1
+        try:
+            parsed = self.parse(code)
+            if parsed is None:
+                return
+            root, data = parsed
+            seen = words_seen | self.static_words(root, data)
+            for words, assignments, redirects in self.commands(root, data):
+                self.local(words, assignments, redirects, data, seen)
+        finally:
+            self.nesting -= 1
+
+    def local(self, words, assignments, redirects, data, words_seen):
+        self.prod_assignments(assignments, words)
+        name, args = unwrap(words)
+        if name is None:
+            return
+        base = posixpath.basename(name)
+        if base == "cd":
+            self.change_directory(args)
+            return
+        if base in SHELLS:
+            code = shell_code(args)
+            if code is None and self.has_stdin(redirects, data):
+                code = self.heredoc_body(redirects, data)
+            self.nested(code, words_seen)
+        elif base == "eval" and args and all(a is not None for a in args):
+            self.nested(" ".join(args), words_seen)
+        if base == "git":
+            self.git(args)
+        elif base == "ssh":
+            self.ssh(args, redirects, data, words_seen)
+        elif base in {"scp", "rsync"}:
+            self.copy_to_host(base, args)
+        elif base == "mise":
+            self.mise(args, words_seen)
+        elif "--help" in args and base in CLOUD_VERB_FIRST | {
+            "aws",
+            "terraform",
+            "tofu",
+        }:
+            pass
+        elif base in {"terraform", "tofu"}:
+            self.terraform(base, args)
+        elif base == "aws":
+            self.aws(args)
+        elif base in CLOUD_VERB_FIRST:
+            self.cloud(base, args)
+        elif base == "curl":
+            self.curl(args)
+        if base not in {"mise"}:
+            self.installers(base, args)
+        self.credentials(base, args)
+        self.prod_arguments(base, args, words)
+
+    def change_directory(self, args):
+        target = next((a for a in args if a is None or not a.startswith("-")), None)
+        if target is None and args and args[-1] is None:
+            self.cwd = None
+        elif target is None:
+            self.cwd = HOME
+        elif self.cwd is not None:
+            self.cwd = posixpath.normpath(posixpath.join(self.cwd, expand_home(target)))
+
+    # -- H4: git ---------------------------------------------------------------------
+
+    def git(self, args):
+        repo, sub, rest = git_parts(args, self.cwd)
+        if sub is None:
+            return
+        flags = {a for a in rest if a is not None}
+        if (
+            sub == "worktree"
+            and rest[:1] == ["remove"]
+            and ({"-f", "--force"} & flags or any(short_cluster(a, "f") for a in rest))
+        ):
+            self.decisions.deny(
+                "git worktree remove --force discards the worktree's uncommitted and "
+                "untracked files. Run `git worktree remove <path>` without --force; if git "
+                "refuses because of local changes, stop and ask the user what to keep"
+            )
+            return
+        if sub == "clean" and (
+            "--force" in flags or any(short_cluster(a, "f") for a in rest)
+        ):
+            self.decisions.ask(
+                "git clean -f deletes untracked files that no snapshot can keep"
+            )
+            return
+        operation = git_discard(sub, rest, flags)
+        if operation is not None:
+            self.decisions.discards.append((repo, operation))
+
+    # -- H1: prod over ssh, scp/rsync, script arguments --------------------------------
+
+    def ssh(self, args, redirects, data, words_seen):
+        if SSH_NO_SESSION & {a for a in args if a is not None}:
+            return
+        host, remote, dynamic = ssh_target(args)
+        prod_hosts = self.targets.get("ssh_hosts", [])
+        if host is None:
+            if not dynamic:
+                return
+            named = sorted(
+                w for w in words_seen if matches(w.rsplit("@", 1)[-1], prod_hosts)
+            )
+            if not named:
+                return
+            host = named[0]
+        elif not matches(host, prod_hosts):
+            return
+        remote_check = Remote(self, host)
+        if not remote:
+            if self.has_stdin(redirects, data):
+                body = self.heredoc_body(redirects, data)
+                if body is None:
+                    self.decisions.ask(
+                        f"a script is piped into an ssh session on prod host {host}"
+                    )
+                else:
+                    remote_check.script(body)
+            else:
+                self.decisions.ask(f"interactive ssh session on prod host {host}")
+            return
+        if any(w is None for w in remote):
+            self.decisions.ask(
+                f"ssh to prod host {host} with a command built at run time"
+            )
+            return
+        command = " ".join(remote)
+        if self.has_stdin(redirects, data) and reads_stdin_script(command):
+            body = self.heredoc_body(redirects, data)
+            if body is None:
+                self.decisions.ask(
+                    f"a script is piped into an ssh session on prod host {host}"
+                )
+                return
+            remote_check.script(body)
+            return
+        remote_check.script(command)
+
+    def copy_to_host(self, base, args):
+        operands = positional(args, SCP_VALUE_OPTIONS if base == "scp" else set())
+        if len(operands) < 2:
+            return
+        destination = operands[-1]
+        if destination is None or ":" not in destination:
+            return
+        host = destination.split(":", 1)[0].rsplit("@", 1)[-1]
+        if matches(host, self.targets.get("ssh_hosts", [])):
+            self.decisions.ask(f"{base} writes to prod host {host}")
+
+    def prod_assignments(self, assignments, words):
+        values = self.targets.get("values", [])
+        for name, value in assignments:
+            if name and PROD_ASSIGNMENT.fullmatch(name) and matches(value, values):
+                self.decisions.ask(f"{name}={value} targets prod: {summary(words)}")
+
+    def prod_arguments(self, base, args, words):
+        values = self.targets.get("values", [])
+        for index, arg in enumerate(args):
+            if arg is None:
+                continue
+            option, equals, value = arg.partition("=")
+            if option in PROD_OPTIONS:
+                candidate = (
+                    value
+                    if equals
+                    else (args[index + 1] if index + 1 < len(args) else None)
+                )
+                if matches(candidate, values):
+                    self.decisions.ask(
+                        f"{option} {candidate} targets prod: {summary(words)}"
+                    )
+                    return
+        runner = base in RUNNERS or (
+            base in SCRIPT_RUNNERS | {"mise"} and args[:1] and args[0] in {"run", "r"}
+        )
+        if runner:
+            # A prod token alone is often a local build flavour (build:prod); only a task
+            # that also names a rollout action is treated as changing prod.
+            for arg in args:
+                tokens = set(re.split(r"[:_/.-]", arg)) if arg is not None else set()
+                if tokens & set(values) and tokens & DEPLOY_ACTIONS:
+                    self.decisions.ask(f"task {arg} targets prod: {summary(words)}")
+                    return
+
+    # -- H8: cloud mutations -------------------------------------------------------------
+
+    def cloud(self, base, args):
+        verb = first_verb(args)
+        if verb is not None:
+            self.decisions.ask(f"{base} {verb} changes cloud or account state")
+
+    def aws(self, args):
+        # Global option values (--profile prod) are not told apart from the service, so
+        # any later operand that names a mutating operation asks.
+        operands = [a for a in args if a is not None and not a.startswith("-")]
+        for index, operand in enumerate(operands[1:], start=1):
+            if AWS_MUTATE.fullmatch(operand) or (
+                operands[index - 1] == "s3" and operand in AWS_S3_WRITE
+            ):
+                self.decisions.ask(
+                    f"aws {operands[index - 1]} {operand} changes cloud state"
+                )
+                return
+
+    def terraform(self, base, args):
+        operands = [a for a in args if a is not None and not a.startswith("-")]
+        if not operands:
+            return
+        if (
+            operands[0] in TF_WRITE
+            or (
+                operands[0] == "state"
+                and len(operands) > 1
+                and operands[1] in TF_STATE_WRITE
+            )
+            or (
+                operands[0] == "workspace"
+                and len(operands) > 1
+                and operands[1] in {"new", "delete"}
+            )
+        ):
+            self.decisions.ask(
+                f"{base} {' '.join(operands[:2])} changes infrastructure state"
+            )
+
+    def curl(self, args):
+        if not any(a is not None and CLOUD_API.search(a) for a in args):
+            return
+        method = None
+        for index, arg in enumerate(args):
+            if arg is None:
+                continue
+            if arg in {"-X", "--request"} and index + 1 < len(args):
+                method = (args[index + 1] or "").upper()
+            elif arg.startswith("-X") and len(arg) > 2:
+                method = arg[2:].upper()
+            elif arg.startswith("--request="):
+                method = arg.split("=", 1)[1].upper()
+        data = any(
+            a is not None
+            and (
+                a in CURL_DATA
+                or a.startswith(tuple(f + "=" for f in CURL_DATA if f.startswith("--")))
+            )
+            for a in args
+        )
+        if method in CURL_WRITE_METHODS or (data and method not in {"GET", "HEAD"}):
+            self.decisions.ask("curl writes to a cloud provider API")
+
+    # -- H9: installers and package runners ------------------------------------------------
+
+    def installers(self, base, args):
+        operands = [a for a in args if a is None or not a.startswith("-")]
+        sub = operands[0] if operands else None
+        flags = {a for a in args if a is not None and a.startswith("-")}
+        global_install = bool({"-g", "--global"} & flags)
+        reason = None
+        if base in {"npx", "bunx", "aubx", "pnpx", "uvx"}:
+            reason = f"{base} downloads and runs a package"
+        elif base == "npm" and sub in {"exec", "x"}:
+            reason = f"npm {sub} downloads and runs a package"
+        elif base == "npm" and sub in {
+            "install",
+            "i",
+            "in",
+            "ins",
+            "inst",
+            "insta",
+            "instal",
+            "isnt",
+            "isnta",
+            "isntal",
+            "isntall",
+            "add",
+        }:
+            if global_install or len(operands) > 1:
+                reason = "npm install adds a new package"
+        elif base == "pnpm" and sub == "dlx":
+            reason = "pnpm dlx downloads and runs a package"
+        elif base in {"pnpm", "yarn", "bun", "aube"} and sub == "add":
+            reason = f"{base} add installs a new package"
+        elif (
+            base in {"pnpm", "bun", "aube"}
+            and sub in {"install", "i"}
+            and (global_install or len(operands) > 1)
+        ):
+            reason = f"{base} install adds a new package"
+        elif base == "yarn" and sub in {"dlx", "global"}:
+            reason = f"yarn {sub} installs or runs a new package"
+        elif base in {"bun", "aube"} and sub == "x":
+            reason = f"{base} x downloads and runs a package"
+        elif base == "brew" and sub in {"install", "reinstall", "upgrade", "tap"}:
+            reason = f"brew {sub} installs software"
+        elif (
+            base in {"pip", "pip3"}
+            and sub == "install"
+            and pip_adds(args)
+            or (
+                re.fullmatch(r"python[0-9.]*", base)
+                and args[:2] == ["-m", "pip"]
+                and ("install" in args[2:3] and pip_adds(args[2:]))
+            )
+        ):
+            reason = "pip install adds packages"
+        elif base == "uv" and (
+            (
+                sub == "pip"
+                and "install" in operands[1:2]
+                and pip_adds(args[args.index("pip") + 1 :])
+            )
+            or sub == "add"
+            or (sub == "tool" and operands[1:2] and operands[1] in {"install", "run"})
+        ):
+            reason = f"uv {sub} installs or runs a new package"
+        elif base == "pipx" and sub in {"install", "run", "inject"}:
+            reason = f"pipx {sub} installs or runs a package"
+        elif base == "cargo" and sub in {"install", "binstall"}:
+            reason = f"cargo {sub} installs a crate"
+        elif base == "go" and (
+            sub == "install"
+            or (sub == "run" and any(a and "@" in a for a in operands[1:]))
+        ):
+            reason = f"go {sub} downloads and builds a module"
+        elif base == "gem" and sub == "install":
+            reason = "gem install installs a gem"
+        elif base == "nix" and sub in {"shell", "run"}:
+            reason = f"nix {sub} fetches and runs a package"
+        elif (
+            base == "nix"
+            and sub == "profile"
+            and operands[1:2] in (["install"], ["add"])
+        ):
+            reason = "nix profile install adds a package"
+        elif base == "nix-shell" and (
+            {"-p", "--packages"} & flags or any(short_cluster(a, "p") for a in args)
+        ):
+            reason = "nix-shell -p fetches packages"
+        elif base == "nix-env" and (
+            {"-i", "--install"} & flags or any(short_cluster(a, "i") for a in args)
+        ):
+            reason = "nix-env -i installs a package"
+        if reason is not None:
+            self.decisions.ask(reason)
+
+    def mise(self, args, words_seen):
+        operands = [a for a in args if a is None or not a.startswith("-")]
+        sub = operands[0] if operands else None
+        if sub in {"exec", "x", "use", "u", "install", "i"}:
+            split = args.index("--") if "--" in args else len(args)
+            specs = [
+                a for a in args[:split] if a is not None and not a.startswith("-")
+            ][1:]
+            backend = [s for s in specs if ":" in s]
+            if backend:
+                self.decisions.ask(
+                    f"mise {sub} {backend[0]} fetches a package from a backend"
+                )
+            if sub in {"exec", "x"} and split < len(args):
+                inner = args[split + 1 :]
+                self.local(inner, [], (), b"", words_seen)
+
+    # -- H7: credentials -------------------------------------------------------------------
+
+    def credentials(self, base, args):
+        roots = [expand_home(p) for p in CREDENTIAL_PATHS]
+        allowed = [expand_home(p) for p in CREDENTIAL_EXCEPTIONS]
+
+        def under(path, prefixes):
+            return any(path == r or path.startswith(r + "/") for r in prefixes)
+
+        for arg in args:
+            if arg is None:
+                continue
+            path = arg.split("=", 1)[-1] if arg.startswith("-") else arg
+            path = expand_home(path)
+            if not path.startswith("/") and self.cwd is not None:
+                path = posixpath.normpath(posixpath.join(self.cwd, path))
+            if under(path, roots) and not under(path, allowed):
+                self.decisions.ask(f"{base} touches credential path {arg}")
+                return
+        operands = [a for a in args if a is not None and not a.startswith("-")]
+        token = (
+            (base == "gh" and operands[:2] == ["auth", "token"])
+            or (
+                base == "gcloud"
+                and "auth" in operands
+                and any(o.startswith("print-") for o in operands)
+            )
+            or (
+                base == "security"
+                and operands[:1]
+                and operands[0] in {"find-generic-password", "find-internet-password"}
+            )
+            or (
+                base == "aws"
+                and (
+                    operands[:2] == ["configure", "get"]
+                    or operands[:2] == ["sts", "get-session-token"]
+                )
+            )
+            or (base == "az" and operands[:2] == ["account", "get-access-token"])
+            or (base == "op" and operands[:1] and operands[0] in {"read", "item"})
+            or (base == "bw" and operands[:1] == ["get"])
+            or (
+                base == "sops"
+                and ({"-d", "--decrypt"} & set(args) or operands[:1] == ["decrypt"])
+            )
+            or (base == "age" and {"-d", "--decrypt"} & set(args))
+            or (base == "doppler" and operands[:1] == ["secrets"])
+        )
+        if token:
+            self.decisions.ask(f"{base} reads a credential or secret")
+
+
+class Remote:
+    """Read-only check of a command that runs on a prod host."""
+
+    def __init__(self, shell, host):
+        self.shell = shell
+        self.host = host
+        self.nesting = 0
+        self.words_seen = set()
+
+    def script(self, code):
+        if self.nesting >= MAX_NESTING:
+            self.shell.decisions.ask(f"nested remote code on prod host {self.host}")
+            return
+        parsed = self.shell.parse(code)
+        if parsed is None:
+            self.shell.decisions.ask(
+                f"unparseable remote command on prod host {self.host}"
+            )
+            return
+        root, data = parsed
+        if self.writes_files(root, data):
+            self.shell.decisions.ask(
+                f"remote command writes files on prod host {self.host}"
+            )
+            return
+        self.words_seen |= self.shell.static_words(root, data)
+        self.nesting += 1
+        try:
+            for words, _assignments, redirects in self.shell.commands(root, data):
+                if not self.read_only(words, redirects, data):
+                    self.shell.decisions.ask(
+                        f"write on prod host {self.host}: {summary(words)}"
+                    )
+                    return
+        finally:
+            self.nesting -= 1
+
+    def writes_files(self, root, data):
+        stack = [root]
+        while stack:
+            node = stack.pop()
+            if node.type == "file_redirect":
+                operator = next((c.type for c in node.children if not c.is_named), "")
+                targets = [
+                    self.shell.literal(c, data)
+                    for c in node.named_children
+                    if c.type != "file_descriptor"
+                ]
+                if operator in {">", ">>", "&>", "&>>", ">|", "<>"} and not all(
+                    t is not None and (t.startswith("/dev/") or t.isdigit())
+                    for t in targets
+                ):
+                    return True
+            stack.extend(node.children)
+        return False
+
+    def read_only(self, words, redirects, data):
+        name, args = unwrap(words)
+        if name is None:
+            return not words
+        base = posixpath.basename(name)
+        operands = [a for a in args if a is None or not a.startswith("-")]
+        sub = operands[0] if operands else None
+        flags = {a for a in args if a is not None}
+        if base in REMOTE_READ:
+            return True
+        if base == "ssh":
+            # A hop from the prod host to another host runs there; only a hop to another
+            # prod host is checked again.
+            if SSH_NO_SESSION & flags:
+                return True
+            host, remote, dynamic = ssh_target(args)
+            prod_hosts = self.shell.targets.get("ssh_hosts", [])
+            if dynamic:
+                # A loop variable host resolves to the prod names written in the script.
+                named = sorted(
+                    w
+                    for w in self.words_seen
+                    if matches(w.rsplit("@", 1)[-1], prod_hosts)
+                )
+                if not named:
+                    return True
+                host = named[0]
+            elif not matches(host, prod_hosts):
+                return True
+            if not remote or any(w is None for w in remote):
+                return False
+            Remote(self.shell, host).script(" ".join(remote))
+            return True
+        if base in SHELLS:
+            code = shell_code(args)
+            if code is not None:
+                self.script(code)
+                return True
+            return False
+        if base in {".", "source"}:
+            return bool(args) and args[0] is not None and args[0].startswith("/etc/")
+        if base == "sed":
+            return not any(
+                a is None or a.startswith(("-i", "--in-place")) for a in args
+            )
+        if base == "find":
+            return not (
+                {
+                    "-delete",
+                    "-exec",
+                    "-execdir",
+                    "-ok",
+                    "-okdir",
+                    "-fprint",
+                    "-fprintf",
+                    "-fls",
+                }
+                & flags
+            )
+        if base in {"systemctl", "service"}:
+            return sub in {
+                "status",
+                "show",
+                "cat",
+                "list-units",
+                "list-unit-files",
+                "list-timers",
+                "list-sockets",
+                "is-active",
+                "is-enabled",
+                "is-failed",
+                "list-dependencies",
+                "get-default",
+                None,
+            }
+        if base == "journalctl":
+            return not any(
+                a and a.startswith(("--vacuum", "--rotate", "--flush", "--sync"))
+                for a in args
+            )
+        if base in {"docker", "podman", "nerdctl"}:
+            second = operands[1] if len(operands) > 1 else None
+            return sub in {
+                "ps",
+                "logs",
+                "inspect",
+                "images",
+                "stats",
+                "top",
+                "version",
+                "info",
+                "port",
+                "history",
+                "diff",
+                "events",
+            } or (
+                sub
+                in {
+                    "network",
+                    "volume",
+                    "image",
+                    "container",
+                    "system",
+                    "compose",
+                    "context",
+                }
+                and second
+                in {
+                    "ls",
+                    "list",
+                    "inspect",
+                    "logs",
+                    "ps",
+                    "top",
+                    "port",
+                    "df",
+                    "info",
+                    "config",
+                    "images",
+                    "version",
+                    "history",
+                    "stats",
+                    None,
+                }
+            )
+        if base == "kubectl":
+            return sub in {
+                "get",
+                "describe",
+                "logs",
+                "top",
+                "explain",
+                "api-resources",
+                "api-versions",
+                "version",
+                "cluster-info",
+                "diff",
+                "auth",
+            } or (
+                sub == "config"
+                and operands[1:2] in (["view"], ["get-contexts"], ["current-context"])
+            )
+        if base == "git":
+            _repo, git_sub, rest = git_parts(args, "/")
+            rest_flags = {a for a in rest if a is not None}
+            if git_sub in {
+                "status",
+                "log",
+                "show",
+                "diff",
+                "rev-parse",
+                "ls-files",
+                "ls-tree",
+                "describe",
+                "shortlog",
+                "blame",
+                "cat-file",
+                "reflog",
+                "rev-list",
+                "grep",
+                "check-ignore",
+                "for-each-ref",
+                "merge-base",
+                "name-rev",
+                "show-ref",
+                "count-objects",
+                "ls-remote",
+            }:
+                return True
+            positionals = [a for a in rest if a is None or not a.startswith("-")]
+            if git_sub == "symbolic-ref":
+                return len(positionals) <= 1 and "--delete" not in rest_flags
+            if git_sub == "tag":
+                return not positionals or bool(
+                    {"-l", "--list", "--contains", "--points-at", "--merged"}
+                    & rest_flags
+                )
+            if git_sub == "branch":
+                return not (
+                    {
+                        "-d",
+                        "-D",
+                        "-m",
+                        "-M",
+                        "-c",
+                        "-C",
+                        "--delete",
+                        "--move",
+                        "--copy",
+                        "-f",
+                        "--force",
+                        "--set-upstream-to",
+                        "-u",
+                    }
+                    & rest_flags
+                )
+            if git_sub == "remote":
+                return [a for a in rest if a is not None][:1] in (
+                    [],
+                    ["-v"],
+                    ["show"],
+                    ["get-url"],
+                )
+            if git_sub == "config":
+                return bool(
+                    {"--get", "--get-all", "-l", "--list", "--get-regexp"} & rest_flags
+                )
+            return False
+        if base == "ip":
+            return not (
+                {
+                    "add",
+                    "del",
+                    "delete",
+                    "flush",
+                    "change",
+                    "replace",
+                    "set",
+                    "append",
+                    "prepend",
+                    "save",
+                    "restore",
+                    "exec",
+                }
+                & flags
+            )
+        if base in CLOUD_VERB_FIRST:
+            return first_verb(args) is None
+        if base in {"terraform", "tofu"}:
+            return (
+                sub
+                in {
+                    "plan",
+                    "show",
+                    "output",
+                    "validate",
+                    "version",
+                    "providers",
+                    "graph",
+                    "fmt",
+                }
+                and "-write" not in flags
+            )
+        if base == "curl":
+            outputs = [
+                args[index + 1] if index + 1 < len(args) else None
+                for index, a in enumerate(args)
+                if a in {"-o", "--output"}
+            ]
+            return (
+                _method(args) in {None, "GET", "HEAD"}
+                and all(o is not None and o.startswith("/dev/") for o in outputs)
+                and not any(
+                    a is not None
+                    and (
+                        a in CURL_DATA
+                        or a in {"-O", "--remote-name"}
+                        or a.startswith(
+                            ("--data", "--json", "--form", "--upload-file", "--output=")
+                        )
+                    )
+                    for a in args
+                )
+            )
+        if base == "mise":
+            return sub in {
+                "which",
+                "ls",
+                "list",
+                "current",
+                "where",
+                "doctor",
+                "version",
+                "env",
+                "tasks",
+                "config",
+                "outdated",
+                None,
+            }
+        if base == "patronictl":
+            positional_words = [
+                a for a in args if a is not None and not a.startswith("-")
+            ]
+            # -c takes the config path, which is the first positional word seen here.
+            verbs = [w for w in positional_words if not w.startswith("/")]
+            return verbs[:1] in (
+                ["list"],
+                ["history"],
+                ["show-config"],
+                ["topology"],
+                ["version"],
+                [],
+            )
+        if base == "wget":
+            return (
+                "--spider" in flags
+                or "-O-" in flags
+                or (
+                    "-O" in args
+                    and args[args.index("-O") + 1 : args.index("-O") + 2] == ["-"]
+                )
+            )
+        if base in {"crontab"}:
+            return flags == {"-l"}
+        if base in {"dpkg", "rpm"}:
+            return bool({"-l", "-s", "-L", "-q", "-qa", "--list", "--status"} & flags)
+        if base in {"apt", "apt-cache"}:
+            return sub in {"list", "show", "search", "policy", "depends", "rdepends"}
+        if base == "openssl":
+            return sub in {"x509", "s_client", "version", "verify", "crl", "dgst"}
+        if base in {
+            "timedatectl",
+            "hostnamectl",
+            "localectl",
+            "loginctl",
+            "networkctl",
+            "resolvectl",
+        }:
+            return sub in {"status", "show", "list", "list-sessions", None}
+        if base in {"env", "printenv"}:
+            return False
+        return False
+
+
+def _method(args):
+    for index, arg in enumerate(args):
+        if arg in {"-X", "--request"} and index + 1 < len(args):
+            return (args[index + 1] or "").upper()
+        if arg is not None and arg.startswith("-X") and len(arg) > 2:
+            return arg[2:].upper()
+    return None
+
+
+def short_cluster(word, letter):
+    return (
+        word is not None
+        and word.startswith("-")
+        and not word.startswith("--")
+        and len(word) > 1
+        and letter in word[1:]
+        and word[1:].isalpha()
+    )
+
+
+def unwrap(words):
+    """The executable and its arguments after known prefixes such as env or sudo."""
+    index = 0
+    while index < len(words):
+        value = words[index]
+        if value is None:
+            return None, []
+        base = posixpath.basename(value)
+        index += 1
+        if base not in WRAPPERS:
+            return value, words[index:]
+        skip_positional = POSITIONAL_PREFIX.get(base, 0)
+        operands = WRAPPER_OPERANDS.get(base, set())
+        while index < len(words):
+            item = words[index]
+            if item is None:
+                return None, []
+            if item == "--":
+                index += 1
+                break
+            if item in operands or (
+                # A short-option cluster such as sudo -iu USER ends in a value option.
+                not item.startswith("--")
+                and len(item) > 2
+                and item.startswith("-")
+                and f"-{item[-1]}" in operands
+            ):
+                index += 2
+            elif item.startswith("-") or base == "env" and "=" in item:
+                index += 1
+            elif skip_positional:
+                skip_positional -= 1
+                index += 1
+            else:
+                break
+    return None, []
+
+
+def shell_code(args):
+    """The static -c script of a shell call, if any."""
+    for index, arg in enumerate(args):
+        if arg is None:
+            return None
+        if not arg.startswith("-"):
+            return None
+        if not arg.startswith("--") and "c" in arg[1:]:
+            return args[index + 1] if index + 1 < len(args) else None
+    return None
+
+
+def reads_stdin_script(command):
+    try:
+        parts = shlex.split(command)
+    except ValueError:
+        return False
+    name, args = unwrap(parts)
+    if name is None or posixpath.basename(name) not in SHELLS:
+        return False
+    return (
+        not args
+        or "-s" in args
+        or all(a.startswith("-") and "c" not in a for a in args)
+    )
+
+
+def git_parts(args, cwd):
+    """(repository directory or None, subcommand, remaining words) of git arguments."""
+    index, repo = 0, cwd
+    while index < len(args):
+        value = args[index]
+        if value is None:
+            return None, None, []
+        if not value.startswith("-"):
+            break
+        if value == "-C":
+            target = args[index + 1] if index + 1 < len(args) else None
+            if target is None or repo is None:
+                repo = None
+            else:
+                repo = posixpath.normpath(posixpath.join(repo, expand_home(target)))
+            index += 2
+            continue
+        index += 2 if value in {"-c", "--git-dir", "--work-tree", "--namespace"} else 1
+    if index >= len(args) or args[index] is None:
+        return repo, None, []
+    return repo, args[index], args[index + 1 :]
+
+
+def git_discard(sub, rest, flags):
+    if sub == "checkout" and ({"--", "-f", "--force", "."} & flags):
+        return "checkout"
+    if sub == "restore":
+        staged_only = {"--staged", "-S"} & flags and not {"--worktree", "-W"} & flags
+        return None if staged_only else "restore"
+    if sub == "reset" and "--hard" in flags:
+        return "reset --hard"
+    if sub == "stash" and rest[:1] and rest[0] in {"drop", "clear"}:
+        return f"stash {rest[0]}"
+    return None
+
+
+def ssh_target(args):
+    """(host, remote words, host was dynamic) of ssh arguments."""
+    index = 0
+    while index < len(args):
+        value = args[index]
+        if value is None:
+            # A run-time word is taken as the host, so its remote command is still read.
+            return None, args[index + 1 :], True
+        if value == "--":
+            index += 1
+            break
+        if value.startswith("-") and len(value) > 1:
+            option = value[1:]
+            takes = False
+            for position, letter in enumerate(option):
+                if letter in SSH_VALUE_OPTIONS:
+                    takes = position == len(option) - 1
+                    break
+            index += 2 if takes else 1
+            continue
+        break
+    if index >= len(args):
+        return None, [], False
+    return args[index].rsplit("@", 1)[-1], args[index + 1 :], False
+
+
+def positional(args, value_options):
+    found, index = [], 0
+    while index < len(args):
+        value = args[index]
+        if value is not None and value.startswith("-") and len(value) > 1:
+            index += (
+                2 if value[-1] in value_options and not value.startswith("--") else 1
+            )
+            continue
+        found.append(value)
+        index += 1
+    return found
+
+
+def first_verb(args):
+    """The first mutating verb before any read verb in verb-first cloud CLIs."""
+    for arg in args:
+        if arg is None:
+            return None
+        if arg.startswith("-"):
+            continue
+        if arg in READ_VERBS or arg.startswith(
+            ("get-", "list-", "describe-", "print-")
+        ):
+            return None
+        if MUTATE_VERB.fullmatch(arg):
+            return arg
+    return None
+
+
+def pip_adds(args):
+    """True unless every input comes from -r/-c requirement or constraint files."""
+    index = 0
+    rest = args[1:] if args[:1] == ["install"] else args
+    while index < len(rest):
+        value = rest[index]
+        if value is None:
+            return True
+        if value in {"-r", "--requirement", "-c", "--constraint"}:
+            index += 2
+            continue
+        if value in {"-e", "--editable"}:
+            return True
+        if value.startswith("-"):
+            index += 1
+            continue
+        return True
+    return False
+
+
+# -- MCP ----------------------------------------------------------------------------------
+
+
+def mcp(tool, targets, decisions):
+    parts = tool.split("__")
+    if len(parts) < 3 or parts[0] != "mcp":
+        return
+    server, name = parts[1], "__".join(parts[2:])
+    if not matches(server, targets.get("mcp_servers", [])):
+        return
+    if not name.lower().startswith(READ_PREFIXES):
+        decisions.ask(f"MCP tool {name} on prod server {server} may change prod")
+
+
+# -- git snapshots ------------------------------------------------------------------------
+
+
+def snapshot(repo, operation, stamp, decisions):
+    def git(*args):
+        return subprocess.run(
+            [GIT, "-c", "core.hooksPath=/dev/null", "-C", repo, *args],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+
+    if git("rev-parse", "--is-inside-work-tree").returncode != 0:
+        return
+    if operation.startswith("stash"):
+        listed = git("stash", "list", "--format=%H")
+        if listed.returncode != 0:
+            decisions.ask(f"could not list stashes before git {operation}")
+            return
+        commits = listed.stdout.split()
+    else:
+        created = git("stash", "create")
+        if created.returncode != 0:
+            decisions.ask(f"could not snapshot local changes before git {operation}")
+            return
+        commits = created.stdout.split()[:1]
+    for index, commit in enumerate(commits):
+        ref = f"refs/agent-safety/{stamp}" + (f"-{index}" if len(commits) > 1 else "")
+        updated = git(
+            "update-ref", "-m", f"agent-guard before git {operation}", ref, commit
+        )
+        if updated.returncode != 0:
+            decisions.ask(f"could not record a snapshot before git {operation}")
+            return
+        log(f"{repo} {ref} {commit} before git {operation}")
+
+
+def log(line):
+    try:
+        os.makedirs(STATE, exist_ok=True)
+        with open(
+            os.path.join(STATE, "snapshots.log"), "a", encoding="utf-8"
+        ) as handle:
+            handle.write(f"{datetime.now().isoformat(timespec='seconds')} {line}\n")
+    except OSError:
+        pass
+
+
+# -- entry --------------------------------------------------------------------------------
+
+
+def field(payload, snake, camel, default=None):
+    return payload.get(snake, payload.get(camel, default))
+
+
+def load_targets():
+    try:
+        with open(TARGETS, "rb") as handle:
+            data = tomllib.load(handle)
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    return {
+        k: [str(v) for v in data.get(k, [])]
+        for k in ("ssh_hosts", "mcp_servers", "values")
+    }
+
+
+def emit(decision, reasons):
+    print(
+        json.dumps(
+            {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": decision,
+                    "permissionDecisionReason": "agent-guard: " + "; ".join(reasons),
+                }
+            }
+        )
+    )
+
+
+def timeout(_signum, _frame):
+    raise TimeoutError
+
+
+def analyse(payload, decisions):
+    if not isinstance(payload, dict):
+        decisions.ask("hook input is not an object")
+        return
+    tool = field(payload, "tool_name", "toolName", "")
+    targets = load_targets()
+    if targets is None:
+        decisions.ask(f"prod target list {TARGETS} is missing or invalid")
+        return
+    if isinstance(tool, str) and tool.startswith("mcp__"):
+        mcp(tool, targets, decisions)
+        return
+    if tool not in {"Bash", "run_terminal_command"}:
+        return
+    tool_input = field(payload, "tool_input", "toolInput", {})
+    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+    if not isinstance(command, str) or len(command) > MAX_BYTES:
+        decisions.ask("shell command is missing or too large to check")
+        return
+    cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else os.getcwd()
+    sys.path.append(PARSER_SITE)
+    import tree_sitter_bash
+    from tree_sitter import Language, Parser
+
+    shell = Shell(
+        Parser(Language(tree_sitter_bash.language())), decisions, targets, cwd
+    )
+    shell.analyse(command)
+    if decisions.denies:
+        return
+    stamp = datetime.now().strftime("%Y%m%dT%H%M%S") + f"-{os.getpid()}"
+    for repo, operation in decisions.discards:
+        if repo is None:
+            decisions.ask(
+                f"cannot tell which repository git {operation} runs in to snapshot it"
+            )
+        else:
+            snapshot(repo, operation, stamp, decisions)
+
+
+def main():
+    decisions = Decisions()
+    signal.signal(signal.SIGALRM, timeout)
+    signal.setitimer(
+        signal.ITIMER_REAL, max(0.001, STARTED + TOTAL_SECONDS - time.monotonic())
+    )
+    try:
+        raw = sys.stdin.buffer.read(MAX_BYTES + 1)
+        payload = json.loads(raw) if len(raw) <= MAX_BYTES else None
+        analyse(payload, decisions)
+    except TimeoutError:
+        decisions.ask("agent-guard ran out of time checking this call")
+    # Any unexpected failure asks rather than crashing, which onFailure would turn into
+    # a block of every Bash call.
+    except Exception as error:  # noqa: BLE001
+        decisions.ask(f"agent-guard could not check this call ({type(error).__name__})")
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+    if decisions.denies:
+        emit("deny", decisions.denies)
+    elif decisions.asks:
+        emit("ask", decisions.asks)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
