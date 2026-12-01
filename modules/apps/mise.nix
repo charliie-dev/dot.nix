@@ -177,6 +177,13 @@
           lazy = true;
           lazy_bins = [ "tokscale" ];
         };
+        # Agent skills installer for the ~/.agents/skills hub (skills-lock.json); used by
+        # hand, since `npx` is denied to agents.
+        "npm:skills" = {
+          version = "latest";
+          lazy = true;
+          lazy_bins = [ "skills" ];
+        };
       };
       settings = {
         # https://mise.jdx.dev/configuration/settings.html
