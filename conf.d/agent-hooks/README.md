@@ -20,6 +20,7 @@ upstream's git-author check.
 | `imp-contract preflight` | PreToolUse `Write\|Edit\|MultiEdit\|NotebookEdit` | context | In a repository with `.imp.toml`, once per session per Contract, names the Contract whose `covers` match the file about to change, its tests and `mise run imp:run <id>`. |
 | `imp-contract pending` | PostToolUse `Write\|Edit\|MultiEdit\|NotebookEdit` | feedback | Adds those Contracts to the session's pending list; after an edit to `docs/contract/*.md` or `.imp.toml`, sends `mise run imp:check` errors back. |
 | `imp-contract stop` | Stop | block (reminder) | Blocks stopping while a pending Contract with tests has no receipt `mise run imp:verify` accepts, listing the `imp:run` commands. Releases, with an audit line, on the 3rd stop with the same missing set, the 6th block in a session, or any mise or imp error. |
+| `imp-permit-gate` | PreToolUse `Write\|Edit\|MultiEdit` | deny | In a repository with `.imp.toml`, an edit to `docs/contract/<id>.md` or `.imp.toml` that `mise run imp:weakens` calls loosening (a test or covers glob removed, id changed, owner added, approvals lowered, a `[[tests]]` entry changed, a `phase.ignore` pattern added) is denied unless the user issued a permit with `imp-permit`; the deny message gives the exact command. A permit is bound to the session, repository and target, expires after 30 minutes and allows one edit. When `imp:weakens` cannot decide, the edit is denied. |
 | `ask-explainer` | wraps a PreToolUse hook | annotation | Runs the wrapped hook unchanged; when it answers `ask`, appends a Haiku reading (what it does, what it touches, reversibility, risk) from `claude -p --safe-mode` to the dialog. Never changes a decision. |
 
 The code-search gate points to `ccsi`
@@ -44,7 +45,9 @@ home-manager installs the files in `~/.config/agent-hooks/`. Register them by ha
   { "matcher": "Write|Edit|MultiEdit", "hooks": [
     { "type": "command", "command": "/Users/charles/.config/agent-hooks/always-on-size-gate", "timeout": 10 } ] },
   { "matcher": "Write|Edit|MultiEdit|NotebookEdit", "hooks": [
-    { "type": "command", "command": "/Users/charles/.config/agent-hooks/imp-contract preflight", "timeout": 30 } ] }
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/imp-contract preflight", "timeout": 30 } ] },
+  { "matcher": "Write|Edit|MultiEdit", "hooks": [
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/imp-permit-gate", "timeout": 40 } ] }
 ],
 "PostToolUse": [
   { "matcher": "Write|Edit|MultiEdit", "hooks": [
@@ -84,6 +87,7 @@ the timeout to cover the 12-second model call:
 | `skill-install-scan` | `touch ~/.local/state/agent-hooks/skill-install-scan.disabled` |
 | `gate-authoring-nudge` | `touch ~/.local/state/agent-hooks/gate-authoring-nudge.disabled` |
 | `ask-explainer` | `touch ~/.local/state/agent-hooks/ask-explainer.disabled` (decisions pass through unread) |
+| `imp-permit-gate` | `touch ~/.local/state/agent-hooks/imp-permit-gate.disabled`, or `IMP_PERMIT_GATE_DISABLE=1`; one edit at a time: `~/.config/agent-hooks/imp-permit --session <id> --repo <root> <contract id or .imp.toml>` (`--minutes`, default 30) |
 | `imp-contract` | `touch ~/.local/state/agent-hooks/imp-contract.disabled`, or `IMP_CONTRACT_DISABLE=1`; limits via `IMP_CONTRACT_{SAME,TOTAL}_LIMIT` (3, 6), mise timeout via `IMP_CONTRACT_TIMEOUT` (20 s; Stop uses three times it) |
 
 Deny events are logged without secret values to
@@ -91,6 +95,8 @@ Deny events are logged without secret values to
 `always-on-size-gate.jsonl`, and `ask-explainer.log` keeps the last 500 readings (input
 masked and cut to 200 characters). `imp-contract.jsonl` records each Stop release, and
 `imp-contract/<session>.json` holds a session's reminders and pending Contracts.
+`imp-permit-gate.jsonl` records each deny and each permit used; unused permits sit in
+`imp-permits/`.
 
 ## Not adopted from upstream
 

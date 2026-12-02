@@ -51,6 +51,12 @@ in
     # hook's PATH in repositories with .imp.toml.
     "agent-hooks/imp-contract".source =
       pythonHook "agent-hooks-imp-contract" ../../conf.d/agent-hooks/imp_contract.py;
+    # Denies loosening a Contract or .imp.toml without a permit; imp-permit is the command
+    # the user runs to issue one (agent-guard asks before an agent runs it).
+    "agent-hooks/imp-permit-gate".source =
+      pythonHook "agent-hooks-imp-permit-gate" ../../conf.d/agent-hooks/imp_permit_gate.py;
+    "agent-hooks/imp-permit".source =
+      pythonHook "agent-hooks-imp-permit" ../../conf.d/agent-hooks/imp_permit.py;
     # Calls `claude -p` from the hook's PATH, with the session's provider environment.
     "agent-hooks/ask-explainer".source =
       pythonHook "agent-hooks-ask-explainer" ../../conf.d/agent-hooks/ask_explainer.py;
