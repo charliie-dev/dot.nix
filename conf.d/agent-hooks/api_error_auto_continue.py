@@ -7,6 +7,8 @@
   `rex do agent_auto_continue -b $REX_BLOCK kind=… delay=…` 交給 Rex。送什麼文字、等幾秒、
   連續上限與開關都在 home-manager 的 Rex 設定（modules/apps/rex/init.lua）；本檔只判斷錯誤類型，
   429 時從錯誤訊息的「not asked again before HH:MM」算出要等幾秒。
+  Rex 回 scheduled 與秒數後，背景程序（--send）等完再呼叫 agent_auto_continue_send：
+  init.lua 的 action 沒有計時器（rex.after 只在 rex do 腳本裡有）。
 - stop（Stop）：本 session 先前觸發過續跑時，呼叫 agent_auto_continue_reset 讓 Rex 歸零計數。
 
 0. Threat model：提示型自動化，判不出來就什麼都不做（不打字）。
@@ -221,7 +223,40 @@ def on_failure(payload: dict) -> None:
         m = marker(session)
         m.parent.mkdir(parents=True, exist_ok=True)
         m.write_text(block, encoding="utf-8")
+        delay = result.get("delay")
+        delay = delay if isinstance(delay, (int, float)) and 0 <= delay <= 3600 else 3
+        # Rex actions in init.lua have no timer, so a detached child waits, then asks Rex to send.
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-IS",
+                os.path.abspath(__file__),
+                "--send",
+                block,
+                str(delay),
+                session,
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
     log({**base, "block": block, **result})
+
+
+def send_later(block: str, delay: str, session: str) -> None:
+    time.sleep(float(delay))
+    if (state_dir() / "api-error-auto-continue.disabled").exists():
+        log({"event": "send", "session": session, "block": block, "action": "disabled"})
+        return
+    log(
+        {
+            "event": "send",
+            "session": session,
+            "block": block,
+            **rex_do(block, "agent_auto_continue_send"),
+        }
+    )
 
 
 def on_stop(payload: dict) -> None:
@@ -246,6 +281,12 @@ def on_stop(payload: dict) -> None:
 
 def main(argv: list[str]) -> int:
     if (state_dir() / "api-error-auto-continue.disabled").exists():
+        return 0
+    if argv[1:2] == ["--send"] and len(argv) == 5 and _BLOCK_RE.fullmatch(argv[2]):
+        try:
+            send_later(argv[2], argv[3], argv[4])
+        except Exception as e:  # noqa: BLE001 - 背景程序：出錯只記錄
+            log({"event": "internal_error", "error": repr(e)[:300]})
         return 0
     try:
         payload = json.load(sys.stdin)

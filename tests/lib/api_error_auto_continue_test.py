@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -61,8 +62,9 @@ class Hook(unittest.TestCase):
         self.spec(
             {
                 "agent_auto_continue": {
-                    "result": {"action": "scheduled", "count": 1, "delay": 3}
+                    "result": {"action": "scheduled", "count": 1, "delay": 0}
                 },
+                "agent_auto_continue_send": {"result": {"action": "sent"}},
                 "agent_auto_continue_reset": {"result": {"action": "reset"}},
             }
         )
@@ -99,6 +101,18 @@ class Hook(unittest.TestCase):
             else []
         )
 
+    def actions(self, name=None):
+        names = [c[1] for c in self.calls()]
+        return names if name is None else [n for n in names if n == name]
+
+    def wait_for(self, name, count=1, timeout=10):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if len(self.actions(name)) >= count:
+                return True
+            time.sleep(0.1)
+        return False
+
     def rows(self):
         p = self.state / "api-error-auto-continue.jsonl"
         return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
@@ -115,22 +129,41 @@ class Hook(unittest.TestCase):
         for error, message, kind in cases:
             with self.subTest(kind):
                 self.failure(error, message)
-                argv = self.calls()[-1]
+                argv = [c for c in self.calls() if c[1] == "agent_auto_continue"][-1]
                 self.assertEqual(
                     argv[:5], ["do", "agent_auto_continue", "-b", BLOCK, "--json"]
                 )
                 self.assertIn(f"kind={kind}", argv)
-        self.assertIn("delay=30", self.calls()[-1])
-        self.assertEqual(self.rows()[-1]["action"], "scheduled")
+        last = [c for c in self.calls() if c[1] == "agent_auto_continue"][-1]
+        self.assertIn("delay=30", last)
+        self.assertTrue(any(r.get("action") == "scheduled" for r in self.rows()))
+
+    def test_a_scheduled_continue_is_sent_by_a_detached_child(self):
+        self.failure("overloaded")
+        self.assertTrue(self.wait_for("agent_auto_continue_send"))
+        send = self.actions()[-1:]
+        self.assertEqual(send, ["agent_auto_continue_send"])
+        self.assertTrue(self.wait_until_row("send", "sent"))
+
+    def wait_until_row(self, event, action, timeout=10):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if any(
+                r.get("event") == event and r.get("action") == action
+                for r in self.rows()
+            ):
+                return True
+            time.sleep(0.1)
+        return False
 
     def test_stop_resets_only_after_a_scheduled_continue(self):
         self.run_hook("stop", {"session_id": "s1"})
         self.assertEqual(self.calls(), [])
         self.failure("overloaded")
         self.run_hook("stop", {"session_id": "s1"})
-        self.assertEqual(self.calls()[-1][:2], ["do", "agent_auto_continue_reset"])
+        self.assertEqual(len(self.actions("agent_auto_continue_reset")), 1)
         self.run_hook("stop", {"session_id": "s1"})
-        self.assertEqual(len(self.calls()), 2)
+        self.assertEqual(len(self.actions("agent_auto_continue_reset")), 1)
 
     # ---- known-bad: everything else types nothing ------------------------------------------
 
@@ -159,7 +192,7 @@ class Hook(unittest.TestCase):
         )
         transcript.write_text(json.dumps({"type": "user", "entrypoint": "cli"}) + "\n")
         self.failure("overloaded", transcript=str(transcript))
-        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual(len(self.actions("agent_auto_continue")), 1)
 
     # ---- boundary: the cap lives in Rex; a capped answer leaves no reset marker ------------
 
@@ -201,7 +234,7 @@ class Hook(unittest.TestCase):
         self.state.mkdir(exist_ok=True)
         (self.state / "api-error-auto-continue.disabled").write_text("")
         self.failure("overloaded")
-        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual(len(self.actions("agent_auto_continue")), 1)
 
     def test_linked_log_is_refused(self):
         victim = self.tmp / "victim"

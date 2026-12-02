@@ -154,17 +154,19 @@ local function agent_busy(session_id, block_id)
 	return false
 end
 
+-- 第一段:決定這次要不要續跑、等幾秒。init.lua 的 action 沒有計時器(rex.after 只在
+-- rex do 的腳本裡有),所以由 hook 的背景程序等完再呼叫 agent_auto_continue_send。
 rex.action({
 	name = "agent_auto_continue",
-	title = "Claude Code: Continue After API Error",
-	description = "Type the continue text into this pane after a delay, at most max_consecutive times in a row.",
+	title = "Claude Code: Schedule Continue After API Error",
+	description = "Count one automatic continue for this pane and return how many seconds to wait, at most max_consecutive times in a row.",
 	args = { kind = "string?", delay = "number?" },
 	run = function(ctx, args)
 		if not auto_continue.enabled then
 			return { action = "disabled" }
 		end
-		local block, session = ctx.block_id, ctx.session_id
-		if block == nil or session == nil then
+		local block = ctx.block_id
+		if block == nil or ctx.session_id == nil then
 			return { action = "no_block" }
 		end
 		local count = auto_continue_count[block] or 0
@@ -176,18 +178,32 @@ rex.action({
 		if args.kind == "rate_limit" then
 			delay = math.min(math.max(tonumber(args.delay) or 30, delay), auto_continue.rate_limit_max_delay)
 		end
-		rex.after(delay, function()
-			if agent_busy(session, block) then
-				return
-			end
-			rex.call("block.method", {
-				session_id = session,
-				block_id = block,
-				method = "write",
-				args = { data = auto_continue.text .. "\r" },
-			})
-		end)
 		return { action = "scheduled", count = count + 1, delay = delay }
+	end,
+})
+
+-- 第二段:等完之後送字,但 Claude Code 正在工作或等使用者回應時不打字。
+rex.action({
+	name = "agent_auto_continue_send",
+	title = "Claude Code: Send Continue Text",
+	run = function(ctx)
+		if not auto_continue.enabled then
+			return { action = "disabled" }
+		end
+		local block, session = ctx.block_id, ctx.session_id
+		if block == nil or session == nil then
+			return { action = "no_block" }
+		end
+		if agent_busy(session, block) then
+			return { action = "skipped_busy" }
+		end
+		rex.call("block.method", {
+			session_id = session,
+			block_id = block,
+			method = "write",
+			args = { data = auto_continue.text .. "\r" },
+		})
+		return { action = "sent" }
 	end,
 })
 
