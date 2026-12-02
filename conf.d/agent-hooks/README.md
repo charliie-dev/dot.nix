@@ -17,6 +17,9 @@ upstream's git-author check.
 | `skill-description-gate` | PostToolUse `Write\|Edit` | feedback (exit 2) | After a `*/skills/*/SKILL.md` write: a description under 40 characters is always sent back; a missing "Use when…", a missing "Do not use…" or one over 600 characters is sent back unless `<!-- desc-audit-suppress: field — reason -->` sits in the first 15 body lines. |
 | `skill-install-scan` | PostToolUse `Bash\|Write\|Edit` | context | After `skills add` of a third-party source, `claude plugin install` / `marketplace add`, or a write into an installed skill, command or agent, asks for a four-class soft-injection scan before use. Own skills (`~/.config/home-manager/skills`) are skipped. |
 | `gate-authoring-nudge` | PostToolUse `Edit\|Write\|MultiEdit` | context | Once per session, on editing hook sources (`conf.d/{bashka,agent-guard,agent-hooks,git-hooks}`, `.claude/hooks`), points to the `gate-authoring` skill unless it is already loaded. |
+| `imp-contract preflight` | PreToolUse `Write\|Edit\|MultiEdit\|NotebookEdit` | context | In a repository with `.imp.toml`, once per session per Contract, names the Contract whose `covers` match the file about to change, its tests and `mise run imp:run <id>`. |
+| `imp-contract pending` | PostToolUse `Write\|Edit\|MultiEdit\|NotebookEdit` | feedback | Adds those Contracts to the session's pending list; after an edit to `docs/contract/*.md` or `.imp.toml`, sends `mise run imp:check` errors back. |
+| `imp-contract stop` | Stop | block (reminder) | Blocks stopping while a pending Contract with tests has no receipt `mise run imp:verify` accepts, listing the `imp:run` commands. Releases, with an audit line, on the 3rd stop with the same missing set, the 6th block in a session, or any mise or imp error. |
 | `ask-explainer` | wraps a PreToolUse hook | annotation | Runs the wrapped hook unchanged; when it answers `ask`, appends a Haiku reading (what it does, what it touches, reversibility, risk) from `claude -p --safe-mode` to the dialog. Never changes a decision. |
 
 The code-search gate points to `ccsi`
@@ -39,14 +42,22 @@ home-manager installs the files in `~/.config/agent-hooks/`. Register them by ha
   { "matcher": "Read", "hooks": [
     { "type": "command", "command": "/Users/charles/.config/agent-hooks/read-image-shrink", "timeout": 30 } ] },
   { "matcher": "Write|Edit|MultiEdit", "hooks": [
-    { "type": "command", "command": "/Users/charles/.config/agent-hooks/always-on-size-gate", "timeout": 10 } ] }
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/always-on-size-gate", "timeout": 10 } ] },
+  { "matcher": "Write|Edit|MultiEdit|NotebookEdit", "hooks": [
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/imp-contract preflight", "timeout": 30 } ] }
 ],
 "PostToolUse": [
   { "matcher": "Write|Edit|MultiEdit", "hooks": [
     { "type": "command", "command": "/Users/charles/.config/agent-hooks/skill-description-gate", "timeout": 10 },
     { "type": "command", "command": "/Users/charles/.config/agent-hooks/gate-authoring-nudge", "timeout": 10 } ] },
   { "matcher": "Bash|Write|Edit|MultiEdit", "hooks": [
-    { "type": "command", "command": "/Users/charles/.config/agent-hooks/skill-install-scan", "timeout": 10 } ] }
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/skill-install-scan", "timeout": 10 } ] },
+  { "matcher": "Write|Edit|MultiEdit|NotebookEdit", "hooks": [
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/imp-contract pending", "timeout": 30 } ] }
+],
+"Stop": [
+  { "hooks": [
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/imp-contract stop", "timeout": 90 } ] }
 ]
 ```
 
@@ -73,17 +84,19 @@ the timeout to cover the 12-second model call:
 | `skill-install-scan` | `touch ~/.local/state/agent-hooks/skill-install-scan.disabled` |
 | `gate-authoring-nudge` | `touch ~/.local/state/agent-hooks/gate-authoring-nudge.disabled` |
 | `ask-explainer` | `touch ~/.local/state/agent-hooks/ask-explainer.disabled` (decisions pass through unread) |
+| `imp-contract` | `touch ~/.local/state/agent-hooks/imp-contract.disabled`, or `IMP_CONTRACT_DISABLE=1`; limits via `IMP_CONTRACT_{SAME,TOTAL}_LIMIT` (3, 6), mise timeout via `IMP_CONTRACT_TIMEOUT` (20 s; Stop uses three times it) |
 
 Deny events are logged without secret values to
 `~/.local/state/agent-hooks/*-audit.jsonl`; the size gate logs every in-scope write to
 `always-on-size-gate.jsonl`, and `ask-explainer.log` keeps the last 500 readings (input
-masked and cut to 200 characters).
+masked and cut to 200 characters). `imp-contract.jsonl` records each Stop release, and
+`imp-contract/<session>.json` holds a session's reminders and pending Contracts.
 
 ## Not adopted from upstream
 
 | Hook | Why |
 |---|---|
-| `contract-test-preflight-gate`, `contract-test-receipt-gate` | Need `scripts/contract-test-helper.sh` and `scripts/contract-test-run`, which the upstream repository has never published. |
+| `contract-test-preflight-gate`, `contract-test-receipt-gate` | Need `scripts/contract-test-helper.sh` and `scripts/contract-test-run`, which the upstream repository has never published. `imp-contract` covers the same ground with imp Contracts: `covers` and `run` in charliie-dev/meta's checker, receipts from `imp:run`. |
 | `agent-contract-validator-gate`, `agent-contract-gate-permit` | Validate the author's `agents/`, skill and hook contracts in a git-tracked `~/.claude`; the config dir here is not a repository and has no `agents/`. Its dirty-worktree rule allows only `--ff-only` merges, which conflicts with the `--no-ff` rule of `main-pre-push`. |
 | `skill-verify-once-gate` | Limits re-dispatching the `skill-verify-auditor` agent, which needs that agent, the `review-method` skill and Self-Verify sections in skills; revisit with the agents and skills. |
 

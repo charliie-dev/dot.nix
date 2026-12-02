@@ -47,6 +47,10 @@ in
       script "agent-hooks-gate-authoring-nudge" "${pkgs.bash}/bin/bash"
         ../../conf.d/agent-hooks/gate_authoring_nudge.sh
         { "@jq@" = "${pkgs.jq}/bin/jq"; };
+    # One file for three events (preflight / pending / stop); calls `mise run imp:*` from the
+    # hook's PATH in repositories with .imp.toml.
+    "agent-hooks/imp-contract".source =
+      pythonHook "agent-hooks-imp-contract" ../../conf.d/agent-hooks/imp_contract.py;
     # Calls `claude -p` from the hook's PATH, with the session's provider environment.
     "agent-hooks/ask-explainer".source =
       pythonHook "agent-hooks-ask-explainer" ../../conf.d/agent-hooks/ask_explainer.py;
