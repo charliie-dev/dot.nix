@@ -18,7 +18,7 @@ upstream's git-author check.
 | `skill-install-scan` | PostToolUse `Bash\|Write\|Edit` | context | After `skills add` of a third-party source, `claude plugin install` / `marketplace add`, or a write into an installed skill, command or agent, asks for a four-class soft-injection scan before use. Own skills (`~/.config/home-manager/skills`) are skipped. |
 | `gate-authoring-nudge` | PostToolUse `Edit\|Write\|MultiEdit` | context | Once per session, on editing hook sources (`conf.d/{bashka,agent-guard,agent-hooks,git-hooks}`, `.claude/hooks`), points to the `gate-authoring` skill unless it is already loaded. |
 | `imp-contract preflight` | PreToolUse `Write\|Edit\|MultiEdit\|NotebookEdit` | context | In a repository with `.imp.toml`, once per session per Contract, names the Contract whose `covers` match the file about to change, its tests and `mise run imp:run <id>`. |
-| `imp-contract pending` | PostToolUse `Write\|Edit\|MultiEdit\|NotebookEdit` | feedback | Adds those Contracts to the session's pending list; after an edit to `docs/contract/*.md` or `.imp.toml`, sends `mise run imp:check` errors back. |
+| `imp-contract pending` | PostToolUse `Write\|Edit\|MultiEdit\|NotebookEdit` | feedback + context | Adds those Contracts to the session's pending list; after an edit to `docs/contract/*.md` or `.imp.toml`, sends `mise run imp:check` errors back. When a Contract passes and its frontmatter changed since the session last looked, `mise run imp:blast` (sem, adapted from upstream `sem-plan-blast-radius`) lists callers outside its `covers` and the covered files sem cannot see. |
 | `imp-contract stop` | Stop | block (reminder) | Blocks stopping while a pending Contract with tests has no receipt `mise run imp:verify` accepts, listing the `imp:run` commands. Releases, with an audit line, on the 3rd stop with the same missing set, the 6th block in a session, or any mise or imp error. |
 | `imp-permit-gate` | PreToolUse `Write\|Edit\|MultiEdit` | deny | In a repository with `.imp.toml`, an edit to `docs/contract/<id>.md` or `.imp.toml` that `mise run imp:weakens` calls loosening (a test or covers glob removed, id changed, owner added, approvals lowered, a `[[tests]]` entry changed, a `phase.ignore` pattern added) is denied unless the user issued a permit with `imp-permit`; the deny message gives the exact command. A permit is bound to the session, repository and target, expires after 30 minutes and allows one edit. When `imp:weakens` cannot decide, the edit is denied. |
 | `model-routing-gate` | PreToolUse `Agent\|Task\|Workflow` | deny | A general-purpose subagent (also when no type is given) must name `model`; `fable` needs `<fable-ok: reason>` and a fork (always the main model) `<fork-ok: reason>` in the description. A Workflow script's `agent()` whose options object names neither `model` nor `agentType` is denied with its line numbers. The deny message carries the model rule. |
@@ -70,7 +70,7 @@ home-manager installs the files in `~/.config/agent-hooks/`. Register them by ha
   { "matcher": "Bash|Write|Edit|MultiEdit", "hooks": [
     { "type": "command", "command": "/Users/charles/.config/agent-hooks/skill-install-scan", "timeout": 10 } ] },
   { "matcher": "Write|Edit|MultiEdit|NotebookEdit", "hooks": [
-    { "type": "command", "command": "/Users/charles/.config/agent-hooks/imp-contract pending", "timeout": 30 } ] },
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/imp-contract pending", "timeout": 75 } ] },
   { "hooks": [
     { "type": "command", "command": "/Users/charles/.config/agent-hooks/session-limit-nudge", "timeout": 5 } ] }
 ],
@@ -109,7 +109,7 @@ the timeout to cover the 12-second model call:
 | `model-drift-watch` | `touch ~/.local/state/agent-hooks/model-drift-watch.disabled` |
 | `session-limit-nudge` | `touch ~/.local/state/agent-hooks/session-limit-nudge.disabled`; threshold `SESSION_LIMIT_NUDGE_THRESHOLD` (90), cache age `SESSION_LIMIT_NUDGE_MAX_AGE` (900 s) |
 | `api-error-auto-continue` | `touch ~/.local/state/agent-hooks/api-error-auto-continue.disabled`, or `enabled = false` in `modules/apps/rex/init.lua` |
-| `imp-contract` | `touch ~/.local/state/agent-hooks/imp-contract.disabled`, or `IMP_CONTRACT_DISABLE=1`; limits via `IMP_CONTRACT_{SAME,TOTAL}_LIMIT` (3, 6), mise timeout via `IMP_CONTRACT_TIMEOUT` (20 s; Stop uses three times it) |
+| `imp-contract` | `touch ~/.local/state/agent-hooks/imp-contract.disabled`, or `IMP_CONTRACT_DISABLE=1`; limits via `IMP_CONTRACT_{SAME,TOTAL}_LIMIT` (3, 6), mise timeout via `IMP_CONTRACT_TIMEOUT` (20 s; Stop uses three times it); only the `imp:blast` note: `touch ~/.local/state/agent-hooks/imp-blast.disabled`, or `IMP_BLAST_DISABLE=1`; scan budget `IMP_BLAST_BUDGET` (15 s) |
 
 Deny events are logged without secret values to
 `~/.local/state/agent-hooks/*-audit.jsonl`; the size gate logs every in-scope write to
@@ -128,6 +128,9 @@ masked and cut to 200 characters). `imp-contract.jsonl` records each Stop releas
 | `workflow-monitor-nudge` | Points to the author's `/workflow-monitor` quota guard; revisit with the commands. |
 | `contract-test-preflight-gate`, `contract-test-receipt-gate` | Need `scripts/contract-test-helper.sh` and `scripts/contract-test-run`, which the upstream repository has never published. `imp-contract` covers the same ground with imp Contracts: `covers` and `run` in charliie-dev/meta's checker, receipts from `imp:run`. |
 | `agent-contract-validator-gate`, `agent-contract-gate-permit` | Validate the author's `agents/`, skill and hook contracts in a git-tracked `~/.claude`; the config dir here is not a repository and has no `agents/`. Its dirty-worktree rule allows only `--ff-only` merges, which conflicts with the `--no-ff` rule of `main-pre-push`. |
+| `herdr-worker-stop-gate` | Checks that a Herdr orchestrator session has collected its worker panes before it stops. Herdr is not used (Rex is), and no flow here has an orchestrator collect results from worker panes; `handoff` passes work on for good. |
+| `sem-plan-blast-radius` | Watches openspec `tasks.md` plans, which nothing here writes; the same sem impact scan runs on Contracts instead, in `imp-contract pending`. |
+| `matt-tdd-gate`, `ticket-yagni`, `review-spec-*`, `pr-review-*` | Gates for upstream's `implement`, `to-tickets`, `/review-spec` and `/pr-review` flows; each comes in with its flow, if adopted. |
 | `skill-verify-once-gate` | Limits re-dispatching the `skill-verify-auditor` agent, which needs that agent, the `review-method` skill and Self-Verify sections in skills; revisit with the agents and skills. |
 
 ## Scope
