@@ -234,6 +234,96 @@ class HookTest(unittest.TestCase):
         self.spec({"imp:covers": {"stdout": "[]"}, "imp:check": {}})
         self.assertIsNone(self.edit("pending", self.repo / ".imp.toml"))
 
+    def test_contract_write_shows_blast_once_per_frontmatter(self):
+        blast = {
+            "contract": "c1",
+            "covered": 3,
+            "outside": [
+                {
+                    "entity": "parse",
+                    "type": "function",
+                    "file": "src/a.rs",
+                    "dependents": [
+                        {
+                            "name": "main",
+                            "type": "function",
+                            "file": "bin/m.rs",
+                            "line": 7,
+                        }
+                    ],
+                }
+            ],
+            "unseen": [".mise/tasks/x.py"],
+            "incomplete": 1,
+            "truncated": True,
+        }
+        self.spec(
+            {
+                "imp:covers": {"stdout": "[]"},
+                "imp:check": {},
+                "imp:blast": {"stdout": json.dumps(blast)},
+            }
+        )
+        contract = self.repo / "docs" / "contract" / "c1.md"
+        ctx = self.edit("pending", contract)["hookSpecificOutput"]["additionalContext"]
+        for want in (
+            "`parse`",
+            "main（bin/m.rs:7）",
+            ".mise/tasks/x.py",
+            "1 個 entity",
+            "上限",
+        ):
+            self.assertIn(want, ctx)
+        self.assertIsNone(self.edit("pending", contract))
+        contract.write_text("---\nid: c1\ncovers: [src/**, lib/**]\n---\n")
+        self.assertIsNotNone(self.edit("pending", contract))
+        self.assertEqual(self.calls().count("imp:blast"), 2)
+        # Another session asks again; behaviors.md and .imp.toml never ask.
+        self.assertIsNotNone(self.edit("pending", contract, session="s2"))
+        (self.repo / "docs" / "contract" / "behaviors.md").write_text("---\n---\n")
+        self.edit("pending", self.repo / "docs" / "contract" / "behaviors.md")
+        self.edit("pending", self.repo / ".imp.toml")
+        self.assertEqual(self.calls().count("imp:blast"), 3)
+
+    def test_blast_stays_quiet_without_findings_errors_or_when_disabled(self):
+        contract = self.repo / "docs" / "contract" / "c1.md"
+        empty = {"contract": "c1", "covered": 1, "outside": [], "unseen": []}
+        self.spec(
+            {
+                "imp:covers": {"stdout": "[]"},
+                "imp:check": {},
+                "imp:blast": {"stdout": json.dumps(empty)},
+            }
+        )
+        self.assertIsNone(self.edit("pending", contract))
+        self.spec(
+            {
+                "imp:covers": {"stdout": "[]"},
+                "imp:check": {},
+                "imp:blast": {"exit": 2, "stderr": "sem not found: sem"},
+            }
+        )
+        self.assertIsNone(self.edit("pending", contract, session="s2"))
+        self.assertIn("sem not found", self.audit()[-1]["error"])
+        before = self.calls().count("imp:blast")
+        self.assertIsNone(
+            self.hook(
+                "pending",
+                {
+                    "session_id": "s3",
+                    "tool_name": "Edit",
+                    "tool_input": {"file_path": str(contract)},
+                },
+                env={"IMP_BLAST_DISABLE": "1"},
+            )
+        )
+        self.state.mkdir(exist_ok=True)
+        (self.state / "imp-blast.disabled").write_text("")
+        self.assertIsNone(self.edit("pending", contract, session="s4"))
+        self.assertEqual(self.calls().count("imp:blast"), before)
+        # imp:check still ran for both.
+        self.assertEqual(self.calls()[-1], "imp:check")
+
     # ---- boundary --------------------------------------------------------------------------
 
     def test_loop_guard_releases_on_third_identical_stop(self):

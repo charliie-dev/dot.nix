@@ -8,6 +8,8 @@
   每個 session 每份 Contract 注入一次提醒（id、標題、tests、要跑的指令）。不擋。
 - pending（PostToolUse 同上）：把該 Contract 記入本 session 待驗清單。改的是
   docs/contract/*.md 或 .imp.toml 時當場跑 imp:check，失敗就以 decision=block 把錯誤回給 agent。
+  Contract 通過 imp:check 且 frontmatter 跟本 session 上次不同時，再跑 imp:blast（sem 找 covers
+  以外的呼叫端），有結果就以 additionalContext 提示；只提示，出錯只記稽核。
 - stop（Stop）：待驗清單裡有 tests 的 Contract 都要有 imp:verify 認可的收據（最後一次
   imp:run 全過，且 tests、執行指令、被涵蓋檔與測試檔內容都沒變），否則 block 並列出指令。
 
@@ -20,14 +22,16 @@
   3. 型別是「提示型偏安全」：Stop 有自動放行（缺收據集合連續 3 次不變，或本 session 累計 block 6 次），
      且 mise 或 imp 本身出錯一律放行，只留 systemMessage 與稽核紀錄。連停數次就能繞過。
   4. Contract 的 `tests: []` 只提醒不要求收據；Contract 內容寫得對不對不在這裡判。
+  5. imp:blast 是靜態分析的參考：sem 解不開的動態呼叫、dot 目錄裡的檔都不在清單內，
+     沒列出的呼叫端不代表不存在。
 
 1. Surface 四分表：
 | 類別 | 範圍 |
 |---|---|
 | Locked | 本檔（nix store）、meta 的 imp-check.py / imp-receipt.py（repo 不留副本） |
 | Editable | repo 內的程式、docs/contract/*.md、.imp.toml（改後當場 imp:check） |
-| Append-only | ~/.local/state/agent-hooks/imp-contract.jsonl（Stop 放行與錯誤的稽核） |
-| Human-controlled | settings.json 註冊、~/.local/state/agent-hooks/imp-contract.disabled、env IMP_CONTRACT_DISABLE=1 |
+| Append-only | ~/.local/state/agent-hooks/imp-contract.jsonl（Stop 放行、錯誤與 imp:blast 失敗的稽核） |
+| Human-controlled | settings.json 註冊、~/.local/state/agent-hooks/imp-contract.disabled、env IMP_CONTRACT_DISABLE=1；只關 imp:blast：imp-blast.disabled、env IMP_BLAST_DISABLE=1 |
 
 Locked 面三路徑：
 - bootstrap：home-manager switch 裝上本檔，再由人註冊進 settings.json；meta 的 atom 經 mise include
@@ -66,6 +70,7 @@ EDIT_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
 SAME_LIMIT = 3  # IMP_CONTRACT_SAME_LIMIT：同一組缺漏連續出現幾次就放行
 TOTAL_LIMIT = 6  # IMP_CONTRACT_TOTAL_LIMIT：一個 session 累計 block 幾次就放行
 TIMEOUT = 20  # IMP_CONTRACT_TIMEOUT：covers / check 的秒數；verify 給三倍
+BLAST_BUDGET = 15  # IMP_BLAST_BUDGET：imp:blast 掃描的秒數上限（mise 呼叫再多給 15 秒）
 _SESSION_RE = re.compile(r"[^A-Za-z0-9_-]")
 _COVERS_RE = re.compile(r"^covers:", re.MULTILINE)
 _CONTROL_RE = re.compile(
@@ -184,6 +189,7 @@ def session_state(session: str):
             ("pending", {}),
             ("covers", {}),
             ("stop", {}),
+            ("blast", {}),
         ):
             if not isinstance(state.get(key), type(empty)):
                 state[key] = empty
@@ -297,6 +303,107 @@ def _is_contract_file(root: Path, path: str) -> bool:
     )
 
 
+def _blast_disabled() -> bool:
+    return (
+        os.environ.get("IMP_BLAST_DISABLE") == "1"
+        or (state_dir() / "imp-blast.disabled").exists()
+    )
+
+
+def _frontmatter_digest(path: str) -> str | None:
+    try:
+        text = _read_regular(Path(path))
+    except OSError:
+        return None
+    if not text or not text.startswith("---"):
+        return None
+    end = text.find("\n---", 3)
+    head = text[: end if end != -1 else len(text)]
+    return hashlib.sha256(head.encode("utf-8")).hexdigest()
+
+
+def _fmt_dep(d: dict) -> str:
+    line = d.get("line")
+    where = f"{d.get('file')}:{line}" if line else str(d.get("file"))
+    return f"{d.get('name')}（{where}）"
+
+
+def blast_note(root: Path, path: str, session: str) -> str | None:
+    """Contract 寫入且 imp:check 通過後：以 imp:blast 列出 covers 以外的呼叫端。
+
+    每份 Contract 的 frontmatter 沒變就不重跑；出錯只記稽核，不提示。"""
+    rel = Path(os.path.realpath(path)).relative_to(root).as_posix()
+    if (
+        _blast_disabled()
+        or re.fullmatch(r"docs/contract/[^/]+\.md", rel) is None
+        or rel.endswith("/behaviors.md")
+    ):
+        return None
+    digest = _frontmatter_digest(path)
+    if digest is None:
+        return None
+    key = f"{root}\t{rel}"
+    with session_state(session) as st:
+        if st["blast"].get(key) == digest:
+            return None
+        st["blast"][key] = digest
+    budget = _int_env("IMP_BLAST_BUDGET", BLAST_BUDGET)
+    os.environ["IMP_BLAST_BUDGET"] = str(budget)
+    try:
+        r = mise(root, "imp:blast", rel, timeout=budget + 15)
+        data = json.loads(r.stdout) if r.returncode == 0 else None
+    except (subprocess.TimeoutExpired, ValueError, RuntimeError, OSError) as e:
+        audit(
+            {
+                "event": "blast_error",
+                "repo": str(root),
+                "path": rel,
+                "error": repr(e)[:300],
+            }
+        )
+        return None
+    if not isinstance(data, dict):
+        audit(
+            {
+                "event": "blast_error",
+                "repo": str(root),
+                "path": rel,
+                "error": f"exit {r.returncode}: {clean((r.stderr or '').strip(), 300)}",
+            }
+        )
+        return None
+    outside = [o for o in data.get("outside") or [] if isinstance(o, dict)]
+    unseen = [str(u) for u in data.get("unseen") or []]
+    if not outside and not unseen:
+        return None
+    lines = [
+        (
+            f"imp-contract：`{data.get('contract')}` 的 covers 涵蓋 {data.get('covered')} 個檔。"
+            "sem 找到下列 entity 在 covers 以外有呼叫端；動工前確認這些呼叫端會不會受影響，"
+            "或該不該納進 covers："
+        )
+    ]
+    for o in outside:
+        deps = [d for d in o.get("dependents") or [] if isinstance(d, dict)]
+        shown = "、".join(_fmt_dep(d) for d in deps[:5])
+        more = f" 等 {len(deps)} 處" if len(deps) > 5 else ""
+        lines.append(f"- `{o.get('entity')}`（{o.get('file')}）← {shown}{more}")
+    if not outside:
+        lines.append("- 能分析的檔都沒有 covers 以外的呼叫端。")
+    if unseen:
+        lines.append(
+            "sem 不分析 dot 目錄，這些檔的呼叫端沒查：" + "、".join(unseen[:10])
+        )
+    if data.get("incomplete"):
+        lines.append(
+            f"有 {data['incomplete']} 個 entity 的呼叫端 sem 沒能全部解析（別名、動態呼叫），"
+            "清單可能不完整。"
+        )
+    if data.get("truncated"):
+        lines.append("掃描到上限就停了，只列出前面的檔與 entity。")
+    return "\n".join(lines)
+
+
 def pending(payload: dict, session: str) -> dict | None:
     path = _edited_path(payload)
     root = find_root(path) if path else None
@@ -318,7 +425,15 @@ def pending(payload: dict, session: str) -> dict | None:
         return None
     r = mise(root, "imp:check", timeout=_int_env("IMP_CONTRACT_TIMEOUT", TIMEOUT))
     if r.returncode == 0:
-        return None
+        note = blast_note(root, path, session)
+        if note is None:
+            return None
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "additionalContext": clean(note, 3000),
+            }
+        }
     reason = (
         f"imp-contract：imp:check 失敗（exit {r.returncode}），修好 Contract 或 .imp.toml 再繼續：\n"
         + clean((r.stderr or r.stdout).strip())
