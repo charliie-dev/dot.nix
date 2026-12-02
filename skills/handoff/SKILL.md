@@ -1,6 +1,6 @@
 ---
 name: handoff
-description: "Hand the current conversation off to another agent session: write a handoff document, then optionally deliver it to an agent in a neighboring Rex pane, either an existing session or a newly started Claude Code / Grok Build agent. Use when the user asks to hand off, pass, or transfer the current work, including mid-sentence mentions like \"/handoff to the right pane\"."
+description: "Hand the current conversation off to another agent session: write a handoff document, then optionally deliver it to an agent in a neighboring Rex pane, either an existing session or a newly started Claude Code / Grok Build agent. Use when the user asks to hand off, pass, or transfer the current work, including mid-sentence mentions like \"/handoff to the right pane\". Do not use to summarize the work for the user in this chat, or to start unrelated work in another pane (rex)."
 argument-hint: "Where the work goes and what the next session focuses on, e.g. \"to right pane with a new cc session\""
 ---
 

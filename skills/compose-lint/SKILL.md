@@ -1,6 +1,6 @@
 ---
 name: compose-lint
-description: Review, lint, and improve Docker Compose files — secrets management, networking, reliability (healthchecks, depends_on, restart, log rotation), image hygiene (pinned tags, registry prefixes), maintainability, and documentation. Use this skill WHENEVER the user wants a docker-compose.yml / compose.yaml reviewed, audited, or cleaned up, even when they never say the word "lint". For container security FUNDAMENTALS specifically (rootless, cap_drop, read_only, distroless, socket-proxy, named volumes, init, resource limits) pair with the container-security skill; to write a service's Dockerfile use dockerfile-builder. NOT for runtime/debugging issues (e.g. "port is already allocated", data lost after "down -v") or converting compose to Kubernetes.
+description: Review, lint, and improve Docker Compose files — secrets, networking, reliability (healthchecks, depends_on, restart, log rotation), image hygiene (pinned tags, registry prefixes), maintainability, and documentation. Use when the user wants a docker-compose.yml / compose.yaml reviewed, audited, or cleaned up, even without the word "lint". Do not use for container security fundamentals such as rootless, cap_drop, read_only or socket-proxy (container-security), writing a Dockerfile (dockerfile-builder), runtime errors like "port is already allocated", or converting compose to Kubernetes.
 ---
 
 # Compose Lint

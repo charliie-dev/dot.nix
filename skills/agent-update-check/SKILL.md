@@ -4,7 +4,9 @@ description: >-
   Audit Claude Code or Grok Build configuration and integration compatibility after an upgrade,
   including cross-client effects, and recommend settings worth adopting. Use when the user says
   "Claude Code 更新了" or "gb 更新了", asks which settings need updating, removal, or addition
-  after a Claude Code or Grok Build upgrade, or runs /agent-update-check.
+  after a Claude Code or Grok Build upgrade, or runs /agent-update-check. Do not use for
+  installing or upgrading the clients themselves, or for a one-off settings change with no
+  upgrade behind it (update-config).
 ---
 
 # Agent update check
