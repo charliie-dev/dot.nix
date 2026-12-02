@@ -858,6 +858,12 @@ class Shell:
         self.credentials(base, args)
         self.prod_arguments(base, args, words)
         self.switch_writes(base, args, redirects, data)
+        if base == "imp-permit":
+            # A permit lets the imp-permit-gate pass one Contract-weakening edit; only the
+            # user issues it (conf.d/agent-hooks/imp_permit_gate.py).
+            self.decisions.ask(
+                "imp-permit issues a Contract-weakening permit the user grants"
+            )
 
     # -- human-controlled switches ---------------------------------------------------
 

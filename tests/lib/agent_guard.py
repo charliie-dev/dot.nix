@@ -275,6 +275,8 @@ class Credentials(Fixture):
                 ("sops -d secrets.yaml", "ask"),
                 ("gh pr view 1", None),
                 ("cat ~/.config/git/config", None),
+                ("~/.config/agent-hooks/imp-permit --session s --repo /r c1", "ask"),
+                ("imp-permit --session s --repo /r .imp.toml", "ask"),
             ]
         )
 
