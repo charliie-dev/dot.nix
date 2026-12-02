@@ -21,6 +21,10 @@ upstream's git-author check.
 | `imp-contract pending` | PostToolUse `Write\|Edit\|MultiEdit\|NotebookEdit` | feedback | Adds those Contracts to the session's pending list; after an edit to `docs/contract/*.md` or `.imp.toml`, sends `mise run imp:check` errors back. |
 | `imp-contract stop` | Stop | block (reminder) | Blocks stopping while a pending Contract with tests has no receipt `mise run imp:verify` accepts, listing the `imp:run` commands. Releases, with an audit line, on the 3rd stop with the same missing set, the 6th block in a session, or any mise or imp error. |
 | `imp-permit-gate` | PreToolUse `Write\|Edit\|MultiEdit` | deny | In a repository with `.imp.toml`, an edit to `docs/contract/<id>.md` or `.imp.toml` that `mise run imp:weakens` calls loosening (a test or covers glob removed, id changed, owner added, approvals lowered, a `[[tests]]` entry changed, a `phase.ignore` pattern added) is denied unless the user issued a permit with `imp-permit`; the deny message gives the exact command. A permit is bound to the session, repository and target, expires after 30 minutes and allows one edit. When `imp:weakens` cannot decide, the edit is denied. |
+| `model-routing-gate` | PreToolUse `Agent\|Task\|Workflow` | deny | A general-purpose subagent (also when no type is given) must name `model`; `fable` needs `<fable-ok: reason>` and a fork (always the main model) `<fork-ok: reason>` in the description. A Workflow script's `agent()` whose options object names neither `model` nor `agentType` is denied with its line numbers. The deny message carries the model rule. |
+| `model-drift-watch` | UserPromptSubmit | message | The first time a resolved model id answers (an alias moved to a new version), tells the user once. |
+| `session-limit-nudge` | PostToolUse (all) | context + message | When the 5-hour usage the statusline caches reaches 90%, tells the user the number and the agent to checkpoint and ask before large fan-outs, once per session and window. |
+| `api-error-auto-continue` | StopFailure, Stop | Rex action | After a retryable API error (`server_error`, `overloaded`, a cut stream, upstream 429), asks Rex's `agent_auto_continue` action to type the continue text into this pane; text, delay, cap and on/off live in `modules/apps/rex/init.lua`. Only in Rex and only for the interactive CLI. |
 | `ask-explainer` | wraps a PreToolUse hook | annotation | Runs the wrapped hook unchanged; when it answers `ask`, appends a Haiku reading (what it does, what it touches, reversibility, risk) from `claude -p --safe-mode` to the dialog. Never changes a decision. |
 
 The code-search gate points to `ccsi`
@@ -47,7 +51,17 @@ home-manager installs the files in `~/.config/agent-hooks/`. Register them by ha
   { "matcher": "Write|Edit|MultiEdit|NotebookEdit", "hooks": [
     { "type": "command", "command": "/Users/charles/.config/agent-hooks/imp-contract preflight", "timeout": 30 } ] },
   { "matcher": "Write|Edit|MultiEdit", "hooks": [
-    { "type": "command", "command": "/Users/charles/.config/agent-hooks/imp-permit-gate", "timeout": 40 } ] }
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/imp-permit-gate", "timeout": 40 } ] },
+  { "matcher": "Agent|Task|Workflow", "hooks": [
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/model-routing-gate", "timeout": 10 } ] }
+],
+"UserPromptSubmit": [
+  { "hooks": [
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/model-drift-watch", "timeout": 10 } ] }
+],
+"StopFailure": [
+  { "hooks": [
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/api-error-auto-continue failure", "timeout": 30 } ] }
 ],
 "PostToolUse": [
   { "matcher": "Write|Edit|MultiEdit", "hooks": [
@@ -56,11 +70,14 @@ home-manager installs the files in `~/.config/agent-hooks/`. Register them by ha
   { "matcher": "Bash|Write|Edit|MultiEdit", "hooks": [
     { "type": "command", "command": "/Users/charles/.config/agent-hooks/skill-install-scan", "timeout": 10 } ] },
   { "matcher": "Write|Edit|MultiEdit|NotebookEdit", "hooks": [
-    { "type": "command", "command": "/Users/charles/.config/agent-hooks/imp-contract pending", "timeout": 30 } ] }
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/imp-contract pending", "timeout": 30 } ] },
+  { "hooks": [
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/session-limit-nudge", "timeout": 5 } ] }
 ],
 "Stop": [
   { "hooks": [
-    { "type": "command", "command": "/Users/charles/.config/agent-hooks/imp-contract stop", "timeout": 90 } ] }
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/imp-contract stop", "timeout": 90 },
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/api-error-auto-continue stop", "timeout": 30 } ] }
 ]
 ```
 
@@ -88,6 +105,10 @@ the timeout to cover the 12-second model call:
 | `gate-authoring-nudge` | `touch ~/.local/state/agent-hooks/gate-authoring-nudge.disabled` |
 | `ask-explainer` | `touch ~/.local/state/agent-hooks/ask-explainer.disabled` (decisions pass through unread) |
 | `imp-permit-gate` | `touch ~/.local/state/agent-hooks/imp-permit-gate.disabled`, or `IMP_PERMIT_GATE_DISABLE=1`; one edit at a time: `~/.config/agent-hooks/imp-permit --session <id> --repo <root> <contract id or .imp.toml>` (`--minutes`, default 30) |
+| `model-routing-gate` | `touch ~/.local/state/agent-hooks/model-routing-gate.disabled`, or `MODEL_ROUTING_GATE_DISABLE=1`; one Workflow line: `// workflow-routing-gate-ignore` |
+| `model-drift-watch` | `touch ~/.local/state/agent-hooks/model-drift-watch.disabled` |
+| `session-limit-nudge` | `touch ~/.local/state/agent-hooks/session-limit-nudge.disabled`; threshold `SESSION_LIMIT_NUDGE_THRESHOLD` (90), cache age `SESSION_LIMIT_NUDGE_MAX_AGE` (900 s) |
+| `api-error-auto-continue` | `touch ~/.local/state/agent-hooks/api-error-auto-continue.disabled`, or `enabled = false` in `modules/apps/rex/init.lua` |
 | `imp-contract` | `touch ~/.local/state/agent-hooks/imp-contract.disabled`, or `IMP_CONTRACT_DISABLE=1`; limits via `IMP_CONTRACT_{SAME,TOTAL}_LIMIT` (3, 6), mise timeout via `IMP_CONTRACT_TIMEOUT` (20 s; Stop uses three times it) |
 
 Deny events are logged without secret values to
@@ -102,6 +123,9 @@ masked and cut to 200 characters). `imp-contract.jsonl` records each Stop releas
 
 | Hook | Why |
 |---|---|
+| `T2-routing-gate`, `fable-gate` | Built around the author's `routed-*` agents, review permits and Herdr; `model-routing-gate` keeps the rule (a subagent names its model) and reads no main-model state. |
+| `gpt-convergence-reminder`, `subagent-text-toolcall-nudge` | Claude Code here runs Claude models only; both target GPT or other vendors' models. |
+| `workflow-monitor-nudge` | Points to the author's `/workflow-monitor` quota guard; revisit with the commands. |
 | `contract-test-preflight-gate`, `contract-test-receipt-gate` | Need `scripts/contract-test-helper.sh` and `scripts/contract-test-run`, which the upstream repository has never published. `imp-contract` covers the same ground with imp Contracts: `covers` and `run` in charliie-dev/meta's checker, receipts from `imp:run`. |
 | `agent-contract-validator-gate`, `agent-contract-gate-permit` | Validate the author's `agents/`, skill and hook contracts in a git-tracked `~/.claude`; the config dir here is not a repository and has no `agents/`. Its dirty-worktree rule allows only `--ff-only` merges, which conflicts with the `--no-ff` rule of `main-pre-push`. |
 | `skill-verify-once-gate` | Limits re-dispatching the `skill-verify-auditor` agent, which needs that agent, the `review-method` skill and Self-Verify sections in skills; revisit with the agents and skills. |

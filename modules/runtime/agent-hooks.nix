@@ -57,6 +57,17 @@ in
       pythonHook "agent-hooks-imp-permit-gate" ../../conf.d/agent-hooks/imp_permit_gate.py;
     "agent-hooks/imp-permit".source =
       pythonHook "agent-hooks-imp-permit" ../../conf.d/agent-hooks/imp_permit.py;
+    # One file for the Agent and Workflow tools: a subagent must name its model.
+    "agent-hooks/model-routing-gate".source =
+      pythonHook "agent-hooks-model-routing-gate" ../../conf.d/agent-hooks/model_routing_gate.py;
+    "agent-hooks/model-drift-watch".source =
+      pythonHook "agent-hooks-model-drift-watch" ../../conf.d/agent-hooks/model_drift_watch.py;
+    # Reads the rate-limit cache ~/.config/claude/statusline.sh writes.
+    "agent-hooks/session-limit-nudge".source =
+      pythonHook "agent-hooks-session-limit-nudge" ../../conf.d/agent-hooks/session_limit_nudge.py;
+    # Hands retryable API errors to the agent_auto_continue action in modules/apps/rex/init.lua.
+    "agent-hooks/api-error-auto-continue".source =
+      pythonHook "agent-hooks-api-error-auto-continue" ../../conf.d/agent-hooks/api_error_auto_continue.py;
     # Calls `claude -p` from the hook's PATH, with the session's provider environment.
     "agent-hooks/ask-explainer".source =
       pythonHook "agent-hooks-ask-explainer" ../../conf.d/agent-hooks/ask_explainer.py;
