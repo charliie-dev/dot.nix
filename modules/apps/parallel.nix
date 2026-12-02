@@ -6,8 +6,8 @@ let
     nativeBuildInputs = [ pkgs.makeWrapper ];
     postBuild = ''
       wrapProgram "$out/bin/parallel" --add-flags "--will-cite"
+      # `sem` is Ataraxy-Labs/sem (mise.nix); `parallel --semaphore` still works.
       rm "$out/bin/sem"
-      makeWrapper "$out/bin/parallel" "$out/bin/sem" --add-flags "--semaphore"
     '';
     meta.mainProgram = "parallel";
   };

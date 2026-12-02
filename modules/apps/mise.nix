@@ -117,6 +117,13 @@
           lazy = true;
           lazy_bins = [ "quien" ];
         };
+        # Entity-level code graph (callers, impact). Owns `sem`: parallel.nix drops
+        # GNU parallel's sem wrapper. meta's imp:blast pins its own version.
+        "github:Ataraxy-Labs/sem" = {
+          version = "latest";
+          lazy = true;
+          lazy_bins = [ "sem" ];
+        };
         "go:golang.org/x/vuln/cmd/govulncheck" = "latest"; # project-wide Go vulnerability scanner
         "npm:@rivolink/leaf" = "latest";
         # Terraform CLI for editor checks (nvim-lint terraform_validate). Projects
