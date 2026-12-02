@@ -14,6 +14,9 @@ import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+# Importing the hook must not leave __pycache__ beside it in conf.d/.
+sys.dont_write_bytecode = True
+
 HOOK = (
     Path(__file__).resolve().parents[2]
     / "conf.d"
