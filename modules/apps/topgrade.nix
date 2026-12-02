@@ -157,6 +157,12 @@
         # (custom_commands is in misc.last). `clean` drops plugins removed from
         # the spec, as the disabled `Lazy! sync` did.
         "Neovim plugins" = "nvim --headless '+Lazy! restore' '+Lazy! clean' +qa";
+        # mise never refreshes a `[task_config] includes = ["git::…?ref=main"]` checkout on its
+        # own, so repositories would keep running stale meta atoms. Drop the checkouts; the
+        # next `mise run` clones the current ref. `mise run meta:bump` does the same by hand
+        # (it clears the whole mise cache).
+        "mise remote task includes" =
+          ''d=$(mise cache path) && [ -n "$d" ] && rm -rf -- "$d/remote-git-tasks-cache"'';
         # "Python Environment" = "~/dev/.env/bin/pip install -i https://pypi.python.org/simple -U --upgrade-strategy eager jupyter"
         # "Custom command using interactive shell (unix)" = "-i vim_upgrade"
       };
