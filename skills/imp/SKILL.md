@@ -41,7 +41,11 @@ mise task include. The repo keeps no copy of it, so a PR cannot change the code 
    [[tests]]
    glob = "tests/**/*.bats"
    regex = '^@test "(.+)" \{'
+   run = "bats {file} -f {name_re}"
    ```
+
+   `run` runs one test for `mise run imp:run`: `{file}`, `{name}` and `{name_re}` (the name
+   as an anchored extended regex) are filled in shell-quoted, so write them bare.
 
    The gate reads `.imp.toml` from the base branch, so a PR cannot lower its own requirement;
    merge the init through the normal flow before opening a Contract PR that needs the gate.
@@ -68,6 +72,7 @@ From the user's description, or the issue or design document they point at, writ
 id: <id>
 tests: []
 behaviors: [<behavior id>, ...] # optional
+covers: [<glob>, ...] # optional: the files this Contract governs
 ---
 
 # <title>
@@ -78,7 +83,9 @@ behaviors: [<behavior id>, ...] # optional
 A list that does not fit on one line within 100 columns (a full-width character counts as two)
 goes one `- item` per line under its key; a formatter folds a long `[a, b]` list into lines the
 checker cannot read. Add `owner: <upstream>` only when the obligation belongs to an upstream
-project.
+project. Add `covers` when the obligation lives in known files: each glob must match a file,
+and every test of a covered Contract needs a `run` template. The agent hooks then remind
+whoever edits those files and hold the session's Stop until `mise run imp:run <id>` passes.
 
 Write it so a reviewer reads it once:
 
@@ -130,6 +137,15 @@ Then present each item and ask the author to confirm it, one at a time:
 3. Does the PR body say what a reviewer must look at and which Contracts changed?
 4. For each `fix:` commit: does the PR add or change a Contract, with a test that reproduces
    the bug?
+
+## run
+
+`mise run imp:run <id>...` runs each Contract's tests through their `run` templates and records a
+receipt outside the repository; `IMP-RUN-PASS <id>` on stdout with exit 0 means every test
+passed. `mise run imp:verify <id>...` exits 0 while the last receipt still matches the tests,
+the commands and the covered and test files; otherwise it prints the stale Contracts as JSON.
+Run `imp:run` after the last edit to the covered files, since any later edit voids the receipt.
+Run it outside the sandbox when the tests need the network or write outside the working tree.
 
 ## coverage
 
