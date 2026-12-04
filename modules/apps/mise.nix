@@ -86,10 +86,10 @@
         # releases: one Python script pinned to a commit. Its macOS index dir
         # ~/Library/Caches/cc-session-index is in the Claude sandbox allowWrite list.
         "http:ccsi" = {
-          version = "ac437a055fde6d022fa6fed59e837bc2b97d6e4d";
+          version = "a9de7352264f6122145eb9f95844ba444989a3ba";
           url = "https://raw.githubusercontent.com/GGGODLIN/cc-session-index/{{ version }}/ccsi";
           bin = "ccsi";
-          checksum = "sha256:6ffcd693bf88b28dd0e256832a36eca69e246075cf8fe55c3c4a37d09f26cf60";
+          checksum = "sha256:512bce78454598b3dbf6f181423d53f0f45417886542153ac160ea3a808bf93d";
         };
         nub = "latest"; # Node toolchain frontend; requires node
         # Packslip tools use the full spec, not the registry short name: the short
