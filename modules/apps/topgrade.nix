@@ -115,13 +115,6 @@
         # Run specific steps - same options as the command line flag
         # only = ["system", "emacs"]
 
-        # Whether to self update
-        #
-        # this will be ignored if the binary is built without self update support
-        #
-        # available also via setting the environment variable TOPGRADE_NO_SELF_UPGRADE)
-        no_self_update = false;
-
         # Extra tracing filter directives
         # These are prepended to the `--log-filter` argument
         # See: https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html#directives
