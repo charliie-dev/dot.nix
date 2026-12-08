@@ -84,6 +84,8 @@ class HookTest(unittest.TestCase):
             "HOME": os.environ.get("HOME", ""),
             "IMP_CONTRACT_MISE": str(stub),
             "IMP_CONTRACT_STATE_DIR": str(self.state),
+            # The contract-review nudge has its own test; elsewhere it would add text.
+            "IMP_REVIEW_NUDGE_DISABLE": "1",
             "STUB_SPEC": str(self.spec_path),
             "STUB_LOG": str(self.log),
         }
@@ -284,6 +286,51 @@ class HookTest(unittest.TestCase):
         self.edit("pending", self.repo / "docs" / "contract" / "behaviors.md")
         self.edit("pending", self.repo / ".imp.toml")
         self.assertEqual(self.calls().count("imp:blast"), 3)
+
+    def test_contract_review_nudge_once_per_contract_per_session(self):
+        contract = self.repo / "docs" / "contract" / "c1.md"
+        empty = {"contract": "c1", "covered": 1, "outside": [], "unseen": []}
+        self.spec(
+            {
+                "imp:covers": {"stdout": "[]"},
+                "imp:check": {},
+                "imp:blast": {"stdout": json.dumps(empty)},
+            }
+        )
+        on = {"IMP_REVIEW_NUDGE_DISABLE": "0"}
+
+        def pending(path, session="s1", env=on):
+            return self.hook(
+                "pending",
+                {
+                    "session_id": session,
+                    "tool_name": "Edit",
+                    "tool_input": {"file_path": str(path)},
+                    "cwd": str(self.repo),
+                },
+                env=env,
+            )
+
+        ctx = pending(contract)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("contract-review", ctx)
+        self.assertIn("docs/contract/c1.md", ctx)
+        contract.write_text("---\nid: c1\ncovers: [src/**]\n---\n\n# Body changed\n")
+        self.assertIsNone(pending(contract))
+        self.assertIsNotNone(pending(contract, session="s2"))
+        # behaviors.md, .imp.toml and a failing check never nudge.
+        (self.repo / "docs" / "contract" / "behaviors.md").write_text("x\n")
+        self.assertIsNone(
+            pending(self.repo / "docs" / "contract" / "behaviors.md", "s3")
+        )
+        self.assertIsNone(pending(self.repo / ".imp.toml", "s3"))
+        self.spec({"imp:covers": {"stdout": "[]"}, "imp:check": {"exit": 1}})
+        self.assertNotIn(
+            "contract-review", pending(contract, session="s4").get("reason", "")
+        )
+        self.state.mkdir(exist_ok=True)
+        (self.state / "imp-review-nudge.disabled").write_text("")
+        self.spec({"imp:covers": {"stdout": "[]"}, "imp:check": {}})
+        self.assertIsNone(pending(contract, session="s5"))
 
     def test_blast_stays_quiet_without_findings_errors_or_when_disabled(self):
         contract = self.repo / "docs" / "contract" / "c1.md"

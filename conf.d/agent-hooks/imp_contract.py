@@ -10,6 +10,7 @@
   docs/contract/*.md 或 .imp.toml 時當場跑 imp:check，失敗就以 decision=block 把錯誤回給 agent。
   Contract 通過 imp:check 且 frontmatter 跟本 session 上次不同時，再跑 imp:blast（sem 找 covers
   以外的呼叫端），有結果就以 additionalContext 提示；只提示，出錯只記稽核。
+  同一時點，每個 session 每份 Contract 提示一次用 contract-review skill 審內容。
 - stop（Stop）：待驗清單裡有 tests 的 Contract 都要有 imp:verify 認可的收據（最後一次
   imp:run 全過，且 tests、執行指令、被涵蓋檔與測試檔內容都沒變），否則 block 並列出指令。
 
@@ -31,7 +32,7 @@
 | Locked | 本檔（nix store）、meta 的 imp-check.py / imp-receipt.py（repo 不留副本） |
 | Editable | repo 內的程式、docs/contract/*.md、.imp.toml（改後當場 imp:check） |
 | Append-only | ~/.local/state/agent-hooks/imp-contract.jsonl（Stop 放行、錯誤與 imp:blast 失敗的稽核） |
-| Human-controlled | settings.json 註冊、~/.local/state/agent-hooks/imp-contract.disabled、env IMP_CONTRACT_DISABLE=1；只關 imp:blast：imp-blast.disabled、env IMP_BLAST_DISABLE=1 |
+| Human-controlled | settings.json 註冊、~/.local/state/agent-hooks/imp-contract.disabled、env IMP_CONTRACT_DISABLE=1；只關 imp:blast：imp-blast.disabled、env IMP_BLAST_DISABLE=1；只關 contract-review 提示：imp-review-nudge.disabled、env IMP_REVIEW_NUDGE_DISABLE=1 |
 
 Locked 面三路徑：
 - bootstrap：home-manager switch 裝上本檔，再由人註冊進 settings.json；meta 的 atom 經 mise include
@@ -190,6 +191,7 @@ def session_state(session: str):
             ("covers", {}),
             ("stop", {}),
             ("blast", {}),
+            ("review_nudged", []),
         ):
             if not isinstance(state.get(key), type(empty)):
                 state[key] = empty
@@ -404,6 +406,28 @@ def blast_note(root: Path, path: str, session: str) -> str | None:
     return "\n".join(lines)
 
 
+def review_nudge(root: Path, path: str, session: str) -> str | None:
+    """Contract 通過 imp:check 後，每個 session 每份 Contract 提示一次 contract-review。"""
+    rel = Path(os.path.realpath(path)).relative_to(root).as_posix()
+    if (
+        os.environ.get("IMP_REVIEW_NUDGE_DISABLE") == "1"
+        or (state_dir() / "imp-review-nudge.disabled").exists()
+        or re.fullmatch(r"docs/contract/[^/]+\.md", rel) is None
+        or rel.endswith("/behaviors.md")
+    ):
+        return None
+    key = f"{root}\t{rel}"
+    with session_state(session) as st:
+        if key in st["review_nudged"]:
+            return None
+        st["review_nudged"].append(key)
+    return (
+        f"imp-contract：{rel} 通過了 imp:check（只驗格式）。在請人 approve 或開工前，"
+        "用 contract-review skill 審它的內容：義務可不可測、tests 守不守得住、covers 大小、"
+        "有沒有需求沒要的東西。使用者說不用就跳過。"
+    )
+
+
 def pending(payload: dict, session: str) -> dict | None:
     path = _edited_path(payload)
     root = find_root(path) if path else None
@@ -425,13 +449,20 @@ def pending(payload: dict, session: str) -> dict | None:
         return None
     r = mise(root, "imp:check", timeout=_int_env("IMP_CONTRACT_TIMEOUT", TIMEOUT))
     if r.returncode == 0:
-        note = blast_note(root, path, session)
-        if note is None:
+        notes = [
+            n
+            for n in (
+                blast_note(root, path, session),
+                review_nudge(root, path, session),
+            )
+            if n
+        ]
+        if not notes:
             return None
         return {
             "hookSpecificOutput": {
                 "hookEventName": "PostToolUse",
-                "additionalContext": clean(note, 3000),
+                "additionalContext": clean("\n\n".join(notes), 3500),
             }
         }
     reason = (
