@@ -1,0 +1,90 @@
+# PR targets: fetch, prepare, worktrees
+
+For one PR or a PR set (not `--merged`). Every target is fetched and checked on its own; never
+apply the first target's repo, owner or provider to the rest.
+
+## 1. Fetch platform data (per target)
+
+```bash
+gh pr view <PR URL> --json number,title,body,state,mergeable,mergeStateStatus,baseRefName,headRefName,headRefOid,baseRefOid,headRepository,isCrossRepository,author,additions,deletions,changedFiles
+gh api --paginate "repos/<owner>/<repo>/pulls/<N>/files?per_page=100" --jq '.[].filename'
+gh repo view <owner>/<repo> --json id,nameWithOwner
+```
+
+The paginated list is F. Its line count must equal `changedFiles`; otherwise stop (a truncated F
+breaks coverage). `gh pr view --json files` is capped at 100 files; do not use it for F.
+
+## 2. Checkout per destination repo
+
+The current repo is the checkout when its `origin` resolves to the same host and `owner/repo`.
+For any other destination repo, ask the user for the path of a local checkout; do not clone.
+
+From each checkout (its own Bash call; `cd <checkout>` first in a separate call when needed):
+
+- same-repo PR: `git fetch origin <headRefName> <baseRefName>`
+- fork PR (`isCrossRepository: true`):
+  `git fetch origin <baseRefName> pull/<N>/head:refs/remotes/origin/pr-review/pr-<N>`, and use
+  `pr-review/pr-<N>` as the target's `head_ref` below (Step 7 deletes that ref).
+
+A failed fetch stops the whole set.
+
+## 3. Spec docs in the PR (Step 2.6 detection)
+
+Read the repo profile once per checkout:
+`python3 "$S/pr-review-profile.py" --remote "<origin URL>"` → `spec_globs`, `conventions_docs`,
+`trunk`. A changed `.md` file is a spec doc when any of:
+
+- its path contains `/specs/`, `/plans/`, `/brainstorm/`, `/design/`, `/proposals/`;
+- its name matches `*-spec.md`, `*-plan.md`, `*-design.md`, `*-brainstorm.md`,
+  `*-requirements.md`, `*-proposal.md`, or `YYYY-MM-DD-*.md`;
+- it starts with frontmatter holding `type: plan|spec|design`, `phase:`, `goals:` or `non_goals:`;
+- it matches a profile `spec_globs` entry.
+
+Not specs: `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `LICENSE.md`, `SECURITY.md`,
+`CODE_OF_CONDUCT.md`. imp Contracts under `docs/contract/` are authority, handled by
+`steps/spec-axis.md`, not here.
+
+Bind each spec to the head commit: `git -C <checkout> ls-tree <headRefOid> -- <path>` must show
+exactly one blob with mode `100644` or `100755`; content is `git -C <checkout> show
+<headRefOid>:<path>`, verbatim.
+
+## 4. Prepare
+
+```bash
+python3 "$S/pr-review-targets.py" prepare <<'JSON'
+{"run_id": "<run_id>",
+ "inputs": [{"raw": "<PR URL, or a number this conversation named>", "named_in_conversation": true}],
+ "current_repo": {"remote": "<cwd origin URL>"},
+ "repos": {"<owner/repo>": {"checkout": "<absolute checkout path>"}},
+ "platform": {"github.com/<owner/repo>#<N>": {"status": "ok",
+   "destination_repo": "<owner/repo>", "source_repo": "<headRepository nameWithOwner>",
+   "head": "<headRefOid>", "head_ref": "<headRefName or pr-review/pr-N>",
+   "base": "<baseRefOid>", "base_ref": "<baseRefName>",
+   "changed_files": ["<F>"], "diff_lines": <additions + deletions>,
+   "specs": [{"path": "<path>", "content": "<verbatim>"}]}}}
+JSON
+```
+
+- `NEEDS_INPUT`: ask about the named `reason_codes`.
+- `BLOCKED`: report each `failures[]` entry (`target_identity`, `reason_code`, `detail`) and stop
+  the whole set. `TARGET_VERSION_MISMATCH` usually means the PR moved: fetch again, rerun.
+- `READY`: keep `preparation_path`; every later step reads targets from it.
+
+## 5. Worktrees (Step 2.5)
+
+For each target in the preparation state (`checkout`, `review_root`, `head`):
+
+1. If `review_root` already exists (an earlier run's leftover), remove it with
+   `remove-worktree` (`steps/cleanup.md`) and stop if that refuses.
+2. From the checkout, its own call: `git worktree add --detach <review_root> <head>`.
+3. `git -C <review_root> rev-parse HEAD` must equal `head`.
+
+Record `review_input_basis` per target: source repo id (`headRepository.id`), destination repo id
+(`gh repo view`), `head`, `base`, and `input_binding: verified` only when step 3 matched and
+`prepare` returned `READY` (it already checked `origin/<head_ref>` and `origin/<base_ref>` against
+the platform SHAs). Otherwise `unverified`, and the report title carries no SHA.
+
+The worktree has no installed dependencies. Reviewers read code; when one needs a local type check
+or test run, it installs inside the review root with the repo's package manager or cites CI.
+
+Done when: every target's review root exists at its `head`. Return to SKILL.md Step 2.5.
