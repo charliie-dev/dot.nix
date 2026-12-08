@@ -25,6 +25,7 @@ upstream's git-author check.
 | `model-drift-watch` | UserPromptSubmit | message | The first time a resolved model id answers (an alias moved to a new version), tells the user once. |
 | `session-limit-nudge` | PostToolUse (all) | context + message | When the 5-hour usage the statusline caches reaches 90%, tells the user the number and the agent to checkpoint and ask before large fan-outs, once per session and window. |
 | `api-error-auto-continue` | StopFailure, Stop | Rex action | After a retryable API error (`server_error`, `overloaded`, a cut stream, upstream 429), asks Rex's `agent_auto_continue` action to type the continue text into this pane; text, delay, cap and on/off live in `modules/apps/rex/init.lua`. Only in Rex and only for the interactive CLI. |
+| `pr-review-report-write-gate` | PreToolUse `Write\|Edit\|MultiEdit` | deny | A final or evidence report of the `pr-review` skill (`pr-<N>-`, `local-<sha>-` or `set-<id>-review.md` / `.audit.md`) is denied anywhere: only `pr-review-report-projection.py` writes those. A draft (`*-review.audit.draft.md`) passes only at `~/.local/state/pr-review/reports/<repo>/` (sets in `<repo>/sets/`), lowercase. |
 | `ask-explainer` | wraps a PreToolUse hook | annotation | Runs the wrapped hook unchanged; when it answers `ask`, appends a Haiku reading (what it does, what it touches, reversibility, risk) from `claude -p --safe-mode` to the dialog. Never changes a decision. |
 
 The code-search gate points to `ccsi`
@@ -51,7 +52,8 @@ home-manager installs the files in `~/.config/agent-hooks/`. Register them by ha
   { "matcher": "Write|Edit|MultiEdit|NotebookEdit", "hooks": [
     { "type": "command", "command": "/Users/charles/.config/agent-hooks/imp-contract preflight", "timeout": 30 } ] },
   { "matcher": "Write|Edit|MultiEdit", "hooks": [
-    { "type": "command", "command": "/Users/charles/.config/agent-hooks/imp-permit-gate", "timeout": 40 } ] },
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/imp-permit-gate", "timeout": 40 },
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/pr-review-report-write-gate", "timeout": 10 } ] },
   { "matcher": "Agent|Task|Workflow", "hooks": [
     { "type": "command", "command": "/Users/charles/.config/agent-hooks/model-routing-gate", "timeout": 10 } ] }
 ],
@@ -108,6 +110,7 @@ the timeout to cover the 12-second model call:
 | `model-routing-gate` | `touch ~/.local/state/agent-hooks/model-routing-gate.disabled`, or `MODEL_ROUTING_GATE_DISABLE=1`; one Workflow line: `// workflow-routing-gate-ignore` |
 | `model-drift-watch` | `touch ~/.local/state/agent-hooks/model-drift-watch.disabled` |
 | `session-limit-nudge` | `touch ~/.local/state/agent-hooks/session-limit-nudge.disabled`; threshold `SESSION_LIMIT_NUDGE_THRESHOLD` (90), cache age `SESSION_LIMIT_NUDGE_MAX_AGE` (900 s) |
+| `pr-review-report-write-gate` | `touch ~/.local/state/agent-hooks/pr-review-report-write-gate.disabled`, or `PR_REVIEW_REPORT_WRITE_GATE_DISABLE=1`; report root `PR_REVIEW_REPORT_ROOT` |
 | `api-error-auto-continue` | `touch ~/.local/state/agent-hooks/api-error-auto-continue.disabled`, or `enabled = false` in `modules/apps/rex/init.lua` |
 | `imp-contract` | `touch ~/.local/state/agent-hooks/imp-contract.disabled`, or `IMP_CONTRACT_DISABLE=1`; limits via `IMP_CONTRACT_{SAME,TOTAL}_LIMIT` (3, 6), mise timeout via `IMP_CONTRACT_TIMEOUT` (20 s; Stop uses three times it); only the `imp:blast` note: `touch ~/.local/state/agent-hooks/imp-blast.disabled`, or `IMP_BLAST_DISABLE=1`; scan budget `IMP_BLAST_BUDGET` (15 s) |
 

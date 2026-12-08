@@ -68,6 +68,9 @@ in
     # Hands retryable API errors to the agent_auto_continue action in modules/apps/rex/init.lua.
     "agent-hooks/api-error-auto-continue".source =
       pythonHook "agent-hooks-api-error-auto-continue" ../../conf.d/agent-hooks/api_error_auto_continue.py;
+    # Only skills/pr-review's projection script writes final reports; agents write drafts.
+    "agent-hooks/pr-review-report-write-gate".source =
+      pythonHook "agent-hooks-pr-review-report-write-gate" ../../conf.d/agent-hooks/pr_review_report_write_gate.py;
     # Calls `claude -p` from the hook's PATH, with the session's provider environment.
     "agent-hooks/ask-explainer".source =
       pythonHook "agent-hooks-ask-explainer" ../../conf.d/agent-hooks/ask_explainer.py;
