@@ -65,8 +65,8 @@ functions = json.loads(Path(sys.argv[2]).read_text())
 enabled = json.loads(sys.argv[3])
 expected = {"bedrock-api-key", "grok-bedrock", "claude-bedrock", "bedrock-key-admin", "bedrock-grok-config", "bedrock-verify", "bedrock-build-manifest"}
 assert (names & expected) == (expected if enabled else set())
-assert ("command claude-bedrock" in functions["claude"]) == enabled
-assert 'command claude "$@"' in functions["claude"]
+assert ('command claude-bedrock --allowedTools=Grep,Glob "$@"' in functions["claude"]) == enabled
+assert 'command claude --allowedTools=Grep,Glob "$@"' in functions["claude"]
 assert 'env -u DO_NOT_TRACK' not in functions["claude"]
 assert 'claude "$@"' in functions["cc"]
 assert 'command grok-azure "$@"' in functions["grok"]
@@ -92,7 +92,7 @@ root = Path(sys.argv[2])
 (root / "functions.zsh").write_text("\n".join(f"function {name}() {{\n{body}\n}}" for name, body in functions.items()))
 for name in ("claude", "claude-bedrock"):
     path = root / "bin" / name
-    path.write_text('#!/bin/sh\nprintf "%s|%s|%s\\n" "' + name + '" "${DO_NOT_TRACK-unset}" "$1" >> "$CALL_LOG"\n')
+    path.write_text('#!/bin/sh\nprintf "%s|%s|%s|%s|%s\\n" "' + name + '" "${DO_NOT_TRACK-unset}" "$#" "$1" "$2" >> "$CALL_LOG"\n')
     path.chmod(0o700)
 PY
   cat > "$fixture/dispatch-test.zsh" <<'ZSH'
@@ -115,8 +115,9 @@ ZSH
 import json, sys
 from pathlib import Path
 enabled = json.loads(sys.argv[2])
-first = "claude-bedrock|1" if enabled else "claude|1"
-assert Path(sys.argv[1]).read_text().splitlines() == [first + "|two words", first + "|cc words", "claude|1|azure words"]
+tools = "|2|--allowedTools=Grep,Glob|"
+first = ("claude-bedrock|1" if enabled else "claude|1") + tools
+assert Path(sys.argv[1]).read_text().splitlines() == [first + "two words", first + "cc words", "claude|1" + tools + "azure words"]
 print("dispatch-ok")
 PY
   [ "$status" -eq 0 ]
