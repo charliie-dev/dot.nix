@@ -289,7 +289,7 @@ class PublicArtifacts(Fixture):
         env = L.validate_overlay(self.runtime)
         # Claude Code 2.1.287+ gives Fable and Opus 4.7+ native 1M on Bedrock.
         self.assertEqual(
-            env["ANTHROPIC_DEFAULT_FABLE_MODEL"], "global.anthropic.claude-fable-5-1"
+            env["ANTHROPIC_DEFAULT_FABLE_MODEL"], "global.anthropic.claude-fable-5-2"
         )
         self.assertEqual(
             env["ANTHROPIC_DEFAULT_OPUS_MODEL"], "global.anthropic.claude-opus-5-5"
