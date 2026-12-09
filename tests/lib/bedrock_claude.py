@@ -295,7 +295,8 @@ class PublicArtifacts(Fixture):
             env["ANTHROPIC_DEFAULT_OPUS_MODEL"], "global.anthropic.claude-opus-5-5"
         )
         self.assertFalse(any(pin.endswith("[1m]") for pin in L.MODEL_PINS.values()))
-        self.assertEqual(env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"], "1")
+        # Scrub forces permission mode to default, so the overlay leaves it unset.
+        self.assertNotIn("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", env)
         self.assertNotIn(L.KEY_NAME, env)
 
     def test_overlay_rejects_persisted_bearer_even_empty(self):

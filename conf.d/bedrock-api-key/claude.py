@@ -31,7 +31,6 @@ FIXED_ENV = {
     "CLAUDE_CODE_USE_BEDROCK": "1",
     "AWS_REGION": "ap-northeast-1",
     "AWS_DEFAULT_REGION": "ap-northeast-1",
-    "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1",
     **{f"ANTHROPIC_DEFAULT_{name}_MODEL": value for name, value in MODEL_PINS.items()},
 }
 NEUTRALIZABLE = {
@@ -250,7 +249,7 @@ ERRORS = {
     "routing-conflict": "USER-RUN: reconcile provider, endpoint, credential-source, or environment overrides in the indicated source with the Bedrock overlay",
     "model-conflict": "USER-RUN: reconcile model overrides in the indicated source with the pinned Bedrock models and Sonnet fallback",
     "service-tier": "USER-RUN: set ANTHROPIC_BEDROCK_SERVICE_TIER to default, priority, flex, reserved, or empty",
-    "overlay": "rebuild the nonsecret Bedrock overlay with the required pins, neutralizers, display names, and scrub enabled",
+    "overlay": "rebuild the nonsecret Bedrock overlay with the required pins, neutralizers, and display names",
     "project-layout": "use the canonical checkout with ordinary .git metadata, or review this repository layout before enabling the launcher",
     "settings-changed": "settings or the resolved client path changed during bootstrap; review the change and restart",
     "bootstrap-start": "Doppler bootstrap could not start; USER-RUN: check the fixed Home Manager runner",
