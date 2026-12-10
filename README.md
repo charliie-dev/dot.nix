@@ -29,13 +29,13 @@ git push
 ### Add a new host (manual)
 
 ```sh
-# 1. On new server: generate age key
+# 1. On new server: generate a post-quantum age key (needs age >= 1.3)
 mkdir -p ~/.config/age
-age-keygen -o ~/.config/age/keys.txt
-age-keygen -y ~/.config/age/keys.txt  # copy the public key
+age-keygen -pq -o ~/.config/age/keys.txt
+age-keygen -y ~/.config/age/keys.txt  # copy the age1pq1... public key
 
 # 2. On local machine: add public key and rekey
-#    a. Add public key to .sops.yaml
+#    a. Add the age1pq1... public key to .sops.yaml (it lists post-quantum recipients only)
 #    b. Run: sops updatekeys conf.d/sops/secrets.yaml
 #    c. Add host entry to hosts.nix (use sharedConfig for VPS hosts):
 #       "charles@new-server" = { sharedConfig = "charles@RDSrv01"; system = "x86_64-linux"; };

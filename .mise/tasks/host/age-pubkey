@@ -18,17 +18,28 @@ ssh "$HOST" "command -v age-keygen >/dev/null 2>&1" || {
   exit 1
 }
 
-# Get or generate age key on remote
+# Get or generate the post-quantum (ML-KEM-768 + X25519) age key on remote. .sops.yaml
+# lists only age1pq1 recipients. -pq needs age >= 1.3; age 1.4 makes it the default.
+# A key file may also hold an older classic identity, so print only the last PQ key.
 PUBKEY=$(ssh "$HOST" "
   if [ ! -f ~/$KEY_FILE ]; then
-    echo '[INFO] No age key found, generating...' >&2
+    echo '[INFO] No age key found, generating a post-quantum key...' >&2
     mkdir -p ~/$KEY_DIR
-    age-keygen -o ~/$KEY_FILE 2>&1 | grep 'public key:' | awk '{print \$NF}'
+    age-keygen -pq -o ~/$KEY_FILE >/dev/null 2>&1 || {
+      echo '[ERROR] age-keygen -pq failed: age >= 1.3 is required' >&2
+      exit 1
+    }
   else
     echo '[INFO] Age key already exists.' >&2
-    age-keygen -y ~/$KEY_FILE
   fi
+  age-keygen -y ~/$KEY_FILE | grep '^age1pq1' | tail -n 1
 ")
+
+if [ -z "$PUBKEY" ]; then
+  echo "[ERROR] ~/${KEY_FILE} on ${HOST} has no post-quantum key. Append one with:"
+  echo "  ssh ${HOST} 'age-keygen -pq >> ~/${KEY_FILE}'"
+  exit 1
+fi
 
 echo "[OK] Remote age public key for ${HOST}:"
 echo "$PUBKEY"
