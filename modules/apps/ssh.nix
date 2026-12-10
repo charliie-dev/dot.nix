@@ -92,6 +92,11 @@ in
       );
       # OpenSSH only defaults this to yes while UserKnownHostsFile is unset.
       UpdateHostKeys = "yes";
+      # Post-quantum hybrid key exchange only, AES-256-GCM only. This block comes after
+      # the includes and OpenSSH keeps the first value it reads, so a Host block in
+      # ~/.ssh/host_configuration can still allow classic algorithms for an old server.
+      KexAlgorithms = "mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com";
+      Ciphers = "aes256-gcm@openssh.com";
       # IdentityFile is set by modules/secrets/sops.nix when secrets are enabled.
       ServerAliveInterval = 300;
       ServerAliveCountMax = 10;
