@@ -3,7 +3,7 @@
 load "../lib/home-config"
 
 MODULE="$REPO/modules/secrets/sops.nix"
-PIN='SHA256:DdWGvlMmBCptRDumMUS7sUjoD/W0BCOhLTQnF5Iw+m8'
+PIN='SHA256:CvZZb9G9XO9h8s7VQd3kktQjjZuR3pP2DD9ASE0GIdQ'
 
 setup() {
   require_home_config

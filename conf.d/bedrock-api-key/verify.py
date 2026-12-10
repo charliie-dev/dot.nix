@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 CLAUDE_MODELS = {
-    "fable": "global.anthropic.claude-fable-5-1",
+    "fable": "global.anthropic.claude-fable-5-2",
     "opus": "global.anthropic.claude-opus-5-5",
     "sonnet": "global.anthropic.claude-sonnet-5-5",
     "haiku": "global.anthropic.claude-haiku-5-5",
@@ -46,6 +46,7 @@ KNOWN_MODEL_LABELS = (
         for profile in {
             *CLAUDE_MODELS.values(),
             "global.xai.grok-4.6",
+            "global.anthropic.claude-fable-5-1",
             "global.anthropic.claude-sonnet-5",
             "global.anthropic.claude-haiku-4-5-20251001-v1:0",
         }
