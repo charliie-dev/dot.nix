@@ -10,7 +10,7 @@
 }:
 let
   sopsEnabled = enableSecrets || enableSshSecrets;
-  pinnedFingerprint = "SHA256:CvZZb9G9XO9h8s7VQd3kktQjjZuR3pP2DD9ASE0GIdQ";
+  pinnedFingerprint = "SHA256:3pPRn0Hzp4nRfWwb424+XX+BFgUlw5roD13iQKmYuWA";
   sshDir = "${config.home.homeDirectory}/.ssh";
   authorizedKeys = "${sshDir}/authorized_keys";
   publicKey = "${sshDir}/id_ed25519.pub";
@@ -23,10 +23,11 @@ let
   signingDir = "${config.xdg.stateHome}/ssh-signing-agent";
   signingSocket = "${signingDir}/agent.sock";
   signingPublicKey = pkgs.writeText "ssh_signing_ed25519.pub" ''
-    ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINBXF1SSFbo8R/tqEv5SehMa2GfjVahfDzmppFJU23Z4 mail@charliie.dev git-signing
+    ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHfrdzYtjNmdafRqP5dgJHlGuyhNLa+7u0UiYrtzhT6q mail@charliie.dev git-signing
   '';
   # Keep the retired signing and login keys so commits they signed still verify.
   allowedSigners = pkgs.writeText "allowed_signers" ''
+    mail@charliie.dev ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHfrdzYtjNmdafRqP5dgJHlGuyhNLa+7u0UiYrtzhT6q
     mail@charliie.dev ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINBXF1SSFbo8R/tqEv5SehMa2GfjVahfDzmppFJU23Z4
     mail@charliie.dev ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGAfO2WfhUg4O/duVOsrBKyuff9zQ868whgF/+UqTBZ3
     mail@charliie.dev ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGheUUiTRmXyksBogOM/P501ui/I+inefqrk8PMwA2La
