@@ -6,18 +6,20 @@
 set -euo pipefail
 
 HOST="${usage_hostname?}"
-
-# Run dependent task: host:age-pubkey
-mise run host:age-pubkey "$HOST"
 SYSTEM="${usage_system?}"
 SOPS_FILE=".sops.yaml"
 SECRETS_FILE="conf.d/sops/secrets.yaml"
 HOSTS_FILE="hosts.nix"
 
-# 1. Get remote age public key
-echo "[INFO] Fetching age public key from ${HOST}..."
-AGE_KEY=$(ssh "$HOST" "age-keygen -y ~/.config/age/keys.txt")
-echo "[OK] Got: $AGE_KEY"
+# 1. Get (or generate) the remote post-quantum age public key; its last line is the key
+AGE_KEY=$(mise run host:age-pubkey "$HOST" | tail -n 1)
+case "$AGE_KEY" in
+  age1pq1*) echo "[OK] Got: ${AGE_KEY:0:20}..." ;;
+  *)
+    echo "[ERROR] Expected an age1pq1 key from host:age-pubkey"
+    exit 1
+    ;;
+esac
 
 # 2. Check if already in .sops.yaml
 if grep -q "$AGE_KEY" "$SOPS_FILE"; then
@@ -44,7 +46,7 @@ export SOPS_AGE_KEY_FILE=~/.config/age/keys.txt
 sops updatekeys -y "$SECRETS_FILE"
 
 # 4. Check if host already in hosts.nix
-if grep -v '^\s*#' "$HOSTS_FILE" | grep -q "\"charles@${HOST}\""; then
+if grep -q "\"charles@${HOST}\"" < <(grep -v '^\s*#' "$HOSTS_FILE"); then
   echo "[SKIP] charles@${HOST} already in $HOSTS_FILE"
 else
   echo "[INFO] Adding charles@${HOST} to $HOSTS_FILE..."
