@@ -240,7 +240,7 @@ assert "CLAUDE_CODE_SKIP_BEDROCK_AUTH" not in env
 assert env["AWS_REGION"] == "ap-northeast-1"
 assert env["AWS_CONFIG_FILE"] == manifest["empty_aws_config"]
 assert env["AWS_SHARED_CREDENTIALS_FILE"] == manifest["empty_aws_credentials"]
-assert env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] == "1"
+assert "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB" not in env
 assert env["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "global.anthropic.claude-opus-5-5"
 assert env["ANTHROPIC_DEFAULT_FABLE_MODEL"] == "global.anthropic.claude-fable-5-2"
 assert env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "global.anthropic.claude-haiku-5-5"

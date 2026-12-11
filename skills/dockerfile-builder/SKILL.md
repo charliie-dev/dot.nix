@@ -1,6 +1,6 @@
 ---
 name: dockerfile-builder
-description: Build secure, minimal, production-ready Dockerfiles following 11notes/RTFM best practices (multi-stage, rootless, distroless, minimal attack surface). Use this skill WHENEVER a Dockerfile or container image is authored or improved — containerizing a service, choosing a base image, shrinking a bloated image, making an image production-ready, adding multi-arch builds or a .dockerignore, or stopping the container from running as root. NOT for reviewing a docker-compose file (use compose-lint) or hardening an already-running container's runtime settings such as capabilities/seccomp (use container-security).
+description: Build secure, minimal, production-ready Dockerfiles following 11notes/RTFM (multi-stage, rootless, distroless, minimal attack surface). Use when a Dockerfile or container image is written or improved — containerizing a service, choosing a base image, shrinking a bloated image, adding multi-arch builds or a .dockerignore, or stopping the container from running as root. Do not use for reviewing a docker-compose file (compose-lint) or hardening a running container's capabilities or seccomp (container-security).
 ---
 
 # Dockerfile Builder Skill

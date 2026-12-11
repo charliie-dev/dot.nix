@@ -63,7 +63,6 @@ let
         ANTHROPIC_CUSTOM_HEADERS = "";
         CLAUDE_CODE_OAUTH_TOKEN = "";
         GOOGLE_APPLICATION_CREDENTIALS = "";
-        CLAUDE_CODE_SUBPROCESS_ENV_SCRUB = "1";
       };
     }
   );

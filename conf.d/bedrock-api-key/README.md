@@ -341,7 +341,10 @@ Prettier 排版的 JavaScript。審查以已核對的 2.1.282 為比較基準。
   `chunk-wyjbafrm.js:12235–12265` 的 `(B9e().length > 0 && I4n(e))`，再執行
   `let ze = He ? "" : Ne`；名稱判斷見 `chunk-hkrvpm2b.js:895–898` 及
   `chunk-8mkwx7mn.js:1467–1512,1832–1835,1861–1881`。這項結論依賴啟動時明確
-  設定 `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`。
+  設定 `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`。Overlay 自 2026-12-09 起不再設定它
+  （scrub 會強制 permission mode 為 `default`，使 `permissions.defaultMode` 與
+  bypass 失效），因此上述清除不再發生：bearer 會傳進 shell、hooks、MCP-stdio 與
+  LSP 子程序。
 
 - **CLI 空 MCP 設定**：`chunk-cpf7rt77.js:4257,4625–4685` 將 `mcpConfig` 交給
   `Not`，錯誤時呼叫 `nn`；`chunk-yzbw3nz3.js:14–20` 以 `console.error` 與
@@ -411,8 +414,9 @@ Prettier 排版的 JavaScript。審查以已核對的 2.1.282 為比較基準。
 核對。測試涵蓋抽出來源的 VM／合成案例；machine code 等價性與 live Bedrock 行為
 仍待另外驗證。
 
-核准限於既有可信任主機與 standalone macOS 範圍。必須維持
-`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`、空 AWS config／credentials files、helper／source
+核准限於既有可信任主機與 standalone macOS 範圍。原核准條件要求
+`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`；使用者於 2026-12-09 決定為了 bypass mode 移除它，
+子程序取得 bearer 屬已接受的風險。仍須維持空 AWS config／credentials files、helper／source
 限制與 DNT 傳遞。明確 child-env literals、function hooks、plugins、shell startup、
 同使用者檔案／程序存取與 proxy／TLS 仍屬原信任界線；沒有新增每請求目的地或模型綁定保證。
 

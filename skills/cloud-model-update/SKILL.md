@@ -3,8 +3,10 @@ name: cloud-model-update
 description: >-
   Add, upgrade, or check a cloud-hosted model (GPT, Claude, or Grok family on Azure, Amazon
   Bedrock, or Google Vertex AI) and register it in Claude Code or Grok Build with a live
-  connection test. Use for 新增／升級模型, checking whether a model is deployable or available
-  in a region, wiring a new model ID into CC or GB config, or /cloud-model-update.
+  connection test. Use when the user asks to 新增／升級模型, check whether a model is
+  deployable or available in a region, wire a new model ID into CC or GB config, or runs
+  /cloud-model-update. Do not use for cloud login or credential repair (the user runs those),
+  local models, or comparing models without deploying one.
 ---
 
 # Cloud model update

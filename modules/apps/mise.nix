@@ -82,6 +82,20 @@
 
         # General CLI tools
         bats = "latest";
+        # Session-history search for agents (CLAUDE.md, code-search-root-gate). No upstream
+        # releases: one Python script pinned to a commit. Its macOS index dir
+        # ~/Library/Caches/cc-session-index is in the Claude sandbox allowWrite list.
+        # version_list_url names the newest commit touching ccsi as the only version, so
+        # `mise outdated`/topgrade can find a latest (without it they warn "no latest version
+        # found") and report a newer commit instead of upgrading the pin.
+        "http:ccsi" = {
+          version = "a9de7352264f6122145eb9f95844ba444989a3ba";
+          url = "https://raw.githubusercontent.com/GGGODLIN/cc-session-index/{{ version }}/ccsi";
+          bin = "ccsi";
+          checksum = "sha256:512bce78454598b3dbf6f181423d53f0f45417886542153ac160ea3a808bf93d";
+          version_list_url = "https://api.github.com/repos/GGGODLIN/cc-session-index/commits?path=ccsi&per_page=1";
+          version_json_path = ".[].sha";
+        };
         nub = "latest"; # Node toolchain frontend; requires node
         # Packslip tools use the full spec, not the registry short name: the short
         # name follows the registry's backend order and would fall back to aqua
@@ -107,6 +121,13 @@
           version = "latest";
           lazy = true;
           lazy_bins = [ "quien" ];
+        };
+        # Entity-level code graph (callers, impact). Owns `sem`: parallel.nix drops
+        # GNU parallel's sem wrapper. meta's imp:blast pins its own version.
+        "github:Ataraxy-Labs/sem" = {
+          version = "latest";
+          lazy = true;
+          lazy_bins = [ "sem" ];
         };
         "go:golang.org/x/vuln/cmd/govulncheck" = "latest"; # project-wide Go vulnerability scanner
         "npm:@rivolink/leaf" = "latest";

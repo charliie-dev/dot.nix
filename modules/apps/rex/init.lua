@@ -122,3 +122,98 @@ rex.bind("cmd+s>`", "popup")
 rex.bind("cmd+s>g", "popup", { command = { "lazygit" } })
 rex.bind("cmd+s>d", "popup", { command = { "lazydocker" } })
 rex.bind("cmd+s>y", "popup", { command = { "yazi" } })
+
+-- Claude Code API 錯誤自動續跑:agent-hooks 的 api-error-auto-continue 在 StopFailure 判斷
+-- 錯誤可重試後,以 `rex do agent_auto_continue -b <該 pane>` 呼叫;正常結束一輪後以
+-- agent_auto_continue_reset 歸零。何時送、送什麼、最多幾次都在這裡設定,hook 只判斷錯誤類型。
+local auto_continue = {
+	enabled = true,
+	-- 送進 Claude Code 輸入框的文字,後面自動加 Enter
+	text = "繼續原本的工作。(上一輪因 API 錯誤中斷,不是任務完成)",
+	-- server_error / overloaded / 串流中斷:幾秒後送出
+	delay = 3,
+	-- 上游 429:hook 依錯誤訊息算出可重試的時間,這裡是上限(秒)
+	rate_limit_max_delay = 960,
+	-- 連續自動續跑的上限;每個 pane 分開計,正常結束一輪或 config reload 後歸零
+	max_consecutive = 2,
+}
+local auto_continue_count = {}
+
+-- 該 pane 的 Claude Code 是否正在工作或等使用者回應;是的話就不打字。
+local function agent_busy(session_id, block_id)
+	local st = rex.call("block.method", {
+		session_id = session_id,
+		block_id = block_id,
+		method = "program_status",
+	})
+	for _, r in ipairs(st and st.records or {}) do
+		if r.effective_app == "claude-code" and (r.state == "working" or r.state == "blocked") then
+			return true
+		end
+	end
+	return false
+end
+
+-- 第一段:決定這次要不要續跑、等幾秒。init.lua 的 action 沒有計時器(rex.after 只在
+-- rex do 的腳本裡有),所以由 hook 的背景程序等完再呼叫 agent_auto_continue_send。
+rex.action({
+	name = "agent_auto_continue",
+	title = "Claude Code: Schedule Continue After API Error",
+	description = "Count one automatic continue for this pane and return how many seconds to wait, at most max_consecutive times in a row.",
+	args = { kind = "string?", delay = "number?" },
+	run = function(ctx, args)
+		if not auto_continue.enabled then
+			return { action = "disabled" }
+		end
+		local block = ctx.block_id
+		if block == nil or ctx.session_id == nil then
+			return { action = "no_block" }
+		end
+		local count = auto_continue_count[block] or 0
+		if count >= auto_continue.max_consecutive then
+			return { action = "cap_reached", count = count }
+		end
+		auto_continue_count[block] = count + 1
+		local delay = auto_continue.delay
+		if args.kind == "rate_limit" then
+			delay = math.min(math.max(tonumber(args.delay) or 30, delay), auto_continue.rate_limit_max_delay)
+		end
+		return { action = "scheduled", count = count + 1, delay = delay }
+	end,
+})
+
+-- 第二段:等完之後送字,但 Claude Code 正在工作或等使用者回應時不打字。
+rex.action({
+	name = "agent_auto_continue_send",
+	title = "Claude Code: Send Continue Text",
+	run = function(ctx)
+		if not auto_continue.enabled then
+			return { action = "disabled" }
+		end
+		local block, session = ctx.block_id, ctx.session_id
+		if block == nil or session == nil then
+			return { action = "no_block" }
+		end
+		if agent_busy(session, block) then
+			return { action = "skipped_busy" }
+		end
+		rex.call("block.method", {
+			session_id = session,
+			block_id = block,
+			method = "write",
+			args = { data = auto_continue.text .. "\r" },
+		})
+		return { action = "sent" }
+	end,
+})
+
+rex.action({
+	name = "agent_auto_continue_reset",
+	title = "Claude Code: Reset Auto-Continue Count",
+	run = function(ctx)
+		if ctx.block_id ~= nil then
+			auto_continue_count[ctx.block_id] = nil
+		end
+		return { action = "reset" }
+	end,
+})
