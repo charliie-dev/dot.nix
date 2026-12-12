@@ -1,0 +1,127 @@
+"""Fixtures for conf.d/agent-hooks/ask_explainer.py, run by tests/apps/ask-explainer.bats.
+
+claude is a stub (ASK_EXPLAINER_CLAUDE) that records its argv and answers with a fixed reading. Covers what
+was ported from GGGODLIN/gggodlin-cc-harness at bdd1135: the reader prompt that separates a host only named
+in a command from one it connects to, and the light pass-through path (no JSON or regex modules loaded
+when the wrapped hook prints no JSON object).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+# Running the wrapper must not leave __pycache__ beside it in conf.d/.
+sys.dont_write_bytecode = True
+
+WRAPPER = (
+    Path(__file__).resolve().parents[2] / "conf.d" / "agent-hooks" / "ask_explainer.py"
+)
+READING = {
+    "does": "列出檔案",
+    "touches": "目前目錄",
+    "reversible": "唯讀，無需復原",
+    "mismatch": "無",
+    "risk": "低",
+}
+FAKE_CLAUDE = r"""#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ["FAKE_SEEN"], "w") as f:
+    json.dump({"argv": sys.argv[1:], "stdin": sys.stdin.read()}, f)
+print(json.dumps({"is_error": False, "result": os.environ["FAKE_TEXT"]}))
+"""
+HEAVY = ("re", "json", "tempfile", "pathlib", "datetime")
+
+
+class Wrapper(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(os.path.realpath(tmp.name))
+        fake = self.tmp / "claude"
+        fake.write_text(FAKE_CLAUDE)
+        fake.chmod(0o755)
+        self.seen = self.tmp / "seen.json"
+        self.env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": str(self.tmp),
+            # The reader runs claude in a temporary directory.
+            "TMPDIR": str(self.tmp),
+            "ASK_EXPLAINER_CLAUDE": str(fake),
+            "ASK_EXPLAINER_STATE_DIR": str(self.tmp / "state"),
+            "FAKE_SEEN": str(self.seen),
+            "FAKE_TEXT": json.dumps(READING, ensure_ascii=False),
+        }
+
+    def gate(self, body):
+        path = self.tmp / f"gate{len(list(self.tmp.glob('gate*')))}.py"
+        path.write_text(f"import sys\nsys.stdin.read()\n{body}\n")
+        return [sys.executable, "-IS", str(path)]
+
+    def run_wrapper(self, wrapped, *flags):
+        payload = {
+            "tool_name": "Bash",
+            "tool_input": {"command": "ls"},
+            "cwd": str(self.tmp),
+        }
+        return subprocess.run(
+            [sys.executable, "-IS", *flags, str(WRAPPER), *wrapped],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            env=self.env,
+            timeout=20,
+            check=False,
+        )
+
+    def test_ask_gets_a_reading_appended(self):
+        ask = {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "ask",
+                "permissionDecisionReason": "[fixture-gate] check this",
+            }
+        }
+        done = self.run_wrapper(self.gate(f"print({json.dumps(ask)!r})"))
+        reason = json.loads(done.stdout)["hookSpecificOutput"][
+            "permissionDecisionReason"
+        ]
+        self.assertTrue(reason.startswith("[fixture-gate] check this\n\n"))
+        self.assertIn("【第三方判讀・haiku】風險：低", reason)
+
+    def test_reader_prompt_separates_named_from_used(self):
+        ask = {"hookSpecificOutput": {"permissionDecision": "ask"}}
+        self.run_wrapper(self.gate(f"print({json.dumps(ask)!r})"))
+        argv = json.loads(self.seen.read_text())["argv"]
+        system = argv[argv.index("--system-prompt") + 1]
+        self.assertIn("只出現在搜尋字串、比對條件、註解或文字裡", system)
+        self.assertIn("只是提到 X，不會連線／寫入", system)
+
+    def test_non_json_output_passes_through_unchanged(self):
+        for body, expected in (
+            ("", ""),
+            ("print('plain text')", "plain text\n"),
+            ("print('[1, 2]')", "[1, 2]\n"),
+        ):
+            with self.subTest(body=body):
+                done = self.run_wrapper(self.gate(body))
+                self.assertEqual((done.returncode, done.stdout), (0, expected))
+        self.assertFalse(self.seen.exists())
+
+    def test_pass_through_loads_no_parsing_modules(self):
+        done = self.run_wrapper(self.gate(""), "-X", "importtime")
+        loaded = {
+            line.rsplit("|", 1)[-1].strip()
+            for line in done.stderr.splitlines()
+            if line.startswith("import time:")
+        }
+        self.assertEqual(sorted(loaded & set(HEAVY)), [])
+
+
+if __name__ == "__main__":
+    unittest.main(argv=[sys.argv[0], "-v", *sys.argv[1:]])
