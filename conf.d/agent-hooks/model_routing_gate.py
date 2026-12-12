@@ -17,7 +17,8 @@
 - 明文不承諾：
   1. 字串比對：不檢查選的模型對不對，只檢查有沒有寫；`<fable-ok>`／`<fork-ok>` 的理由只看長度。
   2. Workflow 的 opts 用變數、函式呼叫傳入時看不透，放行；`const a = agent; a(x)` 這類別名照過；
-     model 值是變數、`${...}` 樣板或 spread 帶進來的 fable 看不到，不做 fable 檢查；
+     model 值是變數、`${...}` 樣板、spread 或非純字面值的運算式（`hard ? 'fable' : 'opus'`、
+     `'fable' as const`）帶進來的 fable 看不到，不做 fable 檢查；
      agentType 指向的定義檔若寫 fable 也不檢查。
   3. 判不出來（payload 缺欄位、讀不到腳本、解析例外）一律放行：誤攔會擋掉整個派工，代價高於漏攔。
   4. 也會攔到 prompt 裡只是「談論」agent() 的 workflow 腳本內容；那行加 ignore 註記即可。
