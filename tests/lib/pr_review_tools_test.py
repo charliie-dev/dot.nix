@@ -110,12 +110,13 @@ class SemBlastRadiusTest(unittest.TestCase):
         self.assertIn("`hot`", output)
 
     def test_missing_sem_or_repo_is_silent(self):
-        env = {
-            **self.env,
-            "PATH": str(Path(shutil.which("git")).parent)
-            + os.pathsep
-            + "/usr/bin:/bin",
-        }
+        # Only bash and git: a system directory may hold an unrelated `sem` (GNU parallel's on
+        # Ubuntu runners).
+        no_sem = self.tmp / "no-sem-bin"
+        no_sem.mkdir()
+        for tool in ("bash", "git"):
+            (no_sem / tool).symlink_to(shutil.which(tool))
+        env = {**self.env, "PATH": str(no_sem)}
         output, _ = self.run_script(str(self.repo), "master", env=env)
         self.assertEqual(output, "")
         output, calls = self.run_script(str(self.tmp), "master")

@@ -9,7 +9,7 @@ setup_file() {
   TOPGRADE_PACKAGE=$(nix build --no-link --print-out-paths --impure --expr \
     "let f = builtins.getFlake \"path:$REPO\"; system = f.homeConfigurations.\"$(home_config_name)\".pkgs.stdenv.hostPlatform.system; in (builtins.getAttr system f.inputs.nixpkgs.legacyPackages).topgrade")
   ZSH_PACKAGE=$(nix build --no-link --print-out-paths --impure --expr \
-    "let f = builtins.getFlake \"path:$REPO\"; in f.homeConfigurations.\"$(home_config_name)\".config.programs.zsh.package")
+    "let f = builtins.getFlake \"path:$REPO\"; in f.homeConfigurations.\"$(home_config_name)\".config.programs.zsh.package.out")
   HOME_IS_DARWIN=$(nix eval --impure --json --expr \
     "let f = builtins.getFlake \"path:$REPO\"; in f.homeConfigurations.\"$(home_config_name)\".pkgs.stdenv.hostPlatform.isDarwin")
   TOPGRADE_BIN="$TOPGRADE_PACKAGE/bin/topgrade"
