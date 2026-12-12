@@ -24,7 +24,7 @@ upstream's git-author check.
 | `model-routing-gate` | PreToolUse `Agent\|Task\|Workflow` | deny | A general-purpose subagent (also when no type is given) must name `model`; a `fable` model on any subagent type needs `<fable-ok: reason>` and a fork (always the main model) `<fork-ok: reason>` in the description. A Workflow script's `agent()` whose options object names neither `model` nor `agentType` is denied with its line numbers, and one whose `model` is a string literal naming fable needs `<fable-ok: reason>` in the call or the Workflow description. Options passed in a variable, a model held in a variable, and a fable model set in an agent definition file are not checked. The deny message carries the model rule. |
 | `model-drift-watch` | UserPromptSubmit | message | The first time a resolved model id answers (an alias moved to a new version), tells the user once. |
 | `session-limit-nudge` | PostToolUse (all) | context + message | When the 5-hour usage the statusline caches reaches 90%, tells the user the number and the agent to checkpoint and ask before large fan-outs, once per session and window. |
-| `api-error-auto-continue` | StopFailure, Stop | Rex action | After a retryable API error (`server_error`, `overloaded`, a cut stream, a relay's mid-stream overload, upstream 429), asks Rex's `agent_auto_continue` action to type the continue text into this pane; text, delay, cap (per Claude Code session) and on/off live in `modules/apps/rex/init.lua`. Only in Rex and only for the interactive CLI. |
+| `api-error-auto-continue` | StopFailure, Stop, SessionEnd, UserPromptSubmit | Rex action | After a retryable API error (`server_error`, `overloaded`, a cut stream, a relay's mid-stream overload, upstream 429), asks Rex's `agent_auto_continue` action to type the continue text into this pane; text, delay, cap (per Claude Code session) and on/off live in `modules/apps/rex/init.lua`. The text goes only to the same Claude Code process, still in the foreground and idle; a Stop, SessionEnd or the user's own prompt during the wait cancels it. Only in Rex and only for the interactive CLI. |
 | `pr-review-report-write-gate` | PreToolUse `Write\|Edit\|MultiEdit` | deny | A final or evidence report of the `pr-review` skill (`pr-<N>-`, `local-<sha>-` or `set-<id>-review.md` / `.audit.md`) is denied anywhere: only `pr-review-report-projection.py` writes those. A draft (`*-review.audit.draft.md`) passes only at `~/.local/state/pr-review/reports/<repo>/` (sets in `<repo>/sets/`), lowercase. |
 | `ask-explainer` | wraps a PreToolUse hook | annotation | Runs the wrapped hook unchanged; when it answers `ask`, appends a Haiku reading (what it does, what it touches, reversibility, risk) from `claude -p --safe-mode` to the dialog. Never changes a decision. |
 
@@ -59,7 +59,8 @@ home-manager installs the files in `~/.config/agent-hooks/`. Register them by ha
 ],
 "UserPromptSubmit": [
   { "hooks": [
-    { "type": "command", "command": "/Users/charles/.config/agent-hooks/model-drift-watch", "timeout": 10 } ] }
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/model-drift-watch", "timeout": 10 },
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/api-error-auto-continue prompt", "timeout": 10 } ] }
 ],
 "StopFailure": [
   { "hooks": [
@@ -80,8 +81,16 @@ home-manager installs the files in `~/.config/agent-hooks/`. Register them by ha
   { "hooks": [
     { "type": "command", "command": "/Users/charles/.config/agent-hooks/imp-contract stop", "timeout": 90 },
     { "type": "command", "command": "/Users/charles/.config/agent-hooks/api-error-auto-continue stop", "timeout": 30 } ] }
+],
+"SessionEnd": [
+  { "hooks": [
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/api-error-auto-continue end", "timeout": 30 } ] }
 ]
 ```
+
+`api-error-auto-continue` needs all four entries: without `prompt` a continue the user already
+typed by hand is still sent when the wait ends, and without `end` a `/clear` during the wait
+lets the text reach the new session.
 
 `ask-explainer` takes the wrapped hook's argv, so it replaces that hook's command; raise
 the timeout to cover the 12-second model call:
@@ -107,7 +116,7 @@ the timeout to cover the 12-second model call:
 | `gate-authoring-nudge` | `touch ~/.local/state/agent-hooks/gate-authoring-nudge.disabled` |
 | `ask-explainer` | `touch ~/.local/state/agent-hooks/ask-explainer.disabled` (decisions pass through unread) |
 | `imp-permit-gate` | `touch ~/.local/state/agent-hooks/imp-permit-gate.disabled`, or `IMP_PERMIT_GATE_DISABLE=1`; one edit at a time: `~/.config/agent-hooks/imp-permit --session <id> --repo <root> <contract id or .imp.toml>` (`--minutes`, default 30) |
-| `model-routing-gate` | PreToolUse `Agent\|Task\|Workflow` | deny | A general-purpose subagent (also when no type is given) must name `model`; a `fable` model on any subagent type needs `<fable-ok: reason>` and a fork (always the main model) `<fork-ok: reason>` in the description. A Workflow script's `agent()` whose options object names neither `model` nor `agentType` is denied with its line numbers, and one whose `model` is a string literal naming fable needs `<fable-ok: reason>` in the call or the Workflow description. Options passed in a variable, a model held in a variable, and a fable model set in an agent definition file are not checked. The deny message carries the model rule. |
+| `model-routing-gate` | `touch ~/.local/state/agent-hooks/model-routing-gate.disabled`, or `MODEL_ROUTING_GATE_DISABLE=1`; one Workflow line: `// workflow-routing-gate-ignore` |
 | `model-drift-watch` | `touch ~/.local/state/agent-hooks/model-drift-watch.disabled` |
 | `session-limit-nudge` | `touch ~/.local/state/agent-hooks/session-limit-nudge.disabled`; threshold `SESSION_LIMIT_NUDGE_THRESHOLD` (90), cache age `SESSION_LIMIT_NUDGE_MAX_AGE` (900 s) |
 | `pr-review-report-write-gate` | `touch ~/.local/state/agent-hooks/pr-review-report-write-gate.disabled`, or `PR_REVIEW_REPORT_WRITE_GATE_DISABLE=1`; report root `PR_REVIEW_REPORT_ROOT` |

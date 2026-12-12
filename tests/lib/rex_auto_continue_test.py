@@ -137,6 +137,69 @@ run("agent_auto_continue", { session = "A" })
         )
         self.assertEqual(out[-1]["action"], "cap_reached")
 
+    # ---- A: schedule records the agent, send requires the same one -------------------------
+
+    def test_schedule_returns_the_agent_pid_and_needs_an_agent(self):
+        out = self.lua(
+            """
+world.records = { agent(100, "idle", "worker1"), agent(100, "idle") }
+run("agent_auto_continue", { kind = "rate_limit", delay = 120, session = "A" })
+world.records = {}
+run("agent_auto_continue", { session = "B" })
+"""
+        )
+        self.assertEqual(
+            (out[0]["action"], out[0]["pid"], out[0]["delay"]), ("scheduled", 100, 120)
+        )
+        self.assertEqual(out[1]["action"], "no_agent")
+
+    def test_send_types_only_into_the_same_idle_foreground_agent(self):
+        out = self.lua(
+            """
+world.records, world.fg = { agent(100, "idle") }, 100
+run("agent_auto_continue_send", { pid = 100 })
+world.records = { agent(100, "error") }
+run("agent_auto_continue_send", { pid = 100 })
+"""
+        )
+        self.assertEqual([r["action"] for r in out], ["sent", "sent"])
+        self.assertEqual(out[-1]["writes"], 2)
+
+    def test_send_skips_a_gone_replaced_busy_or_background_agent(self):
+        out = self.lua(
+            """
+-- Claude Code left: the pane is back at a shell.
+world.records, world.fg = {}, 50
+run("agent_auto_continue_send", { pid = 100 })
+-- A new Claude Code session (another process) now owns the pane.
+world.records, world.fg = { agent(200, "idle") }, 200
+run("agent_auto_continue_send", { pid = 100 })
+-- Ctrl+G opened an editor: same agent record, but the foreground is nvim.
+world.records, world.fg = { agent(100, "idle") }, 300
+run("agent_auto_continue_send", { pid = 100 })
+-- The user continued by hand and the agent is working (or a worker is blocked).
+world.records, world.fg = { agent(100, "working") }, 100
+run("agent_auto_continue_send", { pid = 100 })
+world.records = { agent(100, "idle"), agent(100, "blocked", "w1") }
+run("agent_auto_continue_send", { pid = 100 })
+-- No pid from the scheduler.
+world.records = { agent(100, "idle") }
+run("agent_auto_continue_send", {})
+"""
+        )
+        self.assertEqual(
+            [r["action"] for r in out],
+            [
+                "skipped_gone",
+                "skipped_gone",
+                "skipped_foreground",
+                "skipped_busy",
+                "skipped_busy",
+                "no_owner",
+            ],
+        )
+        self.assertEqual(out[-1]["writes"], 0)
+
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0], "-v", *sys.argv[1:]])

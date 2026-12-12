@@ -125,7 +125,8 @@ rex.bind("cmd+s>y", "popup", { command = { "yazi" } })
 
 -- Claude Code API 錯誤自動續跑:agent-hooks 的 api-error-auto-continue 在 StopFailure 判斷
 -- 錯誤可重試後,以 `rex do agent_auto_continue -b <該 pane> session=<Claude Code session>` 呼叫;
--- 該 session 正常結束一輪後以 agent_auto_continue_reset 歸零。何時送、送什麼、最多幾次都在這裡設定,hook 只判斷錯誤類型。
+-- 該 session 正常結束一輪或結束時以 agent_auto_continue_reset 歸零。何時送、送什麼、最多幾次都在
+-- 這裡設定,hook 只判斷錯誤類型、在使用者自己送出 prompt 後取消還沒送的那次。
 local auto_continue = {
 	enabled = true,
 	-- 送進 Claude Code 輸入框的文字,後面自動加 Enter
@@ -137,10 +138,21 @@ local auto_continue = {
 	-- 上游 429:hook 依錯誤訊息算出可重試的時間,這裡是上限(秒)
 	rate_limit_max_delay = 960,
 	-- 連續自動續跑的上限;每個 Claude Code session 分開計(沒給 session 時以 pane 計),
-	-- 該 session 正常結束一輪或 config reload 後歸零
+	-- 該 session 正常結束一輪、結束或 config reload 後歸零
 	max_consecutive = 2,
+	-- 送字前 Claude Code 自己回報的狀態必須是其中之一(working / blocked 時一律不打字)
+	send_states = { idle = true, error = true, done = true },
 }
 local auto_continue_count = {}
+
+local function block_method(session_id, block_id, method, args)
+	return rex.call("block.method", {
+		session_id = session_id,
+		block_id = block_id,
+		method = method,
+		args = args,
+	})
+end
 
 local function count_key(ctx, args)
 	if type(args.session) == "string" and args.session ~= "" then
@@ -149,27 +161,22 @@ local function count_key(ctx, args)
 	return ctx.block_id
 end
 
--- 該 pane 的 Claude Code 是否正在工作或等使用者回應;是的話就不打字。
-local function agent_busy(session_id, block_id)
-	local st = rex.call("block.method", {
-		session_id = session_id,
-		block_id = block_id,
-		method = "program_status",
-	})
+-- 該 pane 的 Claude Code 自己的狀態(沒有 id 的那筆;有 id 的是它的 subagent / worker)。
+local function agent_root(st)
 	for _, r in ipairs(st and st.records or {}) do
-		if r.effective_app == "claude-code" and (r.state == "working" or r.state == "blocked") then
-			return true
+		if (r.id == nil or r.id == "") and r.effective_app == "claude-code" then
+			return r
 		end
 	end
-	return false
 end
 
--- 第一段:決定這次要不要續跑、等幾秒。init.lua 的 action 沒有計時器(rex.after 只在
--- rex do 的腳本裡有),所以由 hook 的背景程序等完再呼叫 agent_auto_continue_send。
+-- 第一段:決定這次要不要續跑、等幾秒,並回傳當下 Claude Code 的 pid,讓第二段確認送字時還是
+-- 同一個程式。init.lua 的 action 沒有計時器(rex.after 只在 rex do 的腳本裡有),所以由 hook 的
+-- 背景程序等完再呼叫 agent_auto_continue_send。
 rex.action({
 	name = "agent_auto_continue",
 	title = "Claude Code: Schedule Continue After API Error",
-	description = "Count one automatic continue for this Claude Code session and return how many seconds to wait, at most max_consecutive times in a row.",
+	description = "Count one automatic continue for this Claude Code session and return how many seconds to wait and the agent's pid, at most max_consecutive times in a row.",
 	args = { kind = "string?", delay = "number?", session = "string?" },
 	run = function(ctx, args)
 		if not auto_continue.enabled then
@@ -184,6 +191,11 @@ rex.action({
 		if count >= auto_continue.max_consecutive then
 			return { action = "cap_reached", count = count }
 		end
+		local root = agent_root(block_method(ctx.session_id, block, "program_status"))
+		local pid = root and root.owner and tonumber(root.owner.pid)
+		if pid == nil then
+			return { action = "no_agent" }
+		end
 		auto_continue_count[key] = count + 1
 		local delay = auto_continue.delay
 		if args.kind == "rate_limit" then
@@ -191,15 +203,18 @@ rex.action({
 		elseif args.kind == "transient_overload" then
 			delay = math.max(auto_continue.overload_delay, delay)
 		end
-		return { action = "scheduled", count = count + 1, delay = delay }
+		return { action = "scheduled", count = count + 1, delay = delay, pid = pid }
 	end,
 })
 
--- 第二段:等完之後送字,但 Claude Code 正在工作或等使用者回應時不打字。
+-- 第二段:等完之後送字。只送給排程時記下的那個 Claude Code(pid 相同、仍是前景程式、自己回報
+-- idle / error / done);它正在工作或等使用者回應、已經離開、或前景換成別的程式(shell、
+-- Ctrl+G 開的編輯器、新的 session)時都不打字。
 rex.action({
 	name = "agent_auto_continue_send",
 	title = "Claude Code: Send Continue Text",
-	run = function(ctx)
+	args = { pid = "number?" },
+	run = function(ctx, args)
 		if not auto_continue.enabled then
 			return { action = "disabled" }
 		end
@@ -207,15 +222,33 @@ rex.action({
 		if block == nil or session == nil then
 			return { action = "no_block" }
 		end
-		if agent_busy(session, block) then
-			return { action = "skipped_busy" }
+		local pid = tonumber(args.pid)
+		if pid == nil then
+			return { action = "no_owner" }
 		end
-		rex.call("block.method", {
-			session_id = session,
-			block_id = block,
-			method = "write",
-			args = { data = auto_continue.text .. "\r" },
-		})
+		local root
+		local st = block_method(session, block, "program_status")
+		for _, r in ipairs(st and st.records or {}) do
+			if r.effective_app == "claude-code" and r.owner and tonumber(r.owner.pid) == pid then
+				if r.state == "working" or r.state == "blocked" then
+					return { action = "skipped_busy" }
+				end
+				if r.id == nil or r.id == "" then
+					root = r
+				end
+			end
+		end
+		if root == nil then
+			return { action = "skipped_gone" }
+		end
+		if not auto_continue.send_states[root.state] then
+			return { action = "skipped_state", state = root.state }
+		end
+		local p = block_method(session, block, "process")
+		if not (p and p.foreground and tonumber(p.foreground.pid) == pid) then
+			return { action = "skipped_foreground" }
+		end
+		block_method(session, block, "write", { data = auto_continue.text .. "\r" })
 		return { action = "sent" }
 	end,
 })
