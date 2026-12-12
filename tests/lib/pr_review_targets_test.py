@@ -490,6 +490,21 @@ class RemoveWorktreeTest(TargetsBase):
         self.assertEqual(result["unreachable_head"], mine)
         self.assertEqual(git(root, "rev-parse", "HEAD"), mine)
 
+    def test_keeps_a_clean_worktree_whose_reviewed_head_was_force_pushed_away(self):
+        # steps/cleanup.md: after a force-push (or a squash-merge with the branch deleted) the
+        # reviewed head is in no ref, so a clean worktree answers REMOVE_DIRTY on purpose.
+        root, path = self.kept_review_root()
+        git(self.repo, "checkout", "-q", "--detach", self.a)
+        git(self.repo, "update-ref", "refs/heads/feat", self.a)
+        git(self.repo, "update-ref", "refs/remotes/origin/feat", self.a)
+        result = self.assert_refused_dirty(root, path, [])
+        self.assertEqual(result["dirty_paths"], [])
+        self.assertEqual(result["unreachable_head"], self.c)
+        # The removal the doc gives the user: a plain remove works on a clean worktree.
+        self.assertEqual(git(root, "status", "--short"), "")
+        git(self.repo, "worktree", "remove", str(root))
+        self.assertFalse(root.exists())
+
     def test_removes_a_clean_detached_worktree_at_the_pr_head(self):
         root, path = self.kept_review_root()
         code, result = self.remove(root, preparation_path=path)
