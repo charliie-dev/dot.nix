@@ -800,14 +800,16 @@ class Deadlines(Fixture):
         self.assertLess(time.monotonic() - started, 5.5)
 
     def test_shared_parser_deadline(self):
-        budget = GUARD.Budget(time.monotonic())
-        classifier = Resources.classifier(budget)
-        classifier.parse(b"true")
-        due = budget.work_due
-        time.sleep(2.05)
-        started = time.monotonic()
-        with self.assertRaises(GUARD.Deny):
-            classifier.parse(b"true", nested=True)
+        # Budget reads PARSER_SECONDS at call time; a short budget keeps the wait small.
+        with mock.patch.object(GUARD, "PARSER_SECONDS", 0.2):
+            budget = GUARD.Budget(time.monotonic())
+            classifier = Resources.classifier(budget)
+            classifier.parse(b"true")
+            due = budget.work_due
+            time.sleep(0.25)
+            started = time.monotonic()
+            with self.assertRaises(GUARD.Deny):
+                classifier.parse(b"true", nested=True)
         self.assertEqual(budget.work_due, due)
         self.assertLess(time.monotonic() - started, 0.5)
 
@@ -821,7 +823,7 @@ class Deadlines(Fixture):
                 self.parser = real(language)
 
             def parse(self, source, *, progress_callback):
-                time.sleep(2.05)
+                time.sleep(0.25)
                 return self.parser.parse(source, progress_callback=progress_callback)
 
         stdin = mock.Mock(buffer=io.BytesIO(json.dumps(payload("true")).encode()))
@@ -829,6 +831,7 @@ class Deadlines(Fixture):
         started = time.monotonic()
         with (
             mock.patch.object(GUARD, "STARTED", started),
+            mock.patch.object(GUARD, "PARSER_SECONDS", 0.2),
             mock.patch.object(GUARD.Budget.__init__, "__defaults__", (started,)),
             mock.patch.object(GUARD.sys, "stdin", stdin),
             mock.patch.object(tree_sitter, "Parser", SlowParser),
@@ -839,7 +842,7 @@ class Deadlines(Fixture):
             json.loads(output.getvalue())["hookSpecificOutput"]["permissionDecision"],
             "deny",
         )
-        self.assertLess(time.monotonic() - started, 3.5)
+        self.assertLess(time.monotonic() - started, 1.5)
 
 
 class Entry(Fixture):

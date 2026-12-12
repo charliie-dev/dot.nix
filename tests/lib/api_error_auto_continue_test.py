@@ -15,6 +15,7 @@ import unittest
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 # Importing the hook must not leave __pycache__ beside it in conf.d/.
 sys.dont_write_bytecode = True
@@ -279,9 +280,8 @@ class Hook(unittest.TestCase):
         )
         self.assertIn("session=s1", self.calls()[-1])
 
-    def test_rex_counts_and_resets_per_session(self):
+    def test_schedule_and_reset_carry_the_session_id(self):
         self.failure("overloaded", session="sess-a")
-        self.assertTrue(self.wait_until_row("send", "sent"))
         self.run_hook("stop", {"session_id": "sess-a"})
         schedule, reset = (
             self.calls()[0],
@@ -292,7 +292,7 @@ class Hook(unittest.TestCase):
 
     # ---- A: a pending send is cancelled and carries the agent's pid ------------------------
 
-    def slow_schedule(self, delay=1, pid=PID):
+    def schedule_result(self, delay=1, pid=PID):
         result = {"action": "scheduled", "count": 1, "delay": delay}
         if pid is not None:
             result["pid"] = pid
@@ -310,14 +310,43 @@ class Hook(unittest.TestCase):
         send = next(c for c in self.calls() if c[1] == "agent_auto_continue_send")
         self.assertIn(f"pid={PID}", send)
 
+    def schedule_in_process(self, session="s1"):
+        """Run the failure hook here and capture the detached sender's argv instead of starting
+        it, so a cancel test controls when the send happens instead of racing a timer."""
+        senders, real = [], subprocess.Popen
+
+        def popen(argv, *args, **kwargs):
+            if "--send" in argv:
+                senders.append(argv[argv.index("--send") + 1 :])
+                return mock.Mock()
+            return real(argv, *args, **kwargs)
+
+        with (
+            mock.patch.dict(os.environ, self.env, clear=True),
+            mock.patch.object(mod.subprocess, "Popen", popen),
+        ):
+            mod.on_failure(
+                {
+                    "session_id": session,
+                    "error": "overloaded",
+                    "last_assistant_message": "",
+                }
+            )
+        [sender] = senders
+        return sender
+
+    def send_in_process(self, sender):
+        block, _delay, session, token, pid = sender
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            mod.send_later(block, "0", session, token, pid)
+
     def test_a_turn_end_or_session_end_cancels_a_pending_send(self):
         for mode in ("stop", "end"):
             with self.subTest(mode=mode):
                 session = f"cancel-{mode}"
-                self.slow_schedule()
-                self.failure("overloaded", session=session)
+                sender = self.schedule_in_process(session)
                 self.run_hook(mode, {"session_id": session})
-                self.wait_for_senders()
+                self.send_in_process(sender)
                 self.assertEqual(self.actions("agent_auto_continue_send"), [])
                 self.assertEqual(
                     [
@@ -330,28 +359,30 @@ class Hook(unittest.TestCase):
         self.assertEqual(len(self.actions("agent_auto_continue_reset")), 2)
 
     def test_the_users_own_prompt_cancels_a_pending_send_but_stop_still_resets(self):
-        self.slow_schedule()
-        self.failure("overloaded")
+        sender = self.schedule_in_process()
         self.run_hook("prompt", {"session_id": "s1", "prompt": "keep going"})
-        self.wait_for_senders()
+        self.send_in_process(sender)
         self.assertEqual(self.actions("agent_auto_continue_send"), [])
-        self.assertTrue(self.wait_until_row("send", "cancelled"))
+        self.assertEqual(
+            [r["action"] for r in self.rows() if r.get("event") == "send"],
+            ["cancelled"],
+        )
         self.run_hook("stop", {"session_id": "s1"})
         self.assertEqual(len(self.actions("agent_auto_continue_reset")), 1)
 
     def test_a_later_failure_supersedes_the_earlier_pending_send(self):
-        self.slow_schedule()
-        self.failure("overloaded")
-        self.failure("overloaded")
-        self.wait_for_senders()
+        first = self.schedule_in_process()
+        second = self.schedule_in_process()
+        self.send_in_process(first)
+        self.send_in_process(second)
         self.assertEqual(len(self.actions("agent_auto_continue_send")), 1)
         self.assertEqual(
-            sorted(r["action"] for r in self.rows() if r.get("event") == "send"),
+            [r["action"] for r in self.rows() if r.get("event") == "send"],
             ["cancelled", "sent"],
         )
 
     def test_a_schedule_without_a_pid_sends_nothing_but_still_resets(self):
-        self.slow_schedule(delay=0, pid=None)
+        self.schedule_result(delay=0, pid=None)
         self.failure("overloaded")
         self.assertEqual(self.rows()[-1]["action"], "no_owner")
         self.run_hook("stop", {"session_id": "s1"})

@@ -6,6 +6,7 @@ only this interpreter or task-owned fake binaries; no Doppler/AWS/client runs.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import importlib.util
 import io
@@ -1126,38 +1127,50 @@ class ProcessBoundary(Fixture):
             result = self.run_fake("import time; time.sleep(30)")
         self.assertEqual(result.failure, "cancelled")
 
-    def test_pipe_holding_grandchild_is_killed_after_leader_exit(self) -> None:
-        marker = self.root / "grandchild-survived"
+    def grandchild(self, *, close_stdio: bool) -> tuple[str, Path]:
+        """A leader that exits at once, leaving a SIGTERM-ignoring grandchild whose pid the leader
+        records before it exits, so the test can watch the grandchild instead of sleeping."""
+        pidfile = self.root / "grandchild.pid"
+        close = "os.close(0); os.close(1); os.close(2)\n" if close_stdio else ""
         code = f"""import os,signal,time
 pid=os.fork()
 if pid:
+    with open({str(pidfile)!r},'w') as stream:
+        stream.write(str(pid))
     os._exit(0)
-signal.signal(signal.SIGTERM,signal.SIG_IGN)
-time.sleep(0.8)
-with open({str(marker)!r},'w') as stream:
-    stream.write('synthetic-survivor')
+{close}signal.signal(signal.SIGTERM,signal.SIG_IGN)
+time.sleep(30)
 """
+        return code, pidfile
+
+    def assert_grandchild_gone(self, pidfile: Path) -> None:
+        pid = int(pidfile.read_text())
+        self.addCleanup(self.kill_quietly, pid)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.02)
+        self.fail(f"grandchild {pid} survived the leader's cleanup")
+
+    @staticmethod
+    def kill_quietly(pid: int) -> None:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+
+    def test_pipe_holding_grandchild_is_killed_after_leader_exit(self) -> None:
+        code, pidfile = self.grandchild(close_stdio=False)
         result = self.run_fake(code, timeout=0.2)
         self.assertEqual(result.failure, "timeout")
-        time.sleep(0.9)
-        self.assertFalse(marker.exists())
+        self.assert_grandchild_gone(pidfile)
 
     def test_successful_leader_cannot_leave_background_grandchild(self) -> None:
-        marker = self.root / "background-survived"
-        code = f"""import os,signal,time
-pid=os.fork()
-if pid:
-    os._exit(0)
-os.close(0); os.close(1); os.close(2)
-signal.signal(signal.SIGTERM,signal.SIG_IGN)
-time.sleep(0.8)
-with open({str(marker)!r},'w') as stream:
-    stream.write('synthetic-survivor')
-"""
+        code, pidfile = self.grandchild(close_stdio=True)
         result = self.run_fake(code)
         self.assertEqual(result.returncode, 0)
-        time.sleep(0.9)
-        self.assertFalse(marker.exists())
+        self.assert_grandchild_gone(pidfile)
 
     def test_cleanup_failure_is_explicit_even_after_zero_exit(self) -> None:
         with mock.patch.object(ADMIN, "signal_group", return_value=False):
