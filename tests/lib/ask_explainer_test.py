@@ -63,8 +63,8 @@ class Wrapper(unittest.TestCase):
         path.write_text(f"import sys\nsys.stdin.read()\n{body}\n")
         return [sys.executable, "-IS", str(path)]
 
-    def run_wrapper(self, wrapped, *flags):
-        payload = {
+    def run_wrapper(self, wrapped, *flags, payload=None):
+        payload = payload or {
             "tool_name": "Bash",
             "tool_input": {"command": "ls"},
             "cwd": str(self.tmp),
@@ -121,6 +121,74 @@ class Wrapper(unittest.TestCase):
             if line.startswith("import time:")
         }
         self.assertEqual(sorted(loaded & set(HEAVY)), [])
+
+    def test_secrets_stay_out_of_the_prompt_and_the_log(self):
+        ask = {"hookSpecificOutput": {"permissionDecision": "ask"}}
+        gate = self.gate(f"print({json.dumps(ask)!r})")
+        # Fake values, assembled at runtime so secret scanners do not flag this file.
+        pw, key, tok, sec, word = (
+            "hunter-" + "two",
+            "k3y-" + "value",
+            "nested-" + "tok",
+            "s3cr3t-" + "pw",
+            "pa55-" + "word",
+        )
+        basic = "aHVudGVy" + "LXR3bw=="
+        alice, bob = "alice" + ":" + word, "bob" + ":" + word
+        secrets = (pw, key, tok, sec, word)
+        payloads = (
+            {
+                "tool_name": "mcp__db__run_query",
+                "tool_input": {
+                    "query": "select 1",
+                    "password": pw,
+                    "connection": {
+                        "api_key": key,
+                        "opts": [{"token": tok}],
+                    },
+                    "body": json.dumps({"client_secret": sec}),
+                },
+            },
+            {
+                "tool_name": "Bash",
+                "tool_input": {"command": f"mysql --password {sec} -h db"},
+            },
+            {
+                "tool_name": "Bash",
+                "tool_input": {"command": f"curl -u {alice} https://x"},
+            },
+            {
+                "tool_name": "Bash",
+                "tool_input": {"command": f"curl --user '{bob}' x"},
+            },
+            {
+                "tool_name": "Bash",
+                "tool_input": {
+                    "command": f'curl -H "Authorization: Basic {basic}" https://x'
+                },
+            },
+            {
+                "tool_name": "Bash",
+                "tool_input": {
+                    "command": "echo '" + json.dumps({"password": pw}) + "' | api"
+                },
+            },
+        )
+        for payload in payloads:
+            with self.subTest(payload=payload):
+                self.seen.unlink(missing_ok=True)
+                done = self.run_wrapper(gate, payload={**payload, "cwd": str(self.tmp)})
+                self.assertEqual(done.returncode, 0, done.stderr)
+                prompt = json.loads(self.seen.read_text())["stdin"]
+                log = (
+                    (self.tmp / "state" / "ask-explainer.log")
+                    .read_text()
+                    .splitlines()[-1]
+                )
+                for secret in (*secrets, basic):
+                    self.assertNotIn(secret, prompt)
+                    self.assertNotIn(secret, log)
+                self.assertIn("***", prompt)
 
 
 if __name__ == "__main__":
