@@ -47,9 +47,9 @@ Locked 面三路徑：
 4. 一張 permit 放行多次修改 → 用過即刪除；第二次修改要新的 permit。
 5. 把 mise 或 imp:weakens 弄壞 → 判不出來時 deny（安全型），使用者可用 permit 或 sentinel 放行。
 6. 把放寬拆成「先改壞 frontmatter 讓舊內容無法解析，再刪 tests」→ 第一步「新內容無法解析」本身就算放寬。
-7. 換拼法改同一個檔 → 先照工具的解析方式把 file_path 正規化（tool_path：
+7. 換拼法改同一個檔 → 先照工具的解析方式把 file_path 正規化（tool_path：展開開頭的 `~`／`~/`、
    相對路徑接 payload cwd、純字面 normpath，在任何 stat 之前），所以 `c1.md/`、`c1.md/.`、
-   `c1.md/../c1.md`、`nope/../c1.md`、`.imp.toml/.` 跟 c1.md
+   `c1.md/../c1.md`、`nope/../c1.md`、`.imp.toml/.`、`~/../<repo>/docs/contract/c1.md` 跟 c1.md
    是同一個目標；再以 dev/inode 比對 root 的 .imp.toml 與 docs/contract/*.md，大小寫不同
    （docs/Contract/c1.md、C1.MD、.IMP.TOML；APFS 不分大小寫）、經 symlink 目錄或 hard link 改都照樣判定；
    rel 與 permit target 用磁碟上的真名。未涵蓋：`symlink/../x` 這類寫法工具與本 gate 都按字面解析，
@@ -103,9 +103,12 @@ def permit_key(session: str, root: str, target: str) -> str:
 
 
 def tool_path(raw: str, cwd: str | None) -> str:
-    """Write／Edit 實際寫入的路徑：相對路徑接在 payload 的 cwd 後面，再做純字面的 normpath（不 stat、不解 symlink）。工具就是這樣解析的，
+    """Write／Edit 實際寫入的路徑：開頭的 `~`／`~/` 用本 hook 的 HOME 展開，相對路徑接在
+    payload 的 cwd 後面，再做純字面的 normpath（不 stat、不解 symlink）。工具就是這樣解析的，
     所以 `c1.md/.`、`c1.md/`、`nope/../c1.md` 這類 kernel 不接受的寫法照樣寫到 c1.md；
-    之後的 targets、scope_marker、proposed 都只看這一個路徑。"""
+    之後的 targets、scope_marker、proposed 都只看這一個路徑。`~user/` 工具不展開，這裡也不展開。"""
+    if raw == "~" or raw.startswith("~/"):
+        raw = os.path.expanduser("~") + raw[1:]
     return os.path.normpath(os.path.join(cwd or os.getcwd(), raw))
 
 

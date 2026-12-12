@@ -294,6 +294,33 @@ class GateTest(unittest.TestCase):
         )
         self.assertEqual(len(self.calls()), n)
 
+    def test_tilde_is_expanded_with_home_not_joined_to_cwd(self):
+        home, elsewhere = self.tmp / "home", self.tmp / "elsewhere"
+        home.mkdir()
+        elsewhere.mkdir()
+        env = {"HOME": str(home)}
+        out = self.gate(path="~/../repo/docs/contract/c1.md", cwd=elsewhere, env=env)
+        self.assertIsNotNone(out, "allowed without asking imp:weakens")
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertEqual(self.calls()[-1]["argv"][3], "docs/contract/c1.md")
+        self.assertEqual(self.calls()[-1]["cwd"], str(self.repo))
+        for p in ("~/../repo/docs/contract/.git", "~/../repo/src/.imp.toml"):
+            with self.subTest(path=p):
+                out = self.gate("Write", path=p, content="", cwd=elsewhere, env=env)
+                self.assertIsNotNone(out, "nested scope marker written without ask")
+                self.assertEqual(out["permissionDecision"], "ask")
+        # `~` on its own, and `~name` (not expanded by the tools) stays relative to cwd.
+        (home / ".imp.toml").write_text("approvals = 0\n")
+        self.spec(weakens("approvals lowered"))
+        out = self.gate("Write", path="~/.imp.toml", content="", cwd=elsewhere, env=env)
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn(f"--repo {home} .imp.toml", out["permissionDecisionReason"])
+        n = len(self.calls())
+        self.assertIsNone(
+            self.gate("Write", path="~x/.imp.toml", content="", cwd=elsewhere, env=env)
+        )
+        self.assertEqual(len(self.calls()), n)
+
     def test_nested_imp_toml_does_not_shrink_the_scope(self):
         nested = self.repo / "docs" / ".imp.toml"
         out = self.gate("Write", path=nested, content="x = 1\n")
