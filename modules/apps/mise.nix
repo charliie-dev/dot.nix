@@ -141,9 +141,9 @@
         # still pin their own version in mise.toml. Pinned for HCSEC-2026-64 (#15),
         # see terraform-ls.
         "aqua:hashicorp/terraform" = "1.17.3";
-        # Cloudflare CLI; replaces flarectl and wrangler. opentofu and
+        # Cloudflare CLI; replaces flarectl and wrangler. terraform and
         # cf-terraforming stay pinned in home-lab's cloudflare/.mise/tasks/cf/*
-        # #MISE tools headers because they are tied to the tofu state format.
+        # #MISE tools headers because they are tied to the terraform state format.
         # Stays on npm:cf rather than the `cloudflare-cf` registry alias: the alias
         # needs a pinned beta while cf is pre-1.0, which would stop auto-updates.
         "npm:cf" = "latest";
