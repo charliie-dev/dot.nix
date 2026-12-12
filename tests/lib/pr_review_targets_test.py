@@ -129,7 +129,7 @@ class PullRequestKindTest(TargetsBase):
         )
         self.assertEqual(result["targets"], [])
 
-    def test_state_and_reports_default_under_xdg_state_home(self):
+    def test_state_defaults_under_xdg_state_home(self):
         payload = self.pr_payload()
         del payload["state_root"]
         xdg = self.tmp / "xdg"

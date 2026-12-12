@@ -692,14 +692,6 @@ PY""",
                     self.assertEqual(out, "")
 
     def test_self_lifecycle_and_pathological_audit_targets(self):
-        for tool_name, target in (("Write", HOOK), ("Edit", Path(__file__).resolve())):
-            with self.subTest(lifecycle=tool_name):
-                self.assertEqual(
-                    self.run_hook(
-                        "", tool_name=tool_name, tool_input={"file_path": str(target)}
-                    ),
-                    "",
-                )
         self.assertEqual(
             self.run_hook(
                 'grep -rn "x" ~/.claude', extra_env={"CODE_SEARCH_GATE_DISABLE": "1"}

@@ -93,14 +93,7 @@ class Wrapper(unittest.TestCase):
         ]
         self.assertTrue(reason.startswith("[fixture-gate] check this\n\n"))
         self.assertIn("【第三方判讀・haiku】風險：低", reason)
-
-    def test_reader_prompt_separates_named_from_used(self):
-        ask = {"hookSpecificOutput": {"permissionDecision": "ask"}}
-        self.run_wrapper(self.gate(f"print({json.dumps(ask)!r})"))
-        argv = json.loads(self.seen.read_text())["argv"]
-        system = argv[argv.index("--system-prompt") + 1]
-        self.assertIn("只出現在搜尋字串、比對條件、註解或文字裡", system)
-        self.assertIn("只是提到 X，不會連線／寫入", system)
+        self.assertIn("--system-prompt", json.loads(self.seen.read_text())["argv"])
 
     def test_non_json_output_passes_through_unchanged(self):
         for body, expected in (

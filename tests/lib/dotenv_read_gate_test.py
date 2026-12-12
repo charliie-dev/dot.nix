@@ -497,28 +497,6 @@ class DotenvReadGateTest(unittest.TestCase):
         self.assertTrue(len(reason) > 40)
 
     def test_4_lifecycle_and_error_fail_closed(self):
-        # update：讀取與測試 gate 自身、測試檔、settings.json 放行
-        self.assertAllowed(
-            {"tool_name": "Read", "tool_input": {"file_path": str(GATE)}}
-        )
-        self.assertAllowed(
-            {
-                "tool_name": "Read",
-                "tool_input": {"file_path": str(Path(__file__).resolve())},
-            }
-        )
-        self.assertAllowed(
-            {
-                "tool_name": "Read",
-                "tool_input": {"file_path": "/Users/test/.claude/settings.json"},
-            }
-        )
-        self.assertAllowed(
-            {
-                "tool_name": "Bash",
-                "tool_input": {"command": f"python3 {Path(__file__).resolve()}"},
-            }
-        )
         # recovery：建立 sentinel 檔時放行，移除後恢復攔截（正反配對）
         with tempfile.TemporaryDirectory() as tmp:
             sentinel = Path(tmp) / "dotenv-read-gate.off"

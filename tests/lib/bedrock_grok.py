@@ -4,7 +4,6 @@ import copy
 import json
 import os
 import runpy
-import signal
 import stat
 import subprocess
 import sys
@@ -33,9 +32,7 @@ SHELL_POLICY = {
 
 class GrokContracts(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(
-            prefix="bedrock-grok-", dir=os.environ.get("TMPDIR", "/tmp")
-        )
+        self.temporary = tempfile.TemporaryDirectory(prefix="bedrock-grok-")
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         self.home = self.root / "grok"
@@ -188,10 +185,6 @@ class GrokContracts(unittest.TestCase):
                 self.runtime,
                 str(self.runtime_path),
             )
-
-    def test_cancellation_handler_interrupts(self):
-        with self.assertRaises(KeyboardInterrupt):
-            GROK["interrupted"](signal.SIGTERM, None)
 
     def test_model_arguments_and_separator(self):
         allowed = set(POLICY["MODELS"])

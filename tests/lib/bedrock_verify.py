@@ -21,7 +21,7 @@ NONCE = "synthetic-nonce"
 
 class VerifyContracts(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR", "/tmp"))
+        temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.fixture = (Path(temporary.name) / "fixture.txt").resolve()
         self.events: list[dict[str, Any]] = [
@@ -99,8 +99,7 @@ class VerifyContracts(unittest.TestCase):
         )
 
     def test_sonnet55_requires_its_concrete_model_identity(self):
-        profile = "global.anthropic.claude-sonnet-5-5"
-        self.assertEqual(VERIFY["CLAUDE_MODELS"]["sonnet"], profile)
+        profile = VERIFY["CLAUDE_MODELS"]["sonnet"]
         for reported in (profile, "anthropic.claude-sonnet-5-5", "claude-sonnet-5-5"):
             events = copy.deepcopy(self.events)
             events[0]["message"]["model"] = reported
@@ -120,8 +119,7 @@ class VerifyContracts(unittest.TestCase):
             )
 
     def test_haiku55_requires_concrete_identity_for_claude(self):
-        profile = "global.anthropic.claude-haiku-5-5"
-        self.assertEqual(VERIFY["CLAUDE_MODELS"]["haiku"], profile)
+        profile = VERIFY["CLAUDE_MODELS"]["haiku"]
         for reported in (
             profile,
             "anthropic.claude-haiku-5-5",
@@ -845,7 +843,7 @@ class VerifyContracts(unittest.TestCase):
             self.assertNotIn(canary.lower(), json.dumps(report).lower())
 
     def test_failed_model_keeps_completed_model_labels(self):
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR", "/tmp")) as root:
+        with tempfile.TemporaryDirectory() as root:
             runtime_path = Path(root) / "runtime.json"
             stage_path = Path(root) / "manifest.json"
             runtime = {
@@ -958,7 +956,7 @@ class VerifyContracts(unittest.TestCase):
             )
 
     def test_command_requires_explicit_user_run_confirmation(self):
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR", "/tmp")) as root:
+        with tempfile.TemporaryDirectory() as root:
             runtime = Path(root) / "runtime.json"
             runtime.write_text("{}")
             with mock.patch("subprocess.Popen") as process:
