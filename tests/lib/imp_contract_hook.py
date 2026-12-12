@@ -411,8 +411,77 @@ class HookTest(unittest.TestCase):
     def test_git_boundary_stops_root_search(self):
         nested = self.repo / "vendor" / "sub"
         (nested / ".git").mkdir(parents=True)
+        (nested / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
         self.assertIsNone(self.edit_both(nested / "x.py"))
+        # A worktree or submodule: a .git file whose gitdir has a HEAD.
+        wt = self.repo / "wt"
+        wt.mkdir()
+        (wt / ".git").write_text("gitdir: ../vendor/sub/.git\n")
+        self.assertIsNone(self.edit_both(wt / "x.py"))
         self.assertEqual(self.calls(), [])
+
+    def test_stray_git_or_imp_toml_does_not_end_root_search(self):
+        self.spec(
+            {
+                "imp:covers": {"stdout": json.dumps([C1])},
+                "imp:check": {"exit": 1, "stderr": "c1: covers changed\n"},
+            }
+        )
+        contract = self.repo / "docs" / "contract" / "c1.md"
+        (self.repo / "docs" / ".imp.toml").write_text("x = 1\n")
+        out = self.edit("pending", contract)
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("covers changed", out["reason"])
+        (self.repo / "docs" / ".imp.toml").unlink()
+        for fake in ("", "x\n", "gitdir: /nonexistent\n"):
+            with self.subTest(repr(fake)):
+                (self.repo / "docs" / "contract" / ".git").write_text(fake)
+                self.assertEqual(
+                    self.edit("pending", contract, session=f"s{len(fake)}")["decision"],
+                    "block",
+                )
+        cwds = {json.loads(x)["cwd"] for x in self.log.read_text().splitlines()}
+        self.assertEqual(cwds, {str(self.repo)})
+        # An empty .git directory is not a repository either.
+        (self.repo / "docs" / "contract" / ".git").unlink()
+        (self.repo / "src" / "sub" / ".git").mkdir(parents=True)
+        out = self.edit("preflight", self.repo / "src" / "sub" / "a.py", session="z")
+        self.assertIn("`c1`", out["hookSpecificOutput"]["additionalContext"])
+
+    def test_other_spellings_of_a_contract_still_run_check(self):
+        self.spec(
+            {
+                "imp:covers": {"stdout": "[]"},
+                "imp:check": {},
+                "imp:blast": {
+                    "stdout": json.dumps(
+                        {"contract": "c1", "covered": 1, "outside": [], "unseen": ["x"]}
+                    )
+                },
+            }
+        )
+        contract = self.repo / "docs" / "contract" / "c1.md"
+        alias = self.repo / "docs" / "c1-alias.md"
+        os.link(contract, alias)
+        paths = [alias]
+        if (self.repo / "DOCS").exists():  # case-insensitive file system (APFS default)
+            paths += [
+                self.repo / "docs" / "Contract" / "c1.md",
+                self.repo / "docs" / "contract" / "C1.MD",
+                self.repo / ".IMP.TOML",
+            ]
+        for i, p in enumerate(paths):
+            with self.subTest(str(p)):
+                before = self.calls().count("imp:check")
+                self.edit("pending", p, session=f"v{i}")
+                self.assertEqual(self.calls().count("imp:check"), before + 1)
+        blasts = [
+            json.loads(x)["argv"][3:]
+            for x in self.log.read_text().splitlines()
+            if json.loads(x)["argv"][2] == "imp:blast"
+        ]
+        self.assertTrue(blasts)
+        self.assertEqual({tuple(b) for b in blasts}, {("docs/contract/c1.md",)})
 
     def test_control_and_bidi_characters_are_stripped(self):
         evil = {**C1, "title": "ok\x1b[31m\u202eevil\u2066"}

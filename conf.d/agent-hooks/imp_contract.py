@@ -49,6 +49,14 @@ Locked 面三路徑：
 4. 直接寫假收據 → 不承諾（第 2 條）。
 5. 連續 Stop 不跑測試 → 第 3 次相同缺漏或第 6 次 block 放行，寫稽核紀錄（第 3 條）。
 6. 把 mise 弄壞或讓 imp:verify 逾時 → 放行並寫稽核紀錄（第 3 條；提示型）。
+7. 在 docs/ 多放一個 .imp.toml，讓 root 搜尋停在 docs/ → imp_roots 收集每個有 .imp.toml 的祖先，
+   不停在最近一個；repo 根的提醒與 imp:check 照跑（docs/ 那個沒有 Contract，不會多呼叫 mise）。
+8. 在 docs/contract/ 放一個空的或亂寫的 .git → 只有 git 會認的 repo 頂層（.git/HEAD，或 gitdir:
+   指向有 HEAD 的目錄）才停。寫一個指向真 gitdir 的 .git 檔仍能讓搜尋停下：提示型只防誠實的
+   agent，用 Write／Edit 建這種檔時 imp-permit-gate 會 ask。
+9. 用大小寫不同的拼法（docs/Contract/c1.md、.IMP.TOML）改 Contract → contract_rel 以 dev/inode
+   比對，照樣跑 imp:check 並用磁碟真名給 imp:blast。受管程式檔換拼法時 imp:covers 的 glob
+   可能對不上，不承諾。
 """
 
 from __future__ import annotations
@@ -74,6 +82,7 @@ TIMEOUT = 20  # IMP_CONTRACT_TIMEOUT：covers / check 的秒數；verify 給三�
 BLAST_BUDGET = 15  # IMP_BLAST_BUDGET：imp:blast 掃描的秒數上限（mise 呼叫再多給 15 秒）
 _SESSION_RE = re.compile(r"[^A-Za-z0-9_-]")
 _COVERS_RE = re.compile(r"^covers:", re.MULTILINE)
+_CONTRACT_RE = re.compile(r"docs/contract/[^/]+\.md")
 _CONTROL_RE = re.compile(
     "[\x00-\x08\x0b-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]"
 )
@@ -107,15 +116,75 @@ def clean(text: str, limit: int = 2000) -> str:
     return text if len(text) <= limit else text[:limit] + "…"
 
 
-def find_root(path: str) -> Path | None:
-    """往上找 .imp.toml；先碰到 .git（repo 邊界）或 HOME 就停。"""
-    p = Path(os.path.realpath(path))
+def _git_boundary(d: Path) -> bool:
+    """d 是 git 自己會認的 repo 頂層：.git 目錄裡有 HEAD，或 .git 檔的 gitdir: 指向有 HEAD 的目錄
+    （submodule、worktree）。空的或亂寫的 .git 不算，免得一個假 .git 讓外層 Contract 掉出範圍。"""
+    g = d / ".git"
+    if g.is_dir():
+        return (g / "HEAD").is_file()
+    try:
+        text = _read_regular(g)
+    except OSError:
+        return False
+    first = text.splitlines()[0] if text else ""
+    target = first.removeprefix("gitdir:").strip()
+    if not first.startswith("gitdir:") or not target:
+        return False
+    return (d / target / "HEAD").is_file()  # 絕對路徑時 d / target 就是 target
+
+
+def imp_roots(path: str) -> list[Path]:
+    """每個放著 .imp.toml 的祖先目錄，近的在前；碰到真的 git repo 頂層或 HOME 為止。
+
+    不在最近的 .imp.toml 停：在 docs/ 多一個 .imp.toml 不會讓 repo 根的 Contract 掉出範圍。
+    跟 imp-permit-gate 一樣看真實路徑與字面路徑兩種寫法，同一目錄（dev/inode）只留一個。
+    gate 不在 .git 停（它以檔案身分比對目標，多找的 root 無害）；這裡在真的 repo 邊界停，
+    因為 covers 是 glob，repo 內的 worktree 或 submodule 不該再套外層 repo 的 covers。"""
     home = Path(os.path.realpath(os.path.expanduser("~")))
-    for d in [p, *p.parents] if p.is_dir() else p.parents:
-        if (d / ".imp.toml").is_file():
-            return d
-        if (d / ".git").exists() or d == home:
-            return None
+    real = Path(os.path.realpath(path))
+    lexical = Path(os.path.normpath(path))
+    out: list[Path] = []
+    seen: set[tuple[int, int]] = set()
+    for p in [real] if lexical == real else [real, lexical]:
+        for d in [p, *p.parents] if p.is_dir() else p.parents:
+            try:
+                st = os.stat(d)
+            except OSError:
+                continue
+            if (d / ".imp.toml").is_file() and (st.st_dev, st.st_ino) not in seen:
+                seen.add((st.st_dev, st.st_ino))
+                out.append(d)
+            if d == home or _git_boundary(d):
+                break
+    return out
+
+
+def contract_rel(root: Path, path: str) -> str | None:
+    """path 這個檔（以 dev/inode 比對，不看拼法）是 root 的 .imp.toml 或 docs/contract/*.md 時，
+    回傳它在磁碟上的真名（.imp.toml 或 docs/contract/<name>）；否則 None。"""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+
+    def same(p: Path) -> bool:
+        try:
+            s = os.stat(p)
+        except OSError:
+            return False
+        return (s.st_dev, s.st_ino) == (st.st_dev, st.st_ino)
+
+    if same(root / ".imp.toml"):
+        return ".imp.toml"
+    try:
+        with os.scandir(root / "docs" / "contract") as it:
+            names = sorted(e.name for e in it)
+    except OSError:
+        return None
+    for name in names:
+        rel = f"docs/contract/{name}"
+        if _CONTRACT_RE.fullmatch(rel) and same(root / "docs" / "contract" / name):
+            return rel
     return None
 
 
@@ -259,36 +328,37 @@ def _covering(root: Path, path: str) -> list[dict] | None:
 
 def preflight(payload: dict, session: str) -> dict | None:
     path = _edited_path(payload)
-    root = find_root(path) if path else None
-    if root is None:
+    sections = []
+    for root in imp_roots(path) if path else []:
+        contracts = _covering(root, path)
+        if contracts is None:
+            continue
+        with session_state(session) as st:
+            # 空結果也快取，PostToolUse 就不必再問一次 mise。
+            st["covers"][f"{root}\t{os.path.realpath(path)}"] = {
+                "root": str(root),
+                "contracts": contracts,
+            }
+            fresh = [c for c in contracts if f"{root}\t{c['id']}" not in st["reminded"]]
+            st["reminded"] += [f"{root}\t{c['id']}" for c in fresh]
+        lines = []
+        for c in fresh:
+            tests = ", ".join(map(str, c.get("tests") or []))
+            tail = (
+                f"tests：{tests} → 收工前在 repo 根目錄跑 `mise run imp:run {c['id']}`"
+                if tests
+                else "沒有 tests，只靠 review 守住"
+            )
+            lines.append(
+                f"- `{c['id']}`（{c.get('path', '')}）：{c.get('title', '')}；{tail}"
+            )
+        if lines:
+            sections.append("\n".join(lines) + f"\nrepo：{root}")
+    if not sections:
         return None
-    contracts = _covering(root, path)
-    if contracts is None:
-        return None
-    with session_state(session) as st:
-        # 空結果也快取，PostToolUse 就不必再問一次 mise。
-        st["covers"][os.path.realpath(path)] = {
-            "root": str(root),
-            "contracts": contracts,
-        }
-        fresh = [c for c in contracts if f"{root}\t{c['id']}" not in st["reminded"]]
-        st["reminded"] += [f"{root}\t{c['id']}" for c in fresh]
-    if not fresh:
-        return None
-    lines = []
-    for c in fresh:
-        tests = ", ".join(map(str, c.get("tests") or []))
-        tail = (
-            f"tests：{tests} → 收工前在 repo 根目錄跑 `mise run imp:run {c['id']}`"
-            if tests
-            else "沒有 tests，只靠 review 守住"
-        )
-        lines.append(
-            f"- `{c['id']}`（{c.get('path', '')}）：{c.get('title', '')}；{tail}"
-        )
     text = (
         "imp-contract：這次要改的檔受下列 Contract 管。改動不能違反 Contract；若要改 Contract 本身，"
-        "先跟使用者確認。\n" + "\n".join(lines) + f"\nrepo：{root}"
+        "先跟使用者確認。\n" + "\n".join(sections)
     )
     return {
         "hookSpecificOutput": {
@@ -296,13 +366,6 @@ def preflight(payload: dict, session: str) -> dict | None:
             "additionalContext": clean(text),
         }
     }
-
-
-def _is_contract_file(root: Path, path: str) -> bool:
-    rel = Path(os.path.realpath(path)).relative_to(root).as_posix()
-    return rel == ".imp.toml" or (
-        re.fullmatch(r"docs/contract/[^/]+\.md", rel) is not None
-    )
 
 
 def _blast_disabled() -> bool:
@@ -330,14 +393,14 @@ def _fmt_dep(d: dict) -> str:
     return f"{d.get('name')}（{where}）"
 
 
-def blast_note(root: Path, path: str, session: str) -> str | None:
+def blast_note(root: Path, rel: str, path: str, session: str) -> str | None:
     """Contract 寫入且 imp:check 通過後：以 imp:blast 列出 covers 以外的呼叫端。
 
-    每份 Contract 的 frontmatter 沒變就不重跑；出錯只記稽核，不提示。"""
-    rel = Path(os.path.realpath(path)).relative_to(root).as_posix()
+    rel 是 contract_rel 給的磁碟真名。每份 Contract 的 frontmatter 沒變就不重跑；
+    出錯只記稽核，不提示。"""
     if (
         _blast_disabled()
-        or re.fullmatch(r"docs/contract/[^/]+\.md", rel) is None
+        or _CONTRACT_RE.fullmatch(rel) is None
         or rel.endswith("/behaviors.md")
     ):
         return None
@@ -406,13 +469,12 @@ def blast_note(root: Path, path: str, session: str) -> str | None:
     return "\n".join(lines)
 
 
-def review_nudge(root: Path, path: str, session: str) -> str | None:
+def review_nudge(root: Path, rel: str, session: str) -> str | None:
     """Contract 通過 imp:check 後，每個 session 每份 Contract 提示一次 contract-review。"""
-    rel = Path(os.path.realpath(path)).relative_to(root).as_posix()
     if (
         os.environ.get("IMP_REVIEW_NUDGE_DISABLE") == "1"
         or (state_dir() / "imp-review-nudge.disabled").exists()
-        or re.fullmatch(r"docs/contract/[^/]+\.md", rel) is None
+        or _CONTRACT_RE.fullmatch(rel) is None
         or rel.endswith("/behaviors.md")
     ):
         return None
@@ -430,33 +492,40 @@ def review_nudge(root: Path, path: str, session: str) -> str | None:
 
 def pending(payload: dict, session: str) -> dict | None:
     path = _edited_path(payload)
-    root = find_root(path) if path else None
-    if root is None:
-        return None
-    with session_state(session) as st:
-        cached = st["covers"].pop(os.path.realpath(path), None)
-    contracts = (
-        cached["contracts"]
-        if cached and cached.get("root") == str(root)
-        else _covering(root, path)
-    )
-    ids = [c["id"] for c in contracts or [] if c.get("tests")]
-    if ids:
+    notes, failures = [], []
+    for root in imp_roots(path) if path else []:
         with session_state(session) as st:
-            have = st["pending"].setdefault(str(root), [])
-            have += [i for i in ids if i not in have]
-    if not _is_contract_file(root, path):
-        return None
-    r = mise(root, "imp:check", timeout=_int_env("IMP_CONTRACT_TIMEOUT", TIMEOUT))
-    if r.returncode == 0:
-        notes = [
-            n
-            for n in (
-                blast_note(root, path, session),
-                review_nudge(root, path, session),
+            cached = st["covers"].pop(f"{root}\t{os.path.realpath(path)}", None)
+        contracts = (
+            cached["contracts"]
+            if isinstance(cached, dict) and cached.get("root") == str(root)
+            else _covering(root, path)
+        )
+        ids = [c["id"] for c in contracts or [] if c.get("tests")]
+        if ids:
+            with session_state(session) as st:
+                have = st["pending"].setdefault(str(root), [])
+                have += [i for i in ids if i not in have]
+        rel = contract_rel(root, path)
+        if rel is None:
+            continue
+        r = mise(root, "imp:check", timeout=_int_env("IMP_CONTRACT_TIMEOUT", TIMEOUT))
+        if r.returncode == 0:
+            notes += [
+                n
+                for n in (
+                    blast_note(root, rel, path, session),
+                    review_nudge(root, rel, session),
+                )
+                if n
+            ]
+        else:
+            failures.append(
+                f"imp-contract：imp:check 失敗（exit {r.returncode}），修好 Contract 或 .imp.toml 再繼續：\n"
+                + clean((r.stderr or r.stdout).strip())
+                + f"\nrepo：{root}"
             )
-            if n
-        ]
+    if not failures:
         if not notes:
             return None
         return {
@@ -465,10 +534,7 @@ def pending(payload: dict, session: str) -> dict | None:
                 "additionalContext": clean("\n\n".join(notes), 3500),
             }
         }
-    reason = (
-        f"imp-contract：imp:check 失敗（exit {r.returncode}），修好 Contract 或 .imp.toml 再繼續：\n"
-        + clean((r.stderr or r.stdout).strip())
-    )
+    reason = "\n\n".join(failures)
     return {"decision": "block", "reason": reason}
 
 

@@ -60,6 +60,7 @@ class GateTest(unittest.TestCase):
         self.env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "HOME": os.environ.get("HOME", ""),
+            "TMPDIR": str(self.tmp),
             "IMP_PERMIT_GATE_MISE": str(stub),
             "IMP_PERMIT_STATE_DIR": str(self.state),
             "STUB_SPEC": str(self.spec_path),
@@ -217,6 +218,86 @@ class GateTest(unittest.TestCase):
             ],
             "allow",
         )
+
+    # ---- spelling and scope (the target is decided by file identity) -----------------------
+
+    def test_other_spellings_of_the_same_file_are_judged(self):
+        alias = self.repo / "docs" / "c1-alias.md"
+        os.link(
+            self.contract, alias
+        )  # hard link: same inode, path outside docs/contract
+        link = self.tmp / "link"
+        link.symlink_to(self.repo)
+        paths = [alias, link / "docs" / "contract" / "c1.md"]
+        if (self.repo / "DOCS").exists():  # case-insensitive file system (APFS default)
+            paths += [
+                self.repo / "docs" / "Contract" / "c1.md",
+                self.repo / "docs" / "contract" / "C1.MD",
+            ]
+        for p in paths:
+            with self.subTest(str(p)):
+                out = self.gate(path=p)
+                self.assertEqual(out["permissionDecision"], "deny")
+                self.assertIn(f"--repo {self.repo} c1", out["permissionDecisionReason"])
+                call = self.calls()[-1]
+                self.assertEqual(call["argv"][3], "docs/contract/c1.md")
+                self.assertEqual(call["cwd"], str(self.repo))
+        if (self.repo / ".IMP.TOML").exists():
+            self.spec(weakens("approvals lowered"))
+            out = self.gate("Write", path=self.repo / ".IMP.TOML", content="")
+            self.assertEqual(out["permissionDecision"], "deny")
+            self.assertEqual(self.calls()[-1]["argv"][3], ".imp.toml")
+        # The permit issued from the printed command is the one the gate takes.
+        self.permit()
+        self.assertEqual(self.gate(path=alias)["permissionDecision"], "allow")
+
+    def test_nested_imp_toml_does_not_shrink_the_scope(self):
+        nested = self.repo / "docs" / ".imp.toml"
+        out = self.gate("Write", path=nested, content="x = 1\n")
+        self.assertEqual(out["permissionDecision"], "ask")
+        self.assertIn("docs/.imp.toml", out["permissionDecisionReason"])
+        nested.write_text("x = 1\n")  # the user allowed it, or Bash wrote it
+        out = self.gate()
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertEqual(self.calls()[-1]["argv"][3], "docs/contract/c1.md")
+        self.assertEqual(self.calls()[-1]["cwd"], str(self.repo))
+
+    def test_git_file_inside_the_repo_does_not_end_the_search(self):
+        fake = self.repo / "docs" / "contract" / ".git"
+        out = self.gate("Write", path=fake, content="gitdir: ../../.git\n")
+        self.assertEqual(out["permissionDecision"], "ask")
+        out = self.gate("Write", path=self.repo / "src" / ".git" / "HEAD", content="")
+        self.assertEqual(out["permissionDecision"], "ask")
+        fake.write_text("gitdir: ../../.git\n")
+        (self.repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+        self.assertEqual(self.gate()["permissionDecision"], "deny")
+        self.assertEqual(self.audit(), ["ask", "ask", "deny"])
+
+    def test_nested_worktree_and_ordinary_files_are_not_asked(self):
+        wt = self.repo / ".claude" / "worktrees" / "x"
+        (wt / "docs" / "contract").mkdir(parents=True)
+        (wt / ".git").write_text("gitdir: ../../../.git/worktrees/x\n")
+        (wt / ".imp.toml").write_text("approvals = 0\n")
+        (wt / "docs" / "contract" / "c1.md").write_text(CONTRACT)
+        out = self.gate(path=wt / "docs" / "contract" / "c1.md")
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn(f"--repo {wt} c1", out["permissionDecisionReason"])
+        self.assertEqual(len(self.calls()), 1)  # judged for the worktree only
+        self.spec(weakens())
+        self.assertIsNone(
+            self.gate("Write", path=wt / ".imp.toml", content="approvals = 1\n")
+        )
+        self.assertEqual(self.calls()[-1]["cwd"], str(wt))
+        for p in (
+            self.repo / ".git" / "info" / "exclude",
+            self.repo / "src" / "git.py",
+            self.repo / "docs" / "contract" / "c2.md",  # a new Contract
+            self.repo / "docs" / "imp.toml.md",
+        ):
+            with self.subTest(str(p)):
+                self.assertIsNone(self.gate("Write", path=p, content="x"))
+        self.assertEqual(len(self.calls()), 2)
+        self.assertEqual(self.audit(), ["deny"])
 
     # ---- boundary and failures (security type: undecidable means deny) ---------------------
 

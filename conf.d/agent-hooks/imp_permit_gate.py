@@ -13,6 +13,11 @@ repo 與目標檔、30 分鐘內有效、用一次就作廢的 permit，否則 d
   2. permit 是使用者同意這一次放寬，不證明修改內容正確，也不檢查 Contract 內文是否被改弱。
   3. agent 可以向使用者要 permit；給不給是使用者的判斷，gate 只保證沒有 permit 就過不去。
   4. 第一次在 repo 加 .imp.toml 或新 Contract 不算放寬（沒有舊內容可比）。
+  5. 目標以檔案身分（dev/inode）認：從被改路徑的真實路徑與字面路徑往上找，每個有 .imp.toml
+     的祖先都算 root（不在最近一個或 .git 停）。用 Bash 在 repo 外建一個指向 Contract 的
+     hard link 再改它，祖先裡沒有那個 repo，不攔（建 hard link 本身要 Bash，見第 1 條）。
+  6. 同一個檔同時是多個 root 的目標（只有 link 才會）時逐一判定；前面的 permit 用掉後，
+     後面缺 permit 仍會 deny，已用掉的 permit 不退。
 
 1. Surface 四分表：
 | 類別 | 範圍 |
@@ -35,6 +40,14 @@ Locked 面三路徑：
 4. 一張 permit 放行多次修改 → 用過即刪除；第二次修改要新的 permit。
 5. 把 mise 或 imp:weakens 弄壞 → 判不出來時 deny（安全型），使用者可用 permit 或 sentinel 放行。
 6. 把放寬拆成「先改壞 frontmatter 讓舊內容無法解析，再刪 tests」→ 第一步「新內容無法解析」本身就算放寬。
+7. 換拼法改同一個檔（docs/Contract/c1.md、C1.MD、.IMP.TOML；APFS 不分大小寫）、經 symlink
+   目錄或 hard link 改 → 以 dev/inode 比對 root 的 .imp.toml 與 docs/contract/*.md，照樣判定；
+   rel 與 permit target 用磁碟上的真名。
+8. 先在 docs/ 寫一個 .imp.toml，或在 docs/contract/ 寫一個 .git，讓 root 搜尋提早停下 →
+   root 搜尋不停在最近的 .imp.toml 也不停在 .git，外層 repo 的 Contract 仍是目標。另外在
+   imp root 底下新增或修改 .imp.toml 或 .git（root 自己的 .imp.toml 與 .git/ 除外）一律 ask：
+   這種檔會改變 imp-contract、git 與 meta 認定的範圍，正當用途（巢狀 imp 專案）少見，ask 讓
+   使用者看見而不是直接擋。已經是某個 root 自己的 .imp.toml（例如 repo 內的 worktree）照放寬規則判定。
 """
 
 from __future__ import annotations
@@ -78,22 +91,77 @@ def permit_key(session: str, root: str, target: str) -> str:
     return hashlib.sha256(f"{session}\0{root}\0{target}".encode()).hexdigest()[:32]
 
 
-def find_root(path: str) -> Path | None:
-    p = Path(os.path.realpath(path))
-    home = Path(os.path.realpath(os.path.expanduser("~")))
-    for d in p.parents:
-        if (d / ".imp.toml").is_file():
-            return d
-        if (d / ".git").exists() or d == home:
-            return None
-    return None
+def _spellings(path: str) -> list[Path]:
+    """路徑的真實路徑與字面路徑（先真實）：symlink 目錄兩邊的祖先都要看。"""
+    real = Path(os.path.realpath(path))
+    lexical = Path(os.path.normpath(path))
+    return [real] if lexical == real else [real, lexical]
 
 
-def target_of(rel: str) -> str | None:
-    if rel == ".imp.toml":
-        return rel
-    if _CONTRACT_RE.fullmatch(rel) and not rel.endswith("/behaviors.md"):
-        return Path(rel).stem
+def imp_roots(path: str) -> list[tuple[Path, tuple[str, ...]]]:
+    """(root, path 相對 root 的各段) for 每個放著 .imp.toml 的祖先目錄，近的在前。
+
+    不在最近的 .imp.toml 停，也不在 .git 停：兩者都能用 Write 造出來，停下來就讓外層 repo
+    的 Contract 掉出範圍。多找到的 root 無害，因為是否為目標靠檔案身分（targets）判定。
+    同一目錄以不同寫法出現（symlink、大小寫）只留第一個。"""
+    out: list[tuple[Path, tuple[str, ...]]] = []
+    seen: set[tuple[int, int]] = set()
+    for p in _spellings(path):
+        for d in p.parents:
+            try:
+                st = os.stat(d)
+            except OSError:
+                continue
+            if (st.st_dev, st.st_ino) in seen or not (d / ".imp.toml").is_file():
+                continue
+            seen.add((st.st_dev, st.st_ino))
+            out.append((d, p.relative_to(d).parts))
+    return out
+
+
+def _same(a: Path, st: os.stat_result) -> bool:
+    try:
+        sa = os.stat(a)
+    except OSError:
+        return False
+    return (sa.st_dev, sa.st_ino) == (st.st_dev, st.st_ino)
+
+
+def targets(path: str) -> list[tuple[Path, str, str]]:
+    """(root, rel, target)：path 這個檔（以 dev/inode 比對，不看拼法）就是某個 imp root 的
+    .imp.toml 或 docs/contract/<id>.md。大小寫不同、hard link、symlink 的寫法都會對上；
+    rel 與 target 取自磁碟上的真名，交給 imp:weakens 與 permit。不存在的檔沒有舊內容可放寬。"""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return []
+    out = []
+    for root, _ in imp_roots(path):
+        if _same(root / ".imp.toml", st):
+            out.append((root, ".imp.toml", ".imp.toml"))
+            continue
+        try:
+            with os.scandir(root / "docs" / "contract") as it:
+                names = [e.name for e in it]
+        except OSError:
+            continue
+        for name in sorted(names):
+            if (
+                _CONTRACT_RE.fullmatch(f"docs/contract/{name}")
+                and name != "behaviors.md"
+                and _same(root / "docs" / "contract" / name, st)
+            ):
+                out.append((root, f"docs/contract/{name}", Path(name).stem))
+    return out
+
+
+def scope_marker(path: str) -> tuple[Path, str] | None:
+    """在某個 imp root 底下（不含 root 自己的 .imp.toml 與 .git/）新增或修改 .imp.toml 或 .git：
+    回傳 (root, rel)。這種檔會改變 imp 工具與 git 認定的 repo 範圍，交給使用者確認。"""
+    for root, parts in imp_roots(path):
+        low = [x.casefold() for x in parts]
+        if (len(low) > 1 and low[-1] == ".imp.toml") or ".git" in low[1:]:
+            return root, "/".join(parts)
     return None
 
 
@@ -221,38 +289,62 @@ def decide(payload: dict) -> dict | None:
         if os.path.isabs(raw)
         else os.path.join(payload.get("cwd") or os.getcwd(), raw)
     )
-    root = find_root(path)
-    if root is None:
-        return None
-    rel = Path(os.path.realpath(path)).relative_to(root).as_posix()
-    target = target_of(rel)
-    if target is None:
-        return None
-    content = proposed(tool, ti, path)
-    if content is None:
-        return None
-    reasons, error = judge(root, rel, content)
-    if reasons == []:
-        return None
     session = str(payload.get("session_id") or "")
-    base = {"session": session, "root": str(root), "target": target, "path": rel}
-    permit = take_permit(session, str(root), target) if session else None
-    if permit is not None:
-        audit({"event": "permit-used", **base, "reasons": reasons, "error": error})
+    found = targets(path)
+    if not found:
+        marker = scope_marker(path)
+        if marker is None:
+            return None
+        root, rel = marker
+        audit({"event": "ask", "session": session, "root": str(root), "path": rel})
         return {
             "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
-                "permissionDecision": "allow",
-                "permissionDecisionReason": "imp-permit-gate：使用者簽發的 permit 已用掉",
-                "additionalContext": clean(
-                    f"imp-permit-gate：{rel} 的這次放寬由使用者的 permit 放行，permit 已作廢；"
-                    "再放寬要新的 permit。"
+                "permissionDecision": "ask",
+                "permissionDecisionReason": clean(
+                    f"imp-permit-gate：{rel} 在 imp repo {root} 裡面。巢狀的 .imp.toml 或 .git "
+                    "會改變 imp 工具與 git 認定的 repo 範圍，可能讓外層的 Contract 不再被檢查；"
+                    "確認這是要的再允許。"
                 ),
             }
         }
+    content = proposed(tool, ti, path)
+    if content is None:
+        return None
+    used = []
+    for root, rel, target in found:
+        reasons, error = judge(root, rel, content)
+        if reasons == []:
+            continue
+        root_s = os.path.realpath(root)
+        base = {"session": session, "root": root_s, "target": target, "path": rel}
+        permit = take_permit(session, root_s, target) if session else None
+        if permit is None:
+            return _deny(base, reasons, error)
+        audit({"event": "permit-used", **base, "reasons": reasons, "error": error})
+        used.append(rel)
+    if not used:
+        return None
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "allow",
+            "permissionDecisionReason": "imp-permit-gate：使用者簽發的 permit 已用掉",
+            "additionalContext": clean(
+                f"imp-permit-gate：{'、'.join(used)} 的這次放寬由使用者的 permit 放行，"
+                "permit 已作廢；再放寬要新的 permit。"
+            ),
+        }
+    }
+
+
+def _deny(base: dict, reasons: list[str] | None, error: str) -> dict:
     audit({"event": "deny", **base, "reasons": reasons, "error": error})
+    session, root, target, rel = (
+        base[k] for k in ("session", "root", "target", "path")
+    )
     why = "\n".join(f"- {r}" for r in reasons) if reasons else f"- 無法判定：{error}"
-    cmd = f"! {PERMIT_CMD} --session {shlex.quote(session)} --repo {shlex.quote(str(root))} {shlex.quote(target)}"
+    cmd = f"! {PERMIT_CMD} --session {shlex.quote(session)} --repo {shlex.quote(root)} {shlex.quote(target)}"
     text = (
         f"imp-permit-gate：這次修改會放寬 {rel}，需要使用者簽發的 permit：\n{why}\n"
         "放寬 Contract 要使用者同意。說明為什麼要放寬，請使用者在提示列執行：\n"
