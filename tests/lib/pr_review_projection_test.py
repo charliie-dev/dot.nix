@@ -190,6 +190,23 @@ class SingleReportTest(ProjectionBase):
         self.assertEqual((audit.read_text(), main.read_text()), before)
         self.assertEqual(draft.read_text(), bad)
 
+    def test_unwritable_report_directory_is_a_json_status_not_a_traceback(self):
+        draft, audit, main = self.single_paths()
+        draft.write_text(minimal_report())
+        draft.parent.chmod(0o500)
+        self.addCleanup(draft.parent.chmod, 0o700)
+        proc = self.publish(draft, audit, main)
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        result = json.loads(proc.stdout)
+        self.assertEqual(
+            (result["status"], result["reason_codes"]),
+            ("BLOCKED", ["STATE_NOT_WRITABLE"]),
+        )
+        self.assertTrue(result["path"].startswith(str(draft.parent)), result["path"])
+        self.assertEqual(draft.read_text(), minimal_report())
+        self.assertFalse(main.exists())
+
     def test_paths_outside_the_report_root_or_symlinked_are_refused(self):
         outside = self.state / "elsewhere" / "saas"
         outside.mkdir(parents=True)

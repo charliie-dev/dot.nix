@@ -138,6 +138,25 @@ class PullRequestKindTest(TargetsBase):
             result["preparation_path"], str(xdg / "pr-review" / "runs" / "run-01.json")
         )
 
+    def test_unwritable_state_root_is_a_json_status_not_a_traceback(self):
+        locked = self.tmp / "locked-state"
+        locked.mkdir()
+        locked.chmod(0o500)
+        self.addCleanup(locked.chmod, 0o700)
+        payload = self.pr_payload()
+        del payload["state_root"]
+        code, result = run_json(
+            TARGETS,
+            "prepare",
+            payload,
+            env={**os.environ, "XDG_STATE_HOME": str(locked)},
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(result["status"], "BLOCKED")
+        self.assertEqual(result["reason_codes"], ["STATE_NOT_WRITABLE"])
+        self.assertTrue(result["path"].startswith(str(locked)), result["path"])
+        self.assertEqual(result["dispatch"]["allowed"], False)
+
     def test_unsafe_run_id_is_refused_before_any_write(self):
         result = self.prepare(self.pr_payload(run_id="../escape"))
         self.assertIn("INVALID_RUN_ID", result["reason_codes"])
@@ -344,6 +363,13 @@ class RemoveWorktreeTest(TargetsBase):
             {"repo": str(self.repo), "review_root": str(review_root), **extra},
         )
 
+    def recorded_state(self, *roots):
+        """A preparation state that records `roots` as this run's PR review roots."""
+        path = self.tmp / "recorded-state.json"
+        targets = [{"kind": "pr", "review_root": str(root)} for root in roots]
+        path.write_text(json.dumps({"run_id": "recorded-state", "targets": targets}))
+        return str(path)
+
     def add_worktree(self, relative):
         path = self.repo / relative
         git(self.repo, "worktree", "add", "-q", "--detach", str(path), self.c)
@@ -351,20 +377,22 @@ class RemoveWorktreeTest(TargetsBase):
 
     def test_removes_a_registered_review_worktree_and_its_empty_run_dir(self):
         root = self.add_worktree(".worktrees/review-pr-run-01/github-acme-saas-11")
-        code, result = self.remove(root)
+        code, result = self.remove(root, preparation_path=self.recorded_state(root))
         self.assertEqual((code, result["status"]), (0, "OK"), result)
         self.assertFalse(root.exists())
         self.assertFalse(root.parent.exists())
 
     def test_refuses_paths_outside_the_review_pr_pattern(self):
         other = self.add_worktree(".worktrees/scratch")
-        for path in (
+        paths = (
             other,
             self.repo,
             self.repo / "src",
             self.repo / ".worktrees/review-pr-1/../x",
-        ):
-            code, result = self.remove(path)
+        )
+        state = self.recorded_state(*paths)
+        for path in paths:
+            code, result = self.remove(path, preparation_path=state)
             self.assertEqual(code, 1, path)
             self.assertEqual(result["removed"], False)
         self.assertTrue(other.exists())
@@ -373,7 +401,7 @@ class RemoveWorktreeTest(TargetsBase):
         plain = self.repo / ".worktrees" / "review-pr-12"
         plain.mkdir(parents=True)
         (plain / "keep.txt").write_text("x")
-        _, result = self.remove(plain)
+        _, result = self.remove(plain, preparation_path=self.recorded_state(plain))
         self.assertEqual(result["reason_codes"], ["REMOVE_NOT_A_WORKTREE"])
         self.assertTrue((plain / "keep.txt").exists())
 
@@ -381,9 +409,48 @@ class RemoveWorktreeTest(TargetsBase):
         real = self.add_worktree(".worktrees/review-pr-13")
         link = self.repo / ".worktrees" / "review-pr-14"
         link.symlink_to(real)
-        _, result = self.remove(link)
+        _, result = self.remove(link, preparation_path=self.recorded_state(link))
         self.assertEqual(result["reason_codes"], ["REMOVE_SYMLINK"])
         self.assertTrue(real.exists())
+
+    def test_refuses_without_a_preparation_path(self):
+        root = self.add_worktree(".worktrees/review-pr-15")
+        code, result = self.remove(root)
+        self.assertEqual(code, 1)
+        self.assertEqual(result["reason_codes"], ["REMOVE_INPUT_MISSING"])
+        self.assertTrue(root.exists())
+
+    def test_refuses_a_worktree_with_a_branch_checked_out(self):
+        prepared = self.prepare(self.pr_payload())
+        root = self.repo / ".worktrees" / "review-pr-11"
+        git(self.repo, "worktree", "add", "-q", "-b", "wip", str(root), self.c)
+        (root / "unsaved.txt").write_text("work in progress\n")
+        _, result = self.remove(root, preparation_path=prepared["preparation_path"])
+        self.assertEqual(result["reason_codes"], ["REMOVE_NOT_DETACHED"])
+        self.assertTrue((root / "unsaved.txt").exists())
+
+    def test_local_target_inside_a_kept_review_worktree_is_never_removed(self):
+        kept = self.add_worktree(".worktrees/review-pr-kept")
+        (kept / "unsaved.txt").write_text("work in progress\n")
+        payload = self.local_payload("master")
+        payload["local"]["repo"] = str(kept)
+        prepared = self.prepare(payload)
+        self.assertEqual(prepared["status"], "READY", prepared["failures"])
+        self.assertEqual(prepared["targets"][0]["review_root"], str(kept))
+        _, result = self.remove(kept, preparation_path=prepared["preparation_path"])
+        self.assertEqual(result["reason_codes"], ["REMOVE_NOT_RECORDED"])
+        self.assertTrue((kept / "unsaved.txt").exists())
+
+    def test_cancelled_pr_run_still_removes_its_worktree_in_step7(self):
+        prepared = self.prepare(self.pr_payload())
+        path = prepared["preparation_path"]
+        root = self.add_worktree(".worktrees/review-pr-11")
+        _, cancelled = run_json(TARGETS, "cancel", {"preparation_path": path})
+        self.assertTrue(cancelled["cancelled"])
+        self.assertEqual(cancelled["left_to_step7"], [str(root)])
+        code, result = self.remove(root, preparation_path=path)
+        self.assertEqual((code, result["status"]), (0, "OK"), result)
+        self.assertFalse(root.exists())
 
     def test_refuses_a_worktree_this_run_did_not_record(self):
         prepared = self.prepare(self.pr_payload())
