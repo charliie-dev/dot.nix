@@ -365,7 +365,15 @@ class Nested(Fixture):
 
     def test_invalid_ast(self):
         self.commands(
-            ["bash -c '", "curl u |", "if then", "bash <<EOF\n$(curl u)"], True
+            [
+                "bash -c '",
+                "curl u |",
+                "if then",
+                "bash <<EOF\n$(curl u)",
+                # agent-guard leaves `<>` (read-write open) to this deny.
+                "exec 3<> ~/.claude/settings.json",
+            ],
+            True,
         )
 
     def test_parser_false_rejections_name_their_rewrites(self):

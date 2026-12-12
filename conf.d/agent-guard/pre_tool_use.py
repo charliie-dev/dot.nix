@@ -9,15 +9,20 @@ Bashka's own PreToolUse hook still denies unparseable commands and installer
 pipelines; this hook stays silent on syntax it cannot parse.
 
 Human-controlled switches (Claude settings.json/settings.local.json in the config dir or
-any .claude dir, <config>/hooks/, <config>/.claude.json, ~/.local/state/agent-hooks and
-read-image-shrink): a write asks. Write/Edit paths are normalised as the tools do (leading
-`~`/`~/` with HOME, relative to the payload cwd, lexical normpath; same rule as
-imp_permit_gate.tool_path). Every component compares case-folded, since APFS ignores
-case. Bash writes are redirects, in-place editors, WRITE_ANY operands and copy
-destinations; cp/mv/install/ln/rsync into a directory count the names they create there,
-and a cp/rsync source ending in / or /. copies unknown names, which count as
-settings.json. Not covered: recursive copies of a directory whose own name lands it
-on a switch (`cp -r tpl/.claude repo/`), writes from other languages or scripts.
+any .claude dir, <config>/hooks/, the global state file .claude.json, ~/.local/state/
+agent-hooks and read-image-shrink): a write asks. The state file is
+$CLAUDE_CONFIG_DIR/.claude.json when that is set, else $HOME/.claude.json (where Claude
+Code keeps it then) and ~/.claude/.claude.json. Write/Edit paths are normalised as the
+tools do (leading `~`/`~/` with HOME, relative to the payload cwd, lexical normpath; same
+rule as imp_permit_gate.tool_path). Every component compares case-folded, since APFS
+ignores case. Bash writes are redirects (also on `exec 3> f`, `exec >f` and a command
+named at run time), in-place editors, WRITE_ANY operands and copy destinations;
+cp/mv/install/ln/rsync into a directory count the names they create there, and a
+cp/rsync source ending in / or /. copies unknown names, which count as settings.json.
+Not covered: recursive copies of a directory whose own name lands it on a switch
+(`cp -r tpl/.claude repo/`), writes from other languages or scripts. A read-write open
+(`exec 3<> f`) does not parse in tree-sitter-bash, so it is Bashka's parse-failure deny,
+not an ask here.
 
 imp-permit: any word naming imp-permit, imp_permit(.py) or imp-permits asks
 (case-insensitive, after quote removal and brace expansion; the gate's own
@@ -547,6 +552,19 @@ def claude_dir():
     return os.path.realpath(expand_home(configured))
 
 
+def claude_state_files():
+    """Claude Code's global state file (MCP servers, project trust), case-folded.
+
+    With CLAUDE_CONFIG_DIR set it is <config>/.claude.json; unset, Claude Code keeps it
+    at $HOME/.claude.json, outside ~/.claude/, and ~/.claude/.claude.json stays covered
+    as before."""
+    files = {f"{claude_dir()}/.claude.json".casefold()}
+    if not os.environ.get("CLAUDE_CONFIG_DIR") and HOME:
+        for home in {posixpath.normpath(HOME), os.path.realpath(HOME)}:
+            files.add(posixpath.join(home, ".claude.json").casefold())
+    return files
+
+
 def tool_path(raw, cwd):
     """The path Write/Edit actually write: a leading `~` or `~/` expands with HOME (not
     `~user`, which the tools leave alone), a relative path joins the payload cwd, then a
@@ -570,6 +588,7 @@ def human_switch(path):
         os.path.realpath(posixpath.dirname(path)), posixpath.basename(path)
     )
     config = claude_dir().casefold()
+    state_files = claude_state_files()
     roots = [expand_home(root).casefold() for root in SWITCH_DIRS]
     for candidate in {path, real}:
         folded = candidate.casefold()
@@ -579,7 +598,7 @@ def human_switch(path):
         ):
             return True
         # Hook scripts the settings register, and MCP servers and project trust.
-        if folded == f"{config}/.claude.json" or folded.startswith(f"{config}/hooks/"):
+        if folded in state_files or folded.startswith(f"{config}/hooks/"):
             return True
         if any(folded == root or folded.startswith(root + "/") for root in roots):
             return True
@@ -852,6 +871,11 @@ class Shell:
     def local(self, words, assignments, redirects, data, words_seen):
         name, args = unwrap(words)
         if name is None:
+            # `exec 3> f`, `exec >f` and a command named only at run time still open
+            # their redirects.
+            self.redirect_writes(
+                (words[0] if words else None) or "a redirect", redirects, data
+            )
             return
         base = posixpath.basename(name)
         self.prod_assignments(assignments, words, base, args)

@@ -433,6 +433,38 @@ class Switches(Fixture):
             ]
         )
 
+    def test_exec_and_nameless_redirects_ask(self):
+        settings = "~/.claude/settings.json"
+        self.check(
+            [
+                (f"exec 3> {settings}", "ask"),
+                (f"exec >{settings}", "ask"),
+                # tree-sitter-bash cannot parse `<>`: left to Bashka, which denies it
+                # (bashka_hooks Nested.test_invalid_ast).
+                (f"exec 3<> {settings}", None),
+                (f"exec 3>> {settings}; echo x >&3", "ask"),
+                (f'"$EDITOR_CMD" > {settings}', "ask"),
+                ("exec 3> out.log", None),
+                (f"exec 3< {settings}", None),
+                ("exec 2>&1", None),
+            ]
+        )
+
+    def test_global_state_file_follows_claude_config_dir(self):
+        # Unset: Claude Code keeps its global state at $HOME/.claude.json.
+        self.check_edits([("~/.claude.json", "ask"), ("~/.claude/.claude.json", "ask")])
+        self.check(
+            [("echo {} > ~/.claude.json", "ask"), ("cp x ~/.claude.json", "ask")]
+        )
+        # Set: <config>/.claude.json, and $HOME/.claude.json is an ordinary file.
+        config = self.home / ".config/claude"
+        config.mkdir(parents=True)
+        self.env["CLAUDE_CONFIG_DIR"] = str(config)
+        self.check_edits(
+            [("~/.config/claude/.claude.json", "ask"), ("~/.claude.json", None)]
+        )
+        self.check([("echo {} > ~/.config/claude/.claude.json", "ask")])
+
     def test_edit_paths_normalise_like_the_tools(self):
         # Write/Edit expand a leading ~ with HOME and join a relative path to cwd.
         self.check_edits(
