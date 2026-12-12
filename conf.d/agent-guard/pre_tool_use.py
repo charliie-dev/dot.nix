@@ -2650,13 +2650,16 @@ def snapshot(repo, operation, stamp, decisions, created=False):
     else:
         # git stash create refreshes the index under .git/index.lock; a timeout would
         # kill it and leave that lock behind, blocking every later git write in the
-        # repository. A private copy of the index keeps the real one untouched.
+        # repository. A private copy of the index keeps the real one untouched. copy2
+        # keeps the index's mtime: git rechecks a racily clean entry (one not older than
+        # the index file) by content, and a fresh mtime on the copy would make it trust
+        # the stale stat and miss a same-size edit made in the second of the last commit.
         index = git("rev-parse", "--git-path", "index").stdout.strip()
         index = index if os.path.isabs(index) else os.path.join(repo, index)
         with tempfile.TemporaryDirectory(prefix="agent-guard-") as scratch:
             private = os.path.join(scratch, "index")
             if os.path.isfile(index):
-                shutil.copyfile(index, private)
+                shutil.copy2(index, private)
             created = git("stash", "create", env={"GIT_INDEX_FILE": private})
         if created.returncode != 0:
             unmerged = git("ls-files", "-u").stdout.strip()
