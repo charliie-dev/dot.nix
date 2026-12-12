@@ -12,8 +12,15 @@ covers syncing a fork from upstream, and mirroring (list the source, e.g. origin
 mirror clone). Any other remote's main is not trusted: a contributor's fork main, or a
 direct commit first pushed to a brand-new remote, still needs a merge.
 
+A sync remote counts only when `remote.<name>.url` is set in git config: a
+`refs/remotes/upstream/main` written by hand (`git update-ref`) with no such remote is
+ignored, so the commits it points at still need a merge.
+
 Not covered: an agent that adds a remote named upstream (or edits main-pre-push.syncFrom)
 and pushes a direct commit there first; agent-guard does not ask for `git remote add`.
+Nor a local ref rewrite of a sync remote that does exist (`git update-ref
+refs/remotes/upstream/main HEAD` in a clone that has upstream): the hook trusts the
+remote-tracking ref as the last fetch left it and does not ask the remote.
 
 Scope: one client-side hook. `git push --no-verify`, a remote API, or another clone
 without this hook skip it; branch protection on the server is the hard guarantee.
@@ -47,6 +54,15 @@ def zero(oid):
     return set(oid) == {"0"}
 
 
+def configured_remote(name):
+    """A remote with a URL in git config; a bare refs/remotes/<name>/ written with
+    `git update-ref` and no remote behind it does not count."""
+    found = git("config", "--get", f"remote.{name}.url")
+    if found.returncode not in (0, 1):
+        raise Refused(f"cannot read remote.{name}.url")
+    return found.returncode == 0 and bool(found.stdout.strip())
+
+
 def sync_refs(remote):
     """main/master of the remotes the user syncs from, other than the one pushed to."""
     configured = git("config", "--get-all", "main-pre-push.syncFrom")
@@ -59,7 +75,7 @@ def sync_refs(remote):
     patterns = [
         f"refs/remotes/{name}/{branch}"
         for name in sources
-        if name != remote
+        if name != remote and configured_remote(name)
         for branch in ("main", "master")
     ]
     if not patterns:

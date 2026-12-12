@@ -37,12 +37,15 @@ Locked 面三路徑：
 1. 用 Bash 刪 tests 或刪 Contract → 不承諾（第 1 條）；下次 imp:check 與 review 看得到。
 2. 自己寫 permit 檔或執行 imp-permit → agent-guard 只要 Bash 指令的任一字（含引號字串、heredoc 內文、
    變數指派值、去引號後的拼接字 `"imp-"'permit'`；不含註解）出現 imp-permit／imp_permit／imp-permits
-   （不分大小寫，排除 imp-permit-gate），
-   或萬用字元可能展開成這些名字（`imp-permi?`），就 ask：涵蓋直接執行、`python3 <路徑>`、變數、xargs、
-   複製後執行、`python3 -c`／heredoc 直接寫 permit 檔。Write／Edit 寫進 permits 目錄時路徑比對不分大小寫
-   （`Agent-Hooks/IMP-PERMITS` 也 ask）。未涵蓋：名字在指令裡完全不出現的寫法（`$'imp\x2dpermit'`、
-   `"$a$b"` 這類執行期組字、先寫腳本到磁碟下一次再執行），屬刻意規避，不承諾。代價：在 home-manager 裡
-   跑 imp_permit.py 本身的測試或 commit 訊息提到 imp-permit 也會 ask（gate 本身的 imp_permit_gate* 不會）。
+   （不分大小寫，先做 brace expansion：`imp{-,_}permit`；排除 imp-permit-gate），
+   或萬用字元可能展開成這些名字（含 imp_permit.py；除 .py 外至少三個字面字元：`imp-permi?`、`imp-p????t`、
+   `i*-p*t`、`find … -name 'imp-p*' -exec`），就 ask：涵蓋直接執行、`python3 <路徑>`、變數、xargs、
+   複製後執行、`python3 -c`／heredoc 直接寫 permit 檔。Write／Edit 寫進 permits 目錄時，路徑先照工具的
+   解析方式正規化（`~/` 展開、相對路徑接 cwd，同本檔 tool_path），比對不分大小寫
+   （`~/.local/state/Agent-Hooks/IMP-PERMITS` 也 ask）。未涵蓋：名字在指令裡完全不出現的寫法（`$'imp\x2dpermit'`、
+   `"$a$b"` 這類執行期組字、先寫腳本到磁碟下一次再執行）、字面字元不足三個的 glob（`???-??????`）、
+   find -regex，屬刻意規避，不承諾。代價：在 home-manager 裡跑 imp_permit.py 本身的測試、commit 訊息提到
+   imp-permit、或用 `imp*` 這類 glob 也會 ask（gate 本身的 imp_permit_gate* 不會）。
 3. 拿別的 session 或別的 Contract 的 permit → permit 綁 session id、repo 真實路徑與目標；不符就不算。
 4. 一張 permit 放行多次修改 → 用過即刪除；第二次修改要新的 permit。
 5. 把 mise 或 imp:weakens 弄壞 → 判不出來時 deny（安全型），使用者可用 permit 或 sentinel 放行。

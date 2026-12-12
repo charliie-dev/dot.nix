@@ -92,10 +92,25 @@ class MainPrePushTest(unittest.TestCase):
         self.assertEqual(self.push("origin", feature, self.base), "refused")
         self.assertEqual(self.push("origin", direct, ZERO), "pass")
 
+    def remote(self, name):
+        self.git("config", f"remote.{name}.url", f"https://example.invalid/{name}.git")
+
     def test_upstream_sync_passes_by_default(self):
         synced = self.commit(self.commit(self.base))
+        self.remote("upstream")
         self.ref("refs/remotes/upstream/main", synced)
         self.assertEqual(self.push("origin", synced, self.base), "pass")
+
+    def test_a_sync_ref_without_a_configured_remote_is_not_trusted(self):
+        # `git update-ref refs/remotes/upstream/main HEAD` with no upstream remote.
+        direct = self.commit(self.base)
+        self.ref("refs/remotes/upstream/main", direct)
+        self.assertEqual(self.push("origin", direct, self.base), "refused")
+        self.git("config", "--add", "main-pre-push.syncFrom", "mirror-src")
+        self.ref("refs/remotes/mirror-src/main", direct)
+        self.assertEqual(self.push("origin", direct, self.base), "refused")
+        self.remote("mirror-src")
+        self.assertEqual(self.push("origin", direct, self.base), "pass")
 
     def test_a_contributor_fork_main_is_not_trusted(self):
         feature = self.commit(self.commit(self.base))
@@ -110,6 +125,8 @@ class MainPrePushTest(unittest.TestCase):
 
     def test_configured_sync_remotes_replace_the_default(self):
         mirrored = self.commit(self.commit(self.base))
+        self.remote("origin")
+        self.remote("upstream")
         self.ref("refs/remotes/origin/main", mirrored)
         self.ref("refs/remotes/upstream/main", mirrored)
         self.git("config", "--add", "main-pre-push.syncFrom", "origin")
