@@ -19,6 +19,9 @@ ignores case. Bash writes are redirects (also on `exec 3> f`, `exec >f` and a co
 named at run time), in-place editors, WRITE_ANY operands and copy destinations;
 cp/mv/install/ln/rsync into a directory count the names they create there, and a
 cp/rsync source ending in / or /. copies unknown names, which count as settings.json.
+A cp/mv/install/ln source known only at run time counts as settings.json too, unless its
+last component is spelled out (`$O/HEAD` creates HEAD); a variable that word-splits into
+extra operands is deliberate evasion, out of scope.
 Not covered: recursive copies of a directory whose own name lands it on a switch
 (`cp -r tpl/.claude repo/`), writes from other languages or scripts. A read-write open
 (`exec 3<> f`) does not parse in tree-sitter-bash, so it is Bashka's parse-failure deny,
@@ -738,13 +741,17 @@ class Shell:
                 yield from self.commands(child, data)
             return
         if kind == "command":
-            words, assignments, inner = [], [], []
+            words, assignments, inner = Words(), [], []
             for index, child in enumerate(node.children):
                 field = node.field_name_for_child(index)
                 if child.type == "variable_assignment":
                     assignments.append(self.assignment(child, data))
                 elif field in {"name", "argument"}:
-                    words.append(self.literal(child, data))
+                    value = self.literal(child, data)
+                    words.append(value)
+                    words.tails.append(
+                        static_tail(self.text(child, data)) if value is None else None
+                    )
                 elif child.type.endswith("redirect"):
                     inner.append(child)
             yield words, assignments, tuple(redirects) + tuple(inner)
@@ -1087,7 +1094,10 @@ class Shell:
             self.installers(base, args)
         self.credentials(base, args)
         self.prod_arguments(base, args, words)
-        self.switch_writes(base, args, redirects, data)
+        # unwrap returns a suffix of words, so the arguments' tails are the same suffix.
+        tails = getattr(words, "tails", [])
+        tails = tails[len(tails) - len(args) :] if len(tails) == len(words) else []
+        self.switch_writes(base, args, redirects, data, tails)
 
     # -- human-controlled switches ---------------------------------------------------
 
@@ -1119,7 +1129,7 @@ class Shell:
     def redirect_writes(self, base, redirects, data):
         self.ask_switches(base, self.redirect_targets(redirects, data))
 
-    def switch_writes(self, base, args, redirects, data):
+    def switch_writes(self, base, args, redirects, data, tails=()):
         targets = self.redirect_targets(redirects, data)
         operands = [a for a in args if a is not None and not a.startswith("-")]
         if base in WRITE_ANY or (
@@ -1137,7 +1147,7 @@ class Shell:
             targets += operands
         elif base in WRITE_LAST:
             explicit, created = (
-                self.into_directory(args, base)
+                self.into_directory(args, base, tails)
                 if base in COPY_INTO_DIRECTORY
                 else (False, [])
             )
@@ -1148,10 +1158,10 @@ class Shell:
         elif base == "dd":
             targets += [a[3:] for a in operands if a.startswith("of=")]
         if base in COPY_INTO_DIRECTORY - WRITE_LAST:
-            targets += self.into_directory(args)[1]
+            targets += self.into_directory(args, tails=tails)[1]
         self.ask_switches(base, targets)
 
-    def into_directory(self, args, base="cp"):
+    def into_directory(self, args, base="cp", tails=()):
         """(-t given, paths cp/mv/install/ln/rsync create when the destination is a directory).
 
         `cp src ~/.claude/` writes ~/.claude/<basename of src>; `cp -t dir src` too.
@@ -1160,18 +1170,24 @@ class Shell:
         destination is then a directory even when it does not exist yet (rsync creates
         it), and the names it receives are unknown, so they count as settings.json."""
         directory, explicit, operands, index = None, False, [], 0
+        tails = list(tails) if len(tails) == len(args) else [None] * len(args)
+        # Static last component of each operand known only at run time (`$O/HEAD`).
+        operand_tails = []
         if base == "rsync":
             operands, index = (
                 positional(args, RSYNC_SHORT_VALUES, RSYNC_LONG_VALUES),
                 len(args),
             )
+            operand_tails = [None] * len(operands)
         while index < len(args):
             value = args[index]
             index += 1
             if value is None or not value.startswith("-") or value == "-":
                 operands.append(value)
+                operand_tails.append(tails[index - 1])
             elif value == "--":
                 operands += args[index:]
+                operand_tails += tails[index:]
                 break
             elif value.startswith("--target-directory"):
                 explicit = True
@@ -1210,15 +1226,18 @@ class Shell:
         if directory is None:
             return explicit, []
         directory = directory.rstrip("/") or "/"
+        source_tails = operand_tails if explicit else operand_tails[:-1]
         found = []
-        for source in sources:
+        for source, tail in zip(sources, source_tails, strict=True):
             # A file whose name is only known at run time could be settings.json, and
-            # so could anything inside a directory whose contents are copied.
-            name = (
-                "settings.json"
-                if source is None or contents(source)
-                else posixpath.basename(source.rstrip("/"))
-            )
+            # so could anything inside a directory whose contents are copied. A run-time
+            # prefix with a spelled-out last component (`$O/HEAD`) still names the file.
+            if source is None:
+                name = tail or "settings.json"
+            elif contents(source):
+                name = "settings.json"
+            else:
+                name = posixpath.basename(source.rstrip("/"))
             if name:
                 found.append(posixpath.join(directory, name))
         return explicit, found
@@ -2291,6 +2310,25 @@ def short_cluster(word, letter):
         and letter in word[1:]
         and word[1:].isalpha()
     )
+
+
+class Words(list):
+    """A command's static words (None where only known at run time), with tails[i] the
+    spelled-out last path component of a run-time word (`$O/HEAD` -> HEAD), else None."""
+
+    def __init__(self):
+        super().__init__()
+        self.tails = []
+
+
+# A run-time word ending in /NAME with NAME spelled out, optionally closing a "…" string.
+STATIC_TAIL = re.compile(r"(?s).*[^/\s]/([A-Za-z0-9._@+-]+)\"?")
+
+
+def static_tail(text):
+    """NAME when text is `<anything>/NAME`; None when the last component is dynamic."""
+    match = STATIC_TAIL.fullmatch(text)
+    return match.group(1) if match and match.group(1) not in {".", ".."} else None
 
 
 def unwrap(words):
