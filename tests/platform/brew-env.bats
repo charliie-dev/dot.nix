@@ -27,8 +27,11 @@ build_agent_script() {
 
 @test "the built agent script publishes the isolated path and nothing else" {
   script="$(build_agent_script)"
-  grep -Fq "$HOME/.cache/doppler-gui" "$script"
-  ! grep -Fq "$HOME/.config/doppler" "$script"
+  # The fixture's home, not $HOME: CI runs the charles@ fixtures as another user.
+  home="$(nix eval --raw --impure --expr \
+    "(builtins.getFlake \"git+file://$REPO\").homeConfigurations.\"$(home_config_name)\".config.home.homeDirectory")"
+  grep -Fq "$home/.cache/doppler-gui" "$script"
+  ! grep -Fq "$home/.config/doppler" "$script"
   # [ -O ] 是 bash 的 test 運算子;換成 dash 會靜默永不 setenv
   head -n1 "$script" | grep -q 'bash'
 }
