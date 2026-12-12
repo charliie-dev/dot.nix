@@ -190,6 +190,68 @@ class Wrapper(unittest.TestCase):
                     self.assertNotIn(secret, log)
                 self.assertIn("***", prompt)
 
+    def test_other_auth_schemes_bare_userinfo_and_argv_pairs_are_masked(self):
+        ask = {"hookSpecificOutput": {"permissionDecision": "ask"}}
+        gate = self.gate(f"print({json.dumps(ask)!r})")
+        # Fake values, assembled at runtime so secret scanners do not flag this file.
+        t1, t2, t3, t4, t5, t6, t7 = (
+            "tok3n-" + "one",
+            "ap1key-" + "two",
+            "cust0m-" + "three",
+            "us3rinfo-" + "four",
+            "argv-" + "five",
+            "argv-" + "six",
+            "jsonargv-" + "seven",
+        )
+        payloads = (
+            ("Bash", {"command": f'curl -H "Authorization: Token {t1}" https://x'}),
+            ("Bash", {"command": f"curl -H 'authorization: ApiKey {t2}' https://x"}),
+            ("Bash", {"command": f'http x "Authorization:X-Custom-Scheme {t3}"'}),
+            (
+                "Bash",
+                {"command": "echo '" + json.dumps({"Authorization": f"Token {t1}"})},
+            ),
+            ("Bash", {"command": f"git clone https://{t4}@github.com/o/r"}),
+            ("Bash", {"command": f"tool --api-key {t5} run"}),
+            ("Bash", {"command": f'echo \'["--token", "{t7}"]\' | api'}),
+            ("mcp__x__run", {"argv": ["cli", "--token", t6, "--verbose"]}),
+            ("mcp__x__run", {"args": ["--api-key", t5]}),
+        )
+        for tool, tool_input in payloads:
+            with self.subTest(tool_input=tool_input):
+                self.seen.unlink(missing_ok=True)
+                done = self.run_wrapper(
+                    gate,
+                    payload={
+                        "tool_name": tool,
+                        "tool_input": tool_input,
+                        "cwd": str(self.tmp),
+                    },
+                )
+                self.assertEqual(done.returncode, 0, done.stderr)
+                prompt = json.loads(self.seen.read_text())["stdin"]
+                log = (
+                    (self.tmp / "state" / "ask-explainer.log")
+                    .read_text()
+                    .splitlines()[-1]
+                )
+                for secret in (t1, t2, t3, t4, t5, t6, t7):
+                    self.assertNotIn(secret, prompt)
+                    self.assertNotIn(secret, log)
+                self.assertIn("***", prompt)
+        # Innocent argv neighbours and flags are left alone.
+        self.seen.unlink(missing_ok=True)
+        done = self.run_wrapper(
+            gate,
+            payload={
+                "tool_name": "mcp__x__run",
+                "tool_input": {"argv": ["cli", "--verbose", "keep-me"]},
+                "cwd": str(self.tmp),
+            },
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("keep-me", json.loads(self.seen.read_text())["stdin"])
+
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0], "-v", *sys.argv[1:]])

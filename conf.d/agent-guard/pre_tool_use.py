@@ -9,22 +9,38 @@ Bashka's own PreToolUse hook still denies unparseable commands and installer
 pipelines; this hook stays silent on syntax it cannot parse.
 
 Human-controlled switches (Claude settings.json/settings.local.json in the config dir or
-any .claude dir, <config>/hooks/, <config>/.claude.json, ~/.local/state/agent-hooks and
-read-image-shrink): a write asks. Write/Edit paths are normalised as the tools do (leading
-`~`/`~/` with HOME, relative to the payload cwd, lexical normpath; same rule as
-imp_permit_gate.tool_path). Every component compares case-folded, since APFS ignores
-case. Bash writes are redirects, in-place editors, WRITE_ANY operands and copy
-destinations; cp/mv/install/ln/rsync into a directory count the names they create there,
-and a cp/rsync source ending in / or /. copies unknown names, which count as
-settings.json. Not covered: recursive copies of a directory whose own name lands it
-on a switch (`cp -r tpl/.claude repo/`), writes from other languages or scripts.
+any .claude dir, <config>/hooks/, the global state file .claude.json, ~/.local/state/
+agent-hooks and read-image-shrink): a write asks. The state file is
+$CLAUDE_CONFIG_DIR/.claude.json when that is set, else $HOME/.claude.json (where Claude
+Code keeps it then) and ~/.claude/.claude.json. Write/Edit paths are normalised as the
+tools do (leading `~`/`~/` with HOME, relative to the payload cwd, lexical normpath; same
+rule as imp_permit_gate.tool_path). Every component compares case-folded, since APFS
+ignores case. Bash writes are redirects (also on `exec 3> f`, `exec >f` and a command
+named at run time), in-place editors, WRITE_ANY operands and copy destinations;
+cp/mv/install/ln/rsync into a directory count the names they create there, and a
+cp/rsync source ending in / or /. copies unknown names, which count as settings.json.
+Not covered: recursive copies of a directory whose own name lands it on a switch
+(`cp -r tpl/.claude repo/`), writes from other languages or scripts. A read-write open
+(`exec 3<> f`) does not parse in tree-sitter-bash, so it is Bashka's parse-failure deny,
+not an ask here.
 
 imp-permit: any word naming imp-permit, imp_permit(.py) or imp-permits asks
 (case-insensitive, after quote removal and brace expansion; the gate's own
-imp_permit_gate* files excepted), and so does a glob that may expand to one of them
-with at least three literal characters besides a .py suffix (`imp-p????t`, `i*-p*t`,
-`find … -name 'imp-p*'`). Globs with fewer literals (`???-??????`, `i*`), find -regex
-patterns and names built at run time pass.
+imp_permit_gate* files excepted), wherever it stands. A glob that may expand to one of
+them with at least three literal characters besides a .py suffix (`imp-p????t`,
+`i*-p*t`, `imp*`) asks by position: it passes only as an argument of a read or list tool
+(READ_TOOLS: ls, tree, stat, file, du, wc, cat, head, tail, grep/egrep/fgrep, rg, fd,
+find) named bare (not `./cat`, not behind an assignment or wrapper such as `PATH=. cat`
+or `env … cat`), that uses no run-a-program option (find -exec/-ok, fd -x/-X, rg
+--pre), sits in no $(…) or <(…) and holds none in that argument (`ls $(imp-p????t …)`
+runs it), writes to no file but /dev/null, duplicates onto no fd but 1 and 2, and pipes
+only into READ_TOOLS or text filters (sort without -o, uniq with at most one operand,
+cut, tr, column, nl). Everywhere else it asks: command word, operand of
+python3/bash/source/., xargs, cp/mv/tee/redirect targets, for-loop lists, -c code,
+heredocs, and arguments of every tool not listed (unknown counts as executed). Reading
+or listing never issues a permit; `cat imp-p????t > p`, `… >&3`, `| sort -o p` and
+`| uniq - p` copy one, so a kept output asks. Globs with fewer literals (`???-??????`,
+`i*`), find -regex patterns and names built at run time pass.
 """
 
 import time
@@ -547,6 +563,19 @@ def claude_dir():
     return os.path.realpath(expand_home(configured))
 
 
+def claude_state_files():
+    """Claude Code's global state file (MCP servers, project trust), case-folded.
+
+    With CLAUDE_CONFIG_DIR set it is <config>/.claude.json; unset, Claude Code keeps it
+    at $HOME/.claude.json, outside ~/.claude/, and ~/.claude/.claude.json stays covered
+    as before."""
+    files = {f"{claude_dir()}/.claude.json".casefold()}
+    if not os.environ.get("CLAUDE_CONFIG_DIR") and HOME:
+        for home in {posixpath.normpath(HOME), os.path.realpath(HOME)}:
+            files.add(posixpath.join(home, ".claude.json").casefold())
+    return files
+
+
 def tool_path(raw, cwd):
     """The path Write/Edit actually write: a leading `~` or `~/` expands with HOME (not
     `~user`, which the tools leave alone), a relative path joins the payload cwd, then a
@@ -570,6 +599,7 @@ def human_switch(path):
         os.path.realpath(posixpath.dirname(path)), posixpath.basename(path)
     )
     config = claude_dir().casefold()
+    state_files = claude_state_files()
     roots = [expand_home(root).casefold() for root in SWITCH_DIRS]
     for candidate in {path, real}:
         folded = candidate.casefold()
@@ -579,7 +609,7 @@ def human_switch(path):
         ):
             return True
         # Hook scripts the settings register, and MCP servers and project trust.
-        if folded == f"{config}/.claude.json" or folded.startswith(f"{config}/hooks/"):
+        if folded in state_files or folded.startswith(f"{config}/hooks/"):
             return True
         if any(folded == root or folded.startswith(root + "/") for root in roots):
             return True
@@ -813,23 +843,157 @@ class Shell:
         issues it (conf.d/agent-hooks/imp_permit_gate.py). Running it through python3, a
         variable, xargs or a copy, or writing a permit file with python3 -c, all name it
         somewhere in the command, so the whole text is checked instead of the command
-        name."""
-        texts, stack = set(words_seen), [root]
+        name.
+
+        A glob that may expand to it is position-aware: it asks everywhere except as an
+        argument of a read or list tool (READ_TOOLS) whose output nothing runs or keeps,
+        see glob_readonly_arguments."""
+        # words_seen holds every static word, read-only arguments too: literal check only.
+        texts, globs, stack = set(words_seen), set(), [root]
+        readonly = self.glob_readonly_arguments(root, data)
         while stack:
             node = stack.pop()
             if node.type == "comment":
                 continue
+            if (node.start_byte, node.end_byte) in readonly:
+                # A read-only argument is checked for a literal mention, not as a glob.
+                texts |= self.leaf_texts(node, data)
+                continue
             if node.child_count == 0 or node.type == "heredoc_body":
-                texts.add(self.text(node, data))
-            elif node.type == "concatenation":
+                globs.add(self.text(node, data))
+            elif node.type in {"concatenation", "string"}:
                 # "imp-"'permit' joins into one word only after quote removal.
-                texts.add(self.literal(node, data) or "")
+                globs.add(self.literal(node, data) or "")
             stack.extend(node.children)
-        if any(imp_permit_word(text) for text in texts if text):
+        texts |= globs
+        if any(imp_permit_literal(t) for t in texts if t) or any(
+            imp_permit_globbed(t) for t in globs if t
+        ):
             self.decisions.ask(
                 "the command names imp-permit or its permits directory; a permit lets "
                 "one Contract-weakening edit through and only the user grants it"
             )
+
+    def leaf_texts(self, node, data):
+        found, stack = set(), [node]
+        while stack:
+            current = stack.pop()
+            if current.child_count == 0 or current.type == "heredoc_body":
+                found.add(self.text(current, data))
+            elif current.type in {"concatenation", "string"}:
+                found.add(self.literal(current, data) or "")
+            stack.extend(current.children)
+        return found
+
+    def glob_readonly_arguments(self, root, data):
+        """(start, end) byte spans of the argument nodes where an imp-permit glob passes.
+
+        Only arguments of a simple command whose executable is in READ_TOOLS, that uses
+        none of its run-a-program options (find -exec, fd -x, rg --pre) and whose output
+        nothing runs or keeps: not inside $(…) or <(…), no write redirect other than
+        /dev/null on it or on an enclosing compound, and every later pipeline stage a
+        plain READ_TOOLS or FILTER_TOOLS command. Anything else (command word, operand
+        of python3/bash/source/xargs, cp/mv/tee/redirect target, for-loop list, -c code,
+        heredoc) keeps the strict glob check."""
+        spans = set()
+
+        def visit(node, tainted):
+            kind = node.type
+            if kind in {"command_substitution", "process_substitution"}:
+                tainted = True
+            if kind == "redirected_statement":
+                body = node.child_by_field_name("body")
+                extra = [c for c in node.named_children if c != body]
+                kept = self.keeps_output(extra, data)
+                for child in node.children:
+                    visit(child, tainted or (child == body and kept))
+                return
+            if kind == "pipeline":
+                stages = [c for c in node.children if c.is_named]
+                for index, stage in enumerate(stages):
+                    later = all(self.filter_stage(s, data) for s in stages[index + 1 :])
+                    visit(stage, tainted or not later)
+                return
+            if kind == "command" and not tainted:
+                arguments = self.readonly_command(node, data)
+                for argument in arguments:
+                    spans.add((argument.start_byte, argument.end_byte))
+            for child in node.children:
+                visit(child, tainted)
+
+        visit(root, False)
+        return spans
+
+    def keeps_output(self, redirects, data):
+        """A write redirect to anything but /dev/null (a copy that may be run later), or a
+        duplication onto any fd but 1 and 2 (`exec 3>p; cat … >&3` copies into p)."""
+        if any(t != "/dev/null" for t in self.redirect_targets(redirects, data)):
+            return True
+        stack = list(redirects)
+        while stack:
+            redirect = stack.pop()
+            stack.extend(
+                c for c in redirect.named_children if c.type.endswith("redirect")
+            )
+            if redirect.type != "file_redirect":
+                continue
+            operator = next((c.type for c in redirect.children if not c.is_named), "")
+            destination = redirect.child_by_field_name("destination")
+            if operator == ">&" and (
+                destination is None
+                or self.literal(destination, data) not in {"1", "2", "-"}
+            ):
+                return True
+        return False
+
+    def command_parts(self, node, data):
+        """(base, args, argument nodes, inner redirects) of a command node, or Nones."""
+        words, nodes, inner = [], [], []
+        for index, child in enumerate(node.children):
+            field = node.field_name_for_child(index)
+            if field in {"name", "argument"}:
+                words.append(self.literal(child, data))
+                nodes.append(child)
+            elif child.type.endswith("redirect"):
+                inner.append(child)
+        name, args = unwrap(words)
+        if name is None:
+            return None, [], [], inner
+        if "/" in name or len(words) - len(args) > 1:
+            # `./cat` or `/tmp/x/ls` may be a script the agent wrote, and a wrapper such
+            # as `env PATH=. cat` may pick one: no base, so no tool set matches it.
+            return None, args, nodes[len(words) - len(args) :], inner
+        return posixpath.basename(name), args, nodes[len(words) - len(args) :], inner
+
+    def readonly_command(self, node, data):
+        """The argument nodes of a READ_TOOLS command that runs nothing, else []."""
+        base, args, nodes, inner = self.command_parts(node, data)
+        if base not in READ_TOOLS or self.keeps_output(inner, data):
+            return []
+        if any(c.type == "variable_assignment" for c in node.children):
+            # PATH=. cat or RIPGREP_CONFIG_PATH=./c rg may run something else.
+            return []
+        if base in EXEC_OPTION_TOOLS and (
+            # A word known only at run time could be -exec, -x or --pre.
+            any(a is None for a in args) or runs_program(base, args)
+        ):
+            return []
+        # `ls $(imp-p????t …)` runs the substitution: only substitution-free arguments
+        # are read-only.
+        return [n for n in nodes if not has_substitution(n)]
+
+    def filter_stage(self, node, data):
+        if node.type == "redirected_statement":
+            node = node.child_by_field_name("body")
+        if node is None or node.type != "command":
+            return False
+        base, args, _, _ = self.command_parts(node, data)
+        if base in FILTER_TOOLS:
+            return not filter_writes(base, args)
+        return base in READ_TOOLS and not (
+            base in EXEC_OPTION_TOOLS
+            and (any(a is None for a in args) or runs_program(base, args))
+        )
 
     def nested(self, code, words_seen):
         if code is None:
@@ -852,6 +1016,11 @@ class Shell:
     def local(self, words, assignments, redirects, data, words_seen):
         name, args = unwrap(words)
         if name is None:
+            # `exec 3> f`, `exec >f` and a command named only at run time still open
+            # their redirects.
+            self.redirect_writes(
+                (words[0] if words else None) or "a redirect", redirects, data
+            )
             return
         base = posixpath.basename(name)
         self.prod_assignments(assignments, words, base, args)
@@ -2016,18 +2185,100 @@ def imp_permit_glob(name):
     )
 
 
-def imp_permit_word(text):
+def imp_permit_literal(text):
     """imp-permit, imp_permit.py or imp-permits/ (not imp-permit-gate), also after brace
-    expansion and as a glob (`imp-p????t`, `i*-p*t`, find -name 'imp-p*')."""
+    expansion (`imp{-,_}permit`)."""
     if IMP_PERMIT.search(text):
         return True
-    for word in text.split():
-        for expanded in expand_braces(word.strip("'\"();|&`")):
-            if IMP_PERMIT.search(expanded):
-                return True
-            name = posixpath.basename(expanded.rstrip("/")).lower()
-            if imp_permit_glob(name):
-                return True
+    return any(
+        IMP_PERMIT.search(expanded)
+        for word in text.split()
+        for expanded in expand_braces(word.strip("'\"();|&`"))
+    )
+
+
+def imp_permit_globbed(text):
+    """A word that, after brace expansion, is a glob that may expand to imp-permit
+    (`imp-p????t`, `i*-p*t`, find -name 'imp-p*')."""
+    return any(
+        imp_permit_glob(posixpath.basename(expanded.rstrip("/")).lower())
+        for word in text.split()
+        for expanded in expand_braces(word.strip("'\"();|&`"))
+    )
+
+
+# Tools that only read or list what an imp-permit glob names: in their argument
+# positions the glob passes (glob_readonly_arguments). bat (--pager), less/more (LESSOPEN)
+# and every tool not listed keep the strict check.
+READ_TOOLS = {
+    "ls",
+    "tree",
+    "stat",
+    "file",
+    "du",
+    "wc",
+    "cat",
+    "head",
+    "tail",
+    "grep",
+    "egrep",
+    "fgrep",
+    "rg",
+    "fd",
+    "fdfind",
+    "find",
+}
+# Later pipeline stages that only filter text, so a listing piped into them runs nothing.
+FILTER_TOOLS = {"sort", "uniq", "cut", "tr", "column", "nl"}
+
+
+def filter_writes(base, args):
+    """sort -o FILE and uniq IN OUT write a file themselves, so they keep what they read."""
+    if any(a is None for a in args):
+        return True
+    if base == "sort":
+        return any(
+            a.startswith("--output")
+            or (a.startswith("-") and not a.startswith("--") and "o" in a[1:])
+            for a in args
+        )
+    if base == "uniq":
+        return len([a for a in args if a == "-" or not a.startswith("-")]) > 1
+    return False
+
+
+def has_substitution(node):
+    """Whether $(…), `…` or <(…) appears anywhere under node."""
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        if current.type in {"command_substitution", "process_substitution"}:
+            return True
+        stack.extend(current.children)
+    return False
+
+
+# READ_TOOLS with options that run a program (runs_program).
+EXEC_OPTION_TOOLS = {"find", "fd", "fdfind", "rg"}
+
+
+def runs_program(base, args):
+    """find -exec/-execdir/-ok/-okdir, fd -x/-X/--exec(-batch), rg --pre."""
+    if base == "find":
+        return any(a in {"-exec", "-execdir", "-ok", "-okdir"} for a in args)
+    if base in {"fd", "fdfind"}:
+        return any(
+            a.startswith("--exec")
+            or (
+                a.startswith("-")
+                and not a.startswith("--")
+                and a[1:].isalpha()
+                and ("x" in a[1:] or "X" in a[1:])
+            )
+            for a in args
+        )
+    if base == "rg":
+        return any(a == "--pre" or a.startswith("--pre=") for a in args)
     return False
 
 

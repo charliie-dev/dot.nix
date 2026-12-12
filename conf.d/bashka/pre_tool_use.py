@@ -44,7 +44,10 @@ SIGNING_AGENT = "gui/$(id -u)/org.nix-community.home.ssh-signing-agent"
 PARSE_FAILURE = "shell syntax could not be parsed completely"
 # Checks whose exit status the agent reads as pass/fail. Piping one into a pager without
 # pipefail, ending the script with an output command after it, or appending `|| true`
-# makes the call report success when the check failed.
+# makes the call report success when the check failed. A loop body's or if/case branch's
+# last command carries its check out (`for …; do pytest; done | tail`); an if or while
+# condition does not. `bash -o pipefail -c '…'` (also -eo/-euo) starts that code with
+# pipefail on; an outer `set -o pipefail` does not reach a child `bash -c`.
 CHECKS = {
     "pytest",
     "py.test",
@@ -395,6 +398,31 @@ def shell_code(arguments):
     return arguments[index] if command_mode and index < len(arguments) else Info()
 
 
+def shell_pipefail(arguments):
+    """Whether a shell's own options turn pipefail on for its -c code: `bash -o pipefail`,
+    `-eo pipefail`, `-euo pipefail`; a later `+o pipefail` turns it off again. Scans the
+    options shell_code reads, so a word after the code is never an option."""
+    index, on = 0, False
+    while index < len(arguments):
+        value = arguments[index].literal
+        if value is None or value in {"--", "-", "+"}:
+            break
+        if not value.startswith(("-", "+")):
+            break
+        if value.startswith("--"):
+            index += shell_long_option_size(value)
+            continue
+        index += 1
+        for flag in value[1:]:
+            if flag not in "oO":
+                continue
+            option = arguments[index].literal if index < len(arguments) else None
+            index += 1
+            if flag == "o" and option == "pipefail":
+                on = value.startswith("-")
+    return on
+
+
 def shell_long_option_size(value):
     if value in {"--rcfile", "--init-file"}:
         return 2
@@ -452,7 +480,7 @@ class Classifier:
             for _, op, _, _ in self.git_ops:
                 self.sandbox_issue(f"git {op} inside a compound or wrapped command")
 
-    def parse(self, source, nested=False):
+    def parse(self, source, nested=False, pipefail=False):
         self.budget.source(source, nested)
 
         def read(offset, _point):
@@ -463,8 +491,9 @@ class Classifier:
         self.budget.check()
         if tree is None or tree.root_node.has_error:
             raise Deny(PARSE_FAILURE)
-        # `set -o pipefail` turns it on when its command is visited, in source order.
-        self.pipefail.append(reads_pipe_status(tree.root_node, source))
+        # `set -o pipefail` turns it on when its command is visited, in source order;
+        # `bash -o pipefail -c code` starts the code with it on.
+        self.pipefail.append(pipefail or reads_pipe_status(tree.root_node, source))
         try:
             info = self.visit(tree.root_node, source, 0)
         finally:
@@ -493,11 +522,33 @@ class Classifier:
             self.sequence(named)
         if node.type == "list":
             self.or_true(node, named)
-        if node.type in {"compound_statement", "subshell", "list"}:
-            # A group, subshell or && / || list ends with its last command's status.
+        if node.type in {
+            "compound_statement",
+            "subshell",
+            "list",
+            "do_group",
+            "elif_clause",
+            "else_clause",
+            "case_item",
+        }:
+            # A group, subshell, && / || list, loop body or branch ends with its last
+            # command's status.
             last = next((i for c, i in reversed(named) if c.type != "comment"), None)
             if last is not None:
                 info.check, info.test = last.check, last.test
+        if node.type in {"for_statement", "c_style_for_statement", "while_statement"}:
+            # A loop ends with its body's last status; a while condition is consumed.
+            body = node.child_by_field_name("body")
+            inner = next((i for c, i in named if c == body), None)
+            if inner is not None:
+                info.check, info.test = inner.check, inner.test
+        if node.type in {"if_statement", "case_statement"}:
+            # Any branch may be the one that runs; an if condition is consumed.
+            carrier = next(
+                (i for i in branch_lasts(node, named) if i.check is not None), None
+            )
+            if carrier is not None:
+                info.check, info.test = carrier.check, carrier.test
         if node.type == "process_substitution" and text.startswith(">("):
             self.sandbox_issue("output process substitution >(...)")
         if node.type == "file_redirect":
@@ -555,7 +606,8 @@ class Classifier:
             code = shell_code(arguments[offset:])
             if code.static_unknown:
                 raise Deny("unsupported static quoting in shell code")
-            info.network |= self.nested(code.literal).network
+            pipefail = shell_pipefail(arguments[offset:])
+            info.network |= self.nested(code.literal, pipefail).network
         if name == "eval" and info.static_unknown:
             raise Deny("unsupported static quoting in eval code")
         if name == "eval" and all(word is not None for word in words[offset:]):
@@ -602,12 +654,12 @@ class Classifier:
             self.git_ops.append((node, op, self.nesting, plain))
         return info
 
-    def nested(self, text):
+    def nested(self, text, pipefail=False):
         if text is None:
             return Info()
         self.nesting += 1
         try:
-            return self.parse(text.encode("utf-8"), nested=True)
+            return self.parse(text.encode("utf-8"), nested=True, pipefail=pipefail)
         finally:
             self.nesting -= 1
 
@@ -691,6 +743,25 @@ class Classifier:
         )
         if body is not None:
             self.nested(source[body.start_byte : body.end_byte].decode("utf-8"))
+
+
+def branch_lasts(node, named):
+    """Infos for the last command of each branch of an if or case statement: the then
+    body's last statement (not the condition), each elif/else clause and case item."""
+    infos = {child.id: info for child, info in named}
+    if node.type == "case_statement":
+        return [infos[c.id] for c, _ in named if c.type == "case_item"]
+    lasts, then_last, in_then = [], None, False
+    for child in node.children:
+        if child.type == "then":
+            in_then = True
+        elif child.type in {"elif_clause", "else_clause", "fi"}:
+            in_then = False
+            if child.is_named:
+                lasts.append(infos[child.id])
+        elif in_then and child.is_named and child.type != "comment":
+            then_last = infos[child.id]
+    return ([then_last] if then_last is not None else []) + lasts
 
 
 def pipefail_on(name, operands):

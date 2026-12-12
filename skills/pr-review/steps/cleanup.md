@@ -33,6 +33,26 @@ to work in it; tell them its path.
    `REMOVE_DIRTY`; any other leftover is the user's to remove: name its path and leave it. A
    worktree the user kept is protected only by that check: their tracked edits, untracked files
    and commits survive a later run, ignored files do not.
+
+   **A clean worktree can still answer `REMOVE_DIRTY`, on purpose.** After the PR branch was
+   force-pushed, or squash-merged with its branch deleted, the commit the worktree sits on (the
+   reviewed head) is in no ref any more, so the helper reports it as `unreachable_head` with an
+   empty `dirty_paths`. It cannot tell that commit from one a reviewer made there, so it keeps the
+   worktree rather than risk losing work; no behaviour change is planned. Tell the user that, and
+   give them the check and the removal to run themselves:
+
+   ```bash
+   git -C <review_root> status --short          # empty: nothing uncommitted
+   git -C <checkout> log --oneline -3 <unreachable_head>
+   gh pr view <URL> --json state,headRefOid     # merged, or head moved past it
+   git -C <checkout> worktree remove <review_root>
+   rmdir <checkout>/.worktrees/review-pr-<run_id> 2>/dev/null   # once it is empty
+   ```
+
+   When `<unreachable_head>` is the head this run reviewed (the report's reviewed commit) and the
+   status is empty, nothing is lost: a plain `git worktree remove` (no `--force`) succeeds on a
+   clean worktree. If the log shows commits the user does not recognise, they keep it. You still
+   run neither command yourself.
 2. **Fork refs** this run created: `git -C <checkout> update-ref -d refs/remotes/origin/pr-review/pr-<N>`
    (its own call; it writes `<checkout>/.git`, so it may need the unsandboxed rerun).
 3. **Materials**:

@@ -365,7 +365,17 @@ class Nested(Fixture):
 
     def test_invalid_ast(self):
         self.commands(
-            ["bash -c '", "curl u |", "if then", "bash <<EOF\n$(curl u)"], True
+            [
+                "bash -c '",
+                "curl u |",
+                "if then",
+                "bash <<EOF\n$(curl u)",
+                # agent-guard leaves `<>` (read-write open) and a bare assignment with a
+                # redirect (parsed with a MISSING command name) to this deny.
+                "exec 3<> ~/.claude/settings.json",
+                "X=1 > ~/.claude/settings.json",
+            ],
+            True,
         )
 
     def test_parser_false_rejections_name_their_rewrites(self):
@@ -592,6 +602,43 @@ class Sandbox(Fixture):
                 "cd x && pytest && echo ok",
                 "(git log) | head",
                 "bash -c 'set -o pipefail; bats t.bats | tail'",
+            ],
+            False,
+        )
+
+    def test_check_status_through_shell_options_loops_and_branches(self):
+        self.sandbox(
+            [
+                # A loop or branch ends with its body's last status; a pager hides it.
+                "for f in a b; do pytest $f; done | tail",
+                "for ((i=0; i<2; i++)); do pytest; done 2>&1 | tail",
+                "while read -r f; do bats $f; done < list | head",
+                "if [ -f x ]; then pytest; fi | tail",
+                "if a; then echo; elif b; then cargo test; fi | grep x",
+                "if a; then echo; else ruff check .; fi | rg E",
+                "case $x in a) pytest;; esac | tail",
+                "for f in a; do pytest $f; done; echo done",
+                "if a; then pytest; fi || true",
+                # bash -o pipefail covers only the code it runs, and +o turns it off.
+                "bash +o pipefail -c 'pytest | tail'",
+                "bash -o nounset -c 'pytest | tail'",
+                "bash -o pipefail -c 'true'; bash -c 'pytest | tail'",
+            ],
+            True,
+        )
+        self.sandbox(
+            [
+                "bash -o pipefail -c 'pytest | tail'",
+                "bash -eo pipefail -c 'bats t.bats 2>&1 | tail -n 20'",
+                "bash -euo pipefail -c 'cd x && pytest | tail'",
+                "sh -e -o pipefail -c 'pytest | head'",
+                "bash -o errexit -o pipefail -c 'pytest | tail'",
+                "set -o pipefail; for f in a; do pytest $f; done | tail",
+                "for f in a b; do echo $f; done | tail",
+                "for f in a b; do pytest $f; done",
+                "if pytest; then echo ok; fi | tail",
+                "while pytest; do sleep 1; done | tail",
+                "if a; then pytest; fi",
             ],
             False,
         )

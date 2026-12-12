@@ -10,6 +10,12 @@
 - 不防同一 OS 使用者或刻意構造混淆路徑主動規避。
 - key-list 管線（只印 key 名）的檔案目標若是純 `$NAME`／`${NAME}`，視同字面路徑放行，不追蹤變數實際指向
   哪個檔；`${x:-…}`、`$@`、`$1`、萬用字元、大括號展開、命令替換與行程替換仍拒絕。
+- 只防讀出內容，不防列出檔名或寫入：echo／printf 不讀檔，含重導向（`echo '.env*' >> .gitignore`）也放行，
+  `$(…)` 內的讀取照查，反引號與 `<(…)`／`>(…)` 拒絕；`ls`／`find`／`fd`（無 -x／-X／--exec）只列檔名，放行。
+- 排除選項的值只指出「不讀哪些檔」，比對前先移除：`--exclude`／`--exclude-dir`（不含會讀檔的
+  `--exclude-from`）、rg 的 `-g`／`--glob`／`--iglob` 帶 `!` 的否定 glob、fd 之後的 `-E`。同一子句其他位置
+  仍有 .env 字樣照常檢查；沒有 `!` 的 glob 與 `--include` 是納入，不移除。不承諾：任意程式（如自寫 script）收到
+  `--exclude .env` 仍可能去讀它，threat model 只認誠實寫法。
 - shell 註解只在本 gate 能完整解析的位置略過（字首的 `#`，且同一命令先前沒有 `(`、反引號、heredoc、
   `${`、`$[`、`$'` 或跳脫換行）；其餘位置的 `#` 一律當一般字元，照樣檢查。
 
@@ -46,6 +52,10 @@ Locked 面三條自身路徑：
    dev.env 等樣本）或其字面拼法本身就受保護，即視同受保護路徑；`ls .env*` 等 metadata 子句照舊放行，
    key-list 管線的目標仍不收萬用字元（見 threat model）。未涵蓋：整段命令沒有字面 `.env` 的混淆拼法
    （`cat .e?v`、`cat .en*`）與 `{a..b}` 序列展開，屬刻意構造，threat model 不防。
+10. 借放行形狀夾帶讀取：`echo x | cat .env`、`echo $(< .env)`、`echo <(cat .env)`、`rg -g '!.env' .env.local`、
+   `rg -g '.env*' x`、`grep --exclude-from=.env`、`fd -H .env -x cat`、`fd -H .env | xargs cat` → echo 的下游
+   仍須是安全 filter，`$(…)` 內子句逐一檢查，`<(` 拒絕；只移除否定排除值，而且只在該值所屬命令的那一段
+   管線移除（`fd x | grep -E . .env` 的 `-E` 屬於 grep，.env 照查）；fd 帶執行旗標或接非安全下游即拒絕。
 
 """
 
@@ -704,7 +714,11 @@ def split_top_level_clauses(command: str) -> list[str] | None:
     return clauses
 
 
-def has_unquoted_shell_meta(text: str, allow_subshell: bool = False) -> bool:
+def has_unquoted_shell_meta(
+    text: str, allow_subshell: bool = False, allow_redirects: bool = False
+) -> bool:
+    """Unquoted `<`, `>`, backtick or `$(`; allow_redirects lets plain `<`/`>` file
+    redirects through but never `<(`/`>(` process substitution."""
     quote: str | None = None
     escaped = False
     i = 0
@@ -739,6 +753,11 @@ def has_unquoted_shell_meta(text: str, allow_subshell: bool = False) -> bool:
             continue
         if ch in ("'", '"'):
             quote = ch
+            i += 1
+            continue
+        if ch in ("<", ">") and allow_redirects:
+            if i + 1 < n and text[i + 1] == "(":
+                return True
             i += 1
             continue
         if ch in ("<", ">", "`"):
@@ -1101,7 +1120,9 @@ def is_safe_echo_clause(clause: str) -> bool:
     import shlex
 
     clean_clause = strip_benign_stderr_redirects(clause)
-    if has_unquoted_shell_meta(clean_clause, allow_subshell=True):
+    # echo/printf never read a file: a redirect only says where their own text goes
+    # (`echo '.env*' >> .gitignore`). $(…) is checked below; backticks and <(…) deny.
+    if has_unquoted_shell_meta(clean_clause, allow_subshell=True, allow_redirects=True):
         return False
     parts = split_top_level_pipes(clean_clause)
     if not parts or any(not p for p in parts):
@@ -1245,6 +1266,18 @@ def is_safe_metadata_clause(clause: str) -> bool:
         if any(tok in FIND_UNSAFE_FLAGS for tok in rest):  # noqa: SIM103 - upstream shape
             return False
         return True
+    if head in ("fd", "fdfind"):
+        # Listing names is not reading contents; -x/-X/--exec(-batch) run a program on
+        # each match, and any short cluster holding x or X counts as one.
+        return not any(
+            tok.startswith("--exec")
+            or (
+                tok.startswith("-")
+                and not tok.startswith("--")
+                and ("x" in tok or "X" in tok)
+            )
+            for tok in rest
+        )
     if head == "cmp" and not downstream:
         return any(flag in rest for flag in ("-s", "--silent", "--quiet"))
     if head == "git":
@@ -1276,6 +1309,52 @@ def is_safe_metadata_clause(clause: str) -> bool:
     return False
 
 
+EXCLUSION_VALUE = r"""(?:'[^']*'|"[^"]*"|[^\s'"|;&<>()`]+)"""
+EXCLUSION_OPTIONS = (
+    # grep/tar/rsync/fd --exclude, grep --exclude-dir (not --exclude-from, which reads
+    # its file).
+    re.compile(rf"(?<!\S)--exclude(?:-dir)?(?:=|\s+){EXCLUSION_VALUE}"),
+    # rg -g/--glob/--iglob with a negated glob; a glob without ! includes files.
+    re.compile(
+        r"""(?<!\S)(?:-g\s*|--i?glob(?:=|\s+))(?:'![^']*'|"![^"]*"|\\?![^\s'"|;&<>()`]+)"""
+    ),
+)
+# fd's -E is --exclude; grep's -E is extended regexp, so only after fd.
+FD_EXCLUDE = re.compile(rf"(?<!\S)-E\s*{EXCLUSION_VALUE}")
+
+
+# Commands whose --exclude/--exclude-dir or negated -g/--glob value names what is not read.
+EXCLUSION_OWNERS = {"grep", "egrep", "fgrep", "rg", "tar", "rsync", "fd", "fdfind"}
+
+
+def stage_command(stage: str) -> str | None:
+    words = stage.split()
+    while words and (words[0] == "command" or re.match(r"^[A-Za-z_]\w*=", words[0])):
+        words.pop(0)
+    return os.path.basename(words[0]) if words else None
+
+
+def strip_exclusion_values(clause: str) -> str:
+    """The clause without the values of exclusion options, which name what is not read.
+
+    Each pipeline stage drops only its own command's exclusion values: fd's -E is
+    --exclude, but grep/sed/cat -E downstream is not, so a grep -E stage after fd keeps
+    its secret-file operand. A clause whose pipes cannot be split keeps everything."""
+    stages = split_top_level_pipes(clause)
+    if stages is None:
+        return clause
+    kept = []
+    for stage in stages:
+        command = stage_command(stage)
+        if command in EXCLUSION_OWNERS:
+            for option in EXCLUSION_OPTIONS:
+                stage = option.sub(" ", stage)
+        if command in ("fd", "fdfind"):
+            stage = FD_EXCLUDE.sub(" ", stage)
+        kept.append(stage)
+    return " | ".join(kept)
+
+
 def check_bash_command(command: str) -> str | None:
     cleaned = strip_safe_text_heredoc(command)
     dotenv_hits = extract_dotenv_tokens(cleaned)
@@ -1285,6 +1364,8 @@ def check_bash_command(command: str) -> str | None:
     if not clauses:
         return dotenv_hits[0]
     for clause in clauses:
+        if extract_dotenv_tokens(clause):
+            clause = strip_exclusion_values(clause)
         clause_hits = extract_dotenv_tokens(clause)
         if not clause_hits:
             continue

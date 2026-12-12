@@ -19,10 +19,14 @@ Explicitly not promised:
 - The reader sees files as they were when the hook ran; a file changed between the dialog and the run is not re-read.
 - Secret masking is pattern-based; an unusual secret shape can still reach the model. Covered before the prompt
   and the log line are built: tool_input string fields whose key names a secret (password, api_key, token,
-  client_secret, authorization, cookie ... at any depth, so MCP JSON inputs too); in every string, URL
-  userinfo, `key=value`/`key: value`/`"key": "value"`, `--password v`, `-u user:pass`, Bearer/Basic/Digest
-  credentials and sk-/ghp_-style tokens. Not covered: a secret under an innocent key or flag name (`-p x`,
-  `{"value": "..."}`), or one split across words.
+  client_secret, authorization, cookie ... at any depth, so MCP JSON inputs too), and the element after a
+  secret-named flag in a list (`["--token", x]`, `["--api-key", x]`); in every string, URL userinfo with or
+  without a colon (`https://user:pass@`, `https://TOKEN@`; `ssh://git@` is masked too), `key=value`/
+  `key: value`/`"key": "value"`, `--password v`, `["--token", "v"]`, `-u user:pass`, Bearer/Basic/Digest
+  credentials, the credential after `Authorization:` whatever its scheme (`Token x`, `ApiKey x`, custom or
+  none), and sk-/ghp_-style tokens. Masking errs wide: the word after a scheme-less credential can be
+  masked too. Not covered: a secret under an innocent key or flag name (`-p x`, `-t x`,
+  `{"value": "..."}`), a value attached to a short flag, or one split across words.
 - It only covers asks raised by the wrapped hook, not `permissions.ask` rules or other hooks.
 
 Recovery: `touch ~/.local/state/agent-hooks/ask-explainer.disabled` passes every decision through unread, or
@@ -107,8 +111,18 @@ def mask_secrets(text):
     import re
 
     text = re.sub(r"(\w+://)[^\s/:@'\"]+:[^\s/@'\"]+@", r"\1***:***@", text)
+    # https://TOKEN@host: userinfo with no colon is a bare token.
+    text = re.sub(r"(\w+://)[^\s/:@'\"*]+@", r"\1***@", text)
     # Before the key=value pass, which would stop at the scheme word.
     text = re.sub(r"\b((?:Bearer|Basic|Digest)\s+)[\w.~+/-]+=*", r"\1***", text)
+    # Authorization: <any scheme> <credential> (Token, ApiKey, custom); the key=value
+    # pass below then masks the scheme word or a scheme-less credential.
+    text = re.sub(
+        r"(authorization['\"]?\s*[=:]\s*['\"]?)(?:([A-Za-z][\w.-]*)(\s+))?[^\s'\",;]+",
+        lambda m: m.group(1) + (m.group(2) + m.group(3) if m.group(2) else "") + "***",
+        text,
+        flags=re.IGNORECASE,
+    )
     value = r"(?:(['\"])(?:\\.|(?!\2).)*\2|[^\s'\",;&|)}]+)"
 
     def keep_quotes(m):
@@ -125,6 +139,15 @@ def mask_secrets(text):
     text = re.sub(
         rf"((?:^|\s)--[\w-]*{SECRET_KEY}[\w-]*\s+)(?!-){value}",
         keep_quotes,
+        text,
+        flags=re.IGNORECASE,
+    )
+    # A JSON argv list in a string: ["--token", "x"], ['--api-key', 'x']
+    text = re.sub(
+        rf"((['\"])--?[\w-]*{SECRET_KEY}[\w-]*\2\s*,\s*){value}",
+        lambda m: (
+            m.group(1) + (f"{m.group(3)}***{m.group(3)}" if m.group(3) else "***")
+        ),
         text,
         flags=re.IGNORECASE,
     )
@@ -152,7 +175,18 @@ def mask_input(value, secret=False):
             for k, v in value.items()
         }
     if isinstance(value, list):
-        return [mask_input(v, secret) for v in value]
+        # An argv list: the element after "--token" or "--api-key" is its value.
+        flagged = [
+            isinstance(v, str)
+            and "=" not in v
+            and re.fullmatch(rf"--?[\w-]*{SECRET_KEY}[\w-]*", v, re.IGNORECASE)
+            is not None
+            for v in value
+        ]
+        return [
+            mask_input(v, secret or (index > 0 and flagged[index - 1]))
+            for index, v in enumerate(value)
+        ]
     if isinstance(value, str):
         return "***" if secret and value else mask_secrets(value)
     return value

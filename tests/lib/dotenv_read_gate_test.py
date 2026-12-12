@@ -778,6 +778,67 @@ class DotenvReadGateTest(unittest.TestCase):
             {"tool_name": "Read", "tool_input": {"file_path": "/app/.env{,.local}"}}
         )
 
+    def test_14_echo_exclusions_and_name_listing_pass(self):
+        allowed = (
+            # echo/printf never read a file, also when their output goes to one.
+            "echo '.env*' >> .gitignore",
+            "printf '%s\\n' .env .env.local >> .gitignore",
+            "echo .env > .dockerignore",
+            "echo '.env.local' 2>/dev/null >> .gitignore",
+            # The value of an exclusion option names what is not read.
+            "grep -rn TODO --exclude=.env .",
+            "grep -rn TODO --exclude-dir .env.d --exclude '.env*' src",
+            "rg -n foo -g '!.env*'",
+            "rg foo --glob '!.env.local' .",
+            "rg foo --glob='!**/.env' src | head -n 5",
+            "fd -E .env -e py",
+            "fd --exclude '.env*' config",
+            "fd -E.env.local -t f",
+            # Listing names is not reading contents.
+            "fd -H '.env*'",
+            "fd -H -t f .env",
+            "fdfind -HI '^\\.env' | wc -l",
+        )
+        denied = (
+            "echo x; cat .env",
+            'echo "$(cat .env)"',
+            "echo $(< .env)",
+            "printf '%s' \"$(head .env.local)\" >> out.txt",
+            "echo x | cat .env",
+            "echo `cat .env`",
+            "echo <(cat .env)",
+            # Another dotenv word next to an exclusion still counts.
+            "rg foo -g '!.env' .env.local",
+            "grep -rn TODO --exclude=.env .env.local",
+            # Include globs and grep -E are not exclusions.
+            "rg -g '.env*' foo",
+            "rg --glob .env.local foo",
+            "grep -r KEY --include=.env .",
+            "grep -E SECRET .env",
+            "grep --exclude-from=.env -r KEY .env.local",
+            # fd running a program on what it finds reads it.
+            "fd -H .env -x cat",
+            "fd -H '.env*' -X cat",
+            "fd -H .env --exec cat {}",
+            "fd -Hx cat .env",
+            "fd -H .env | xargs cat",
+            # fd's -E is stripped only in fd's own stage; -E downstream is grep/sed/cat's.
+            "fd x | grep -E . .env",
+            "fd -q x | grep -E API_KEY .env",
+            "fd x | grep -E '' .env.local",
+            "fd x | sed -E p .env",
+            "fd -q x | cat -E .env",
+            # An exclusion value belongs to its own command's stage only.
+            "rg -l foo | grep --exclude=x . .env",
+        )
+        for command in denied + allowed:
+            with self.subTest(command=command):
+                payload = {"tool_name": "Bash", "tool_input": {"command": command}}
+                if command in allowed:
+                    self.assertAllowed(payload)
+                else:
+                    self.assertDenied(payload)
+
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0], "-v", *sys.argv[1:]])
