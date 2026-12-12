@@ -2,6 +2,10 @@
 
 REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
 
+setup() {
+  bats_require_minimum_version 1.5.0
+}
+
 @test "unknown app roles report the valid choices" {
   run nix eval --impure --expr "
     let
@@ -21,7 +25,8 @@ REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
 }
 
 @test "nvidiaGpu drives the NVIDIA integrations and capability package" {
-  run nix eval --json --impure --expr "
+  # Evaluation warnings go to stderr; mixed into $output they break the jq parse.
+  run --separate-stderr nix eval --json --impure --expr "
     let
       flake = builtins.getFlake \"path:$REPO\";
       base = {
