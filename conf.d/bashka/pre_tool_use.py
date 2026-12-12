@@ -87,7 +87,8 @@ LAUNCHERS = {"time", "timeout", "npx", "bunx", "pnpx", "aubx"}
 RUNNERS = {"uv", "poetry", "pipenv"}
 PAGERS = {"tail", "head", "grep", "rg"}
 MASKERS = {"echo", "printf", "true", ":", "pwd", "date", "cat", "ls"}
-PIPEFAIL = ("pipefail", "PIPESTATUS", "pipestatus")
+# Reading these after a pipeline reports every stage, as pipefail does.
+PIPE_STATUS = {"PIPESTATUS", "pipestatus"}
 # tree-sitter-bash 0.25.1 rejects these valid forms; most refused transcript commands
 # were one of them, and the installer text alone gave the agent no way forward.
 PARSE_HINT = (
@@ -462,8 +463,8 @@ class Classifier:
         self.budget.check()
         if tree is None or tree.root_node.has_error:
             raise Deny(PARSE_FAILURE)
-        text = source.decode("utf-8", "replace")
-        self.pipefail.append(any(word in text for word in PIPEFAIL))
+        # `set -o pipefail` turns it on when its command is visited, in source order.
+        self.pipefail.append(reads_pipe_status(tree.root_node, source))
         try:
             info = self.visit(tree.root_node, source, 0)
         finally:
@@ -492,6 +493,11 @@ class Classifier:
             self.sequence(named)
         if node.type == "list":
             self.or_true(node, named)
+        if node.type in {"compound_statement", "subshell", "list"}:
+            # A group, subshell or && / || list ends with its last command's status.
+            last = next((i for c, i in reversed(named) if c.type != "comment"), None)
+            if last is not None:
+                info.check, info.test = last.check, last.test
         if node.type == "process_substitution" and text.startswith(">("):
             self.sandbox_issue("output process substitution >(...)")
         if node.type == "file_redirect":
@@ -505,6 +511,13 @@ class Classifier:
         if node.type == "pipeline":
             self.pipeline(named)
             self.masked_pipeline(named)
+            # The last stage's status, or with pipefail any stage's.
+            stages = [i for _, i in named]
+            carrier = stages[-1] if stages and stages[-1].check else None
+            if carrier is None and self.pipefail[-1]:
+                carrier = next((i for i in stages if i.check), None)
+            if carrier is not None:
+                info.check, info.test = carrier.check, carrier.test
         if node.type == "redirected_statement":
             self.redirected(named, source)
             body = node.child_by_field_name("body")
@@ -560,6 +573,8 @@ class Classifier:
         info.pager = name if name in PAGERS else None
         info.masker = name in MASKERS
         info.noop = name in {"true", ":"} and not operands
+        if pipefail_on(name, operands):
+            self.pipefail[-1] = True
         info.errexit = name == "set" and any(
             w is not None
             and (
@@ -622,7 +637,7 @@ class Classifier:
             return
         for (node, info), (_, after) in itertools.pairwise(statements):
             if (
-                node.type in {"command", "redirected_statement"}
+                node.type != "function_definition"
                 and info.check
                 and after.masker
                 and not after.reads_status
@@ -636,12 +651,8 @@ class Classifier:
         operator = next((c.type for c in node.children if not c.is_named), None)
         if operator != "||" or len(children) != 2:
             return
-        (left, before), (_, after) = children
-        if (
-            left.type in {"command", "redirected_statement"}
-            and before.test
-            and after.noop
-        ):
+        (_, before), (_, after) = children
+        if before.test and after.noop:
             self.sandbox_issue(f"failure of {before.check} discarded with || true")
 
     def stdin(self, children):
@@ -680,6 +691,39 @@ class Classifier:
         )
         if body is not None:
             self.nested(source[body.start_byte : body.end_byte].decode("utf-8"))
+
+
+def pipefail_on(name, operands):
+    """set -o pipefail, set -euo pipefail, setopt pipe_fail."""
+    if name == "setopt":
+        return any(
+            w is not None and w.lower().replace("_", "") == "pipefail" for w in operands
+        )
+    if name != "set":
+        return False
+    return any(
+        word == "pipefail"
+        and option is not None
+        and option.startswith("-")
+        and not option.startswith("--")
+        and option.endswith("o")
+        for option, word in itertools.pairwise(operands)
+    )
+
+
+def reads_pipe_status(root, source):
+    """Whether the code reads PIPESTATUS (bash) or pipestatus (zsh) anywhere."""
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if (
+            node.type == "variable_name"
+            and source[node.start_byte : node.end_byte].decode("utf-8", "replace")
+            in PIPE_STATUS
+        ):
+            return True
+        stack.extend(node.children)
+    return False
 
 
 def invalid_constant(_value):
