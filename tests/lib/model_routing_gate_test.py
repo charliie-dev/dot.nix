@@ -129,6 +129,46 @@ const p = `template ${'agent("x")'} text`
         self.assertTrue(self.denied(self.agent(model="fable")))
         self.assertTrue(self.denied(self.agent(model="claude-fable-5-2")))
 
+    def test_fable_needs_a_reason_on_any_subagent_type(self):
+        for kind in ("code-reviewer", "Explore"):
+            with self.subTest(kind=kind):
+                out = self.agent(subagent_type=kind, model="fable")
+                self.assertTrue(self.denied(out))
+                self.assertIn("fable", out["permissionDecisionReason"])
+                self.assertIsNone(
+                    self.agent(
+                        subagent_type=kind,
+                        model="fable",
+                        description="<fable-ok: opus missed it twice>",
+                    )
+                )
+
+    def test_workflow_fable_literal_needs_a_reason(self):
+        bad = (
+            "await agent('a', { model: 'fable' })\n"
+            "await agent('b', {\n  label: 'l',\n  model: \"claude-fable-5-2\",\n})\n"
+            "await agent('c', { model: `fable` })\n"
+        )
+        out = self.workflow(bad)
+        self.assertTrue(self.denied(out))
+        self.assertIn("fable", out["permissionDecisionReason"])
+        self.assertIn("行號：1, 2, 6", out["permissionDecisionReason"])
+        ok = (
+            "await agent('a', { model: 'fable' })  // <fable-ok: opus failed twice>\n"
+            "await agent('b', {\n  model: 'fable', // <fable-ok: user approved it>\n})\n"
+            "await agent('c', { model: pick })\n"
+            "await agent('d', { model: `${tier}` })\n"
+            "await agent('e', { model: 'opus', label: 'fable' })\n"
+            "await agent('f', { model: 'fable' })  // workflow-routing-gate-ignore\n"
+        )
+        self.assertIsNone(self.workflow(ok))
+        self.assertIsNone(
+            self.workflow(bad, description="<fable-ok: user approved fable>")
+        )
+        self.assertTrue(
+            self.denied(self.workflow(bad, description="<fable-ok: short>"))
+        )
+
     def test_workflow_agent_calls_without_a_model_are_listed(self):
         script = "await agent('one arg')\nawait agent('x', { schema: S, label: 'l' })\nawait agent('ok', { model: 'sonnet' })\n"
         out = self.workflow(script)

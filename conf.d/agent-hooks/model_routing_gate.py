@@ -2,17 +2,23 @@
 # (MIT, see README.md).
 """模型路由閘門（PreToolUse: Agent / Workflow）：派 subagent 要明寫模型，不默默繼承主模型。
 
-- Agent：general-purpose（未給 subagent_type 也算）沒有 `model` → deny；`model` 是 fable 時，
-  description 要有 `<fable-ok: 理由>`。fork 一律跑主模型（model 參數會被忽略），description
-  要有 `<fork-ok: 理由>` 說明為什麼需要繼承上下文。其他 subagent_type 用自己定義檔的模型，放行。
+- Agent：general-purpose（未給 subagent_type 也算）沒有 `model` → deny。任何 subagent_type
+  （fork 除外）的 `model` 是 fable 時，description 要有 `<fable-ok: 理由>`。fork 一律跑主模型
+  （model 參數會被忽略），description 要有 `<fork-ok: 理由>` 說明為什麼需要繼承上下文。
+  其他 subagent_type 沒寫 model 時用自己定義檔的模型，放行（定義檔本身寫 fable 不檢查）。
 - Workflow：腳本裡的 agent() 不經過 Agent 的 hook；opts 物件字面值沒有 model、agentType 或 spread、
-  或只有單一參數的呼叫 → deny，列出行號。同一行寫 `workflow-routing-gate-ignore` 可略過。
+  或只有單一參數的呼叫 → deny，列出行號。opts 的 model 是含 fable 的字串字面值時，要在該呼叫
+  （第一行到收尾那行）或 Workflow 的 description 寫 `<fable-ok: 理由>`。同一行寫
+  `workflow-routing-gate-ignore` 可略過該行的兩項檢查。鍵名從遮掉字串與註解的文字裡找，
+  鍵前的註解不會把鍵藏起來，只出現在註解或字串裡的 `model:` 也不算數。
 
 0. Threat model：
 - 防漂移的提示型偏嚴 gate：防誠實但健忘的 agent 漏寫模型，讓 subagent 以主模型（Opus／Fable）計價。
 - 明文不承諾：
   1. 字串比對：不檢查選的模型對不對，只檢查有沒有寫；`<fable-ok>`／`<fork-ok>` 的理由只看長度。
-  2. Workflow 的 opts 用變數、函式呼叫傳入時看不透，放行；`const a = agent; a(x)` 這類別名照過。
+  2. Workflow 的 opts 用變數、函式呼叫傳入時看不透，放行；`const a = agent; a(x)` 這類別名照過；
+     model 值是變數、`${...}` 樣板或 spread 帶進來的 fable 看不到，不做 fable 檢查；
+     agentType 指向的定義檔若寫 fable 也不檢查。
   3. 判不出來（payload 缺欄位、讀不到腳本、解析例外）一律放行：誤攔會擋掉整個派工，代價高於漏攔。
   4. 也會攔到 prompt 裡只是「談論」agent() 的 workflow 腳本內容；那行加 ignore 註記即可。
 
@@ -29,6 +35,8 @@ recovery＝sentinel 或 env（agent-guard 對 sentinel 寫入會 ask），或從
 
 4. 繞行場景表：
 1. 寫 model 但選最貴的 → 只有 fable 要 `<fable-ok>`；opus 照過（規則在 deny 訊息，靠自律）。
+   改派具名 subagent_type 再寫 model fable、或在 Workflow 的 agent() 寫字面值 fable → 同樣要
+   `<fable-ok>`；Workflow 的 model 用變數傳入 → 不承諾（第 2 條）。
 2. 改派 fork 繼承主模型 → 要 `<fork-ok: 理由>`，理由短於 8 字元仍擋。
 3. Workflow 用變數傳 opts → 不承諾（第 2 條）。
 4. 塞空洞的 `<fable-ok: xxxxxxxx>` → 不承諾語意；deny 訊息要求先問使用者。
@@ -99,13 +107,7 @@ def agent_decision(ti: dict) -> tuple[str, str] | None:
                 "不需要時改派 general-purpose 並指定 model。" + RULE
             )
         return None
-    if kind != "general-purpose":
-        return None
-    if not model.strip():
-        return "missing-model", (
-            "[model-routing-gate] general-purpose subagent 沒寫 model，會繼承主模型計價。"
-            "在 Agent 呼叫加上 model 再送。" + RULE
-        )
+    # Any subagent_type honours an explicit model, so the fable rule comes before the type check.
     if "fable" in model.lower():
         why = marker_reason(desc, "fable-ok")
         if why is None or len(why) < MIN_REASON:
@@ -113,6 +115,13 @@ def agent_decision(ti: dict) -> tuple[str, str] | None:
                 "[model-routing-gate] model 是 fable。先問使用者同意，再在 description 寫 "
                 "`<fable-ok: 理由>`（至少 8 字元）；否則改用 opus。" + RULE
             )
+    if kind != "general-purpose":
+        return None
+    if not model.strip():
+        return "missing-model", (
+            "[model-routing-gate] general-purpose subagent 沒寫 model，會繼承主模型計價。"
+            "在 Agent 呼叫加上 model 再送。" + RULE
+        )
     return None
 
 
@@ -256,8 +265,19 @@ def object_has_routing(src: str, masked: str, a: int, b: int) -> bool:
     )
 
 
-def find_missing(src: str) -> list[int]:
-    """1-indexed lines of agent() calls that provably name neither model nor agentType."""
+def literal_fable(value: str | None) -> bool:
+    """A string-literal model value (no ${...}) that names fable; variables are not resolved."""
+    if not value or len(value) < 2 or value[0] not in "'\"`" or value[-1] != value[0]:
+        return False
+    return "${" not in value and "fable" in value.lower()
+
+
+def find_missing(src: str, fable: list[int] | None = None) -> list[int]:
+    """1-indexed lines of agent() calls that provably name neither model nor agentType.
+
+    fable, when given, collects the lines of calls whose literal model is fable and that carry no
+    `<fable-ok: reason>` between the call's first line and the end of the line that closes it.
+    """
     masked = code_mask(src)
     missing, i = [], 0
     while True:
@@ -301,6 +321,15 @@ def find_missing(src: str) -> list[int]:
                 lead = a + (len(masked[a:b]) - len(masked[a:b].lstrip()))
                 if not object_has_routing(src, masked, lead, b):
                     missing.append(line)
+                elif fable is not None and any(
+                    key == "model" and literal_fable(value)
+                    for key, value in object_entries(src, masked, lead, b)
+                ):
+                    close_end = src.find("\n", parsed[1])
+                    span = src[line_start : len(src) if close_end == -1 else close_end]
+                    why = marker_reason(span, "fable-ok")
+                    if why is None or len(why) < MIN_REASON:
+                        fable.append(line)
         i = j + 1
 
 
@@ -333,7 +362,22 @@ def workflow_decision(ti: dict, cwd: str | None) -> tuple[str, str] | None:
     src, origin = load_script(ti, cwd)
     if src is None:
         return None
-    missing = find_missing(src)
+    fable: list[int] = []
+    missing = find_missing(src, fable)
+    desc = ti.get("description") if isinstance(ti.get("description"), str) else ""
+    why = marker_reason(desc, "fable-ok")
+    if why is not None and len(why) >= MIN_REASON:
+        fable = []
+    if not missing and fable:
+        lines = ", ".join(str(n) for n in fable[:10])
+        more = f"（另 {len(fable) - 10} 處）" if len(fable) > 10 else ""
+        return "workflow-fable", (
+            "[model-routing-gate] 這支 workflow 有 agent() 的 model 是 fable。先問使用者同意，"
+            "再在該 agent() 呼叫的行內（或 Workflow 的 description）寫 `<fable-ok: 理由>`"
+            "（至少 8 字元）；否則改用 opus。"
+            + RULE
+            + f"來源：{origin}；行號：{lines}{more}"
+        )
     if not missing:
         return None
     lines = ", ".join(str(n) for n in missing[:10])
@@ -344,6 +388,11 @@ def workflow_decision(ti: dict, cwd: str | None) -> tuple[str, str] | None:
         "opts 用變數傳入的呼叫不會被擋，確定要繼承時在該行加 `// workflow-routing-gate-ignore`。"
         + RULE
         + f"來源：{origin}；缺漏行號：{lines}{more}"
+        + (
+            f"；另有 fable 未附 `<fable-ok: 理由>` 的行：{', '.join(str(n) for n in fable[:10])}"
+            if fable
+            else ""
+        )
     )
 
 
