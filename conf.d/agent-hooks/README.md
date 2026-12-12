@@ -128,7 +128,7 @@ Deny events are logged without secret values to
 `always-on-size-gate.jsonl`, and `ask-explainer.log` keeps the last 500 readings (input
 masked and cut to 200 characters). `imp-contract.jsonl` records each Stop release, and
 `imp-contract/<session>.json` holds a session's reminders and pending Contracts.
-`imp-permit-gate.jsonl` records each deny and each permit used; unused permits sit in
+`imp-permit-gate.jsonl` records each deny, each ask and each permit used; unused permits sit in
 `imp-permits/`.
 
 ## Not adopted from upstream

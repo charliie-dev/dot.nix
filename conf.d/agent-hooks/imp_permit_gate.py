@@ -24,7 +24,7 @@ repo 與目標檔、30 分鐘內有效、用一次就作廢的 permit，否則 d
 |---|---|
 | Locked | 本檔與 imp-permit（nix store）、meta 的 imp-weakens.py |
 | Editable | 讓要求更嚴或不變的 Contract／.imp.toml 修改 |
-| Append-only | ~/.local/state/agent-hooks/imp-permit-gate.jsonl（每次 deny 與 permit 使用） |
+| Append-only | ~/.local/state/agent-hooks/imp-permit-gate.jsonl（每次 deny、ask 與 permit 使用） |
 | Human-controlled | ~/.local/state/agent-hooks/imp-permits/（permit）、imp-permit-gate.disabled、settings.json 註冊；agent-guard 對這些路徑的寫入（含大小寫變體）與提到 imp-permit 的 Bash 指令一律 ask（見繞行第 2 條） |
 
 Locked 面三路徑：
