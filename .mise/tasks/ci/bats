@@ -18,8 +18,12 @@ if [[ ! "$HM_CONFIG" =~ ^[a-zA-Z0-9@._-]+$ ]]; then
   exit 1
 fi
 
-temporary=$(mktemp -d "${TMPDIR:-/tmp}/bats-ci.XXXXXX")
+# macOS TMPDIR ends in "/" and sits under the /var symlink; suites compare the paths they pass
+# with the ones scripts print after cd, so hand them a normalized physical directory.
+base=${TMPDIR:-/tmp}
+temporary=$(mktemp -d "${base%/}/bats-ci.XXXXXX")
 trap 'rm -rf -- "$temporary"' EXIT
+temporary=$(cd "$temporary" && pwd -P)
 export TMPDIR="$temporary"
 
 suites=()
