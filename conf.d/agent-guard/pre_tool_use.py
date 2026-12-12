@@ -549,9 +549,11 @@ def human_switch(path):
             f"{config}/hooks/"
         ):
             return True
+        # The macOS file system ignores case: Agent-Hooks/IMP-PERMITS is the same directory.
+        folded = candidate.casefold()
         for root in SWITCH_DIRS:
-            root = expand_home(root)
-            if candidate == root or candidate.startswith(root + "/"):
+            root = expand_home(root).casefold()
+            if folded == root or folded.startswith(root + "/"):
                 return True
     return False
 
@@ -772,8 +774,34 @@ class Shell:
             return
         root, data = parsed
         words_seen = self.static_words(root, data)
+        self.imp_permit(root, data, words_seen)
         for words, assignments, redirects in self.commands(root, data):
             self.local(words, assignments, redirects, data, words_seen)
+
+    def imp_permit(self, root, data, words_seen):
+        """Any mention of imp-permit or its permits directory asks.
+
+        A permit lets the imp-permit-gate pass one Contract-weakening edit; only the user
+        issues it (conf.d/agent-hooks/imp_permit_gate.py). Running it through python3, a
+        variable, xargs or a copy, or writing a permit file with python3 -c, all name it
+        somewhere in the command, so the whole text is checked instead of the command
+        name."""
+        texts, stack = set(words_seen), [root]
+        while stack:
+            node = stack.pop()
+            if node.type == "comment":
+                continue
+            if node.child_count == 0 or node.type == "heredoc_body":
+                texts.add(self.text(node, data))
+            elif node.type == "concatenation":
+                # "imp-"'permit' joins into one word only after quote removal.
+                texts.add(self.literal(node, data) or "")
+            stack.extend(node.children)
+        if any(imp_permit_word(text) for text in texts if text):
+            self.decisions.ask(
+                "the command names imp-permit or its permits directory; a permit lets "
+                "one Contract-weakening edit through and only the user grants it"
+            )
 
     def nested(self, code, words_seen):
         if code is None:
@@ -863,12 +891,6 @@ class Shell:
         self.credentials(base, args)
         self.prod_arguments(base, args, words)
         self.switch_writes(base, args, redirects, data)
-        if base == "imp-permit":
-            # A permit lets the imp-permit-gate pass one Contract-weakening edit; only the
-            # user issues it (conf.d/agent-hooks/imp_permit_gate.py).
-            self.decisions.ask(
-                "imp-permit issues a Contract-weakening permit the user grants"
-            )
 
     # -- human-controlled switches ---------------------------------------------------
 
@@ -1895,6 +1917,25 @@ class Remote:
         if base in {"env", "printenv"}:
             return False
         return False
+
+
+IMP_PERMIT = re.compile(r"imp[-_]permit(?![-_]gate)", re.IGNORECASE)
+IMP_PERMIT_NAMES = ("imp-permit", "imp_permit", "imp-permits")
+
+
+def imp_permit_word(text):
+    """imp-permit, imp_permit.py or imp-permits/ (not imp-permit-gate), also as a glob."""
+    if IMP_PERMIT.search(text):
+        return True
+    for word in text.split():
+        name = posixpath.basename(word.rstrip("/")).lower()
+        if (
+            any(c in name for c in "*?[")
+            and "perm" in re.sub(r"[*?\[\]]", "", name)
+            and any(fnmatch.fnmatchcase(n, name) for n in IMP_PERMIT_NAMES)
+        ):
+            return True
+    return False
 
 
 def short_cluster(word, letter):

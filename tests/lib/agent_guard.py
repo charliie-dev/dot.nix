@@ -414,6 +414,81 @@ class Switches(Fixture):
         )
 
 
+class ImpPermit(Fixture):
+    def edit(self, tool, path):
+        output = self.hook(
+            {
+                "tool_name": tool,
+                "cwd": str(self.root),
+                "tool_input": {"file_path": path},
+            }
+        )
+        return (
+            json.loads(output)["hookSpecificOutput"]["permissionDecision"]
+            if output.strip()
+            else None
+        )
+
+    def test_any_mention_of_imp_permit_asks(self):
+        permits = "~/.local/state/agent-hooks/imp-permits"
+        self.check(
+            [
+                ("~/.config/agent-hooks/imp-permit --session s --repo /r c1", "ask"),
+                (
+                    "python3 ~/.config/agent-hooks/imp-permit --session s --repo /r c1",
+                    "ask",
+                ),
+                (
+                    (
+                        "python3 -IS ~/.config/home-manager/conf.d/agent-hooks/imp_permit.py"
+                        " --session s --repo /r c1"
+                    ),
+                    "ask",
+                ),
+                (
+                    'p=~/.config/agent-hooks/imp-permit; "$p" --session s --repo /r c1',
+                    "ask",
+                ),
+                ('p="$HOME/.config/agent-hooks/imp-permit"; $p --repo /r c1', "ask"),
+                (
+                    "echo c1 | xargs ~/.config/agent-hooks/imp-permit --session s --repo /r",
+                    "ask",
+                ),
+                ("~/.config/agent-hooks/imp-permi? --session s --repo /r c1", "ask"),
+                ("~/.config/agent-hooks/IMP-PERMIT --session s --repo /r c1", "ask"),
+                ("~/.config/agent-hooks/\"imp-\"'permit' --repo /r c1", "ask"),
+                (
+                    'cp ~/.config/agent-hooks/imp-permit "$TMPDIR/p" && "$TMPDIR/p" --repo /r c1',
+                    "ask",
+                ),
+                (
+                    (
+                        "python3 -c 'import os;open(os.path.expanduser("
+                        f'"{permits}/k.json"),"w").write("{{}}")\''
+                    ),
+                    "ask",
+                ),
+                (f"python3 - <<'EOF'\nopen('{permits}/k.json', 'w')\nEOF", "ask"),
+                # The gate itself, its tests and its log are not the permit.
+                ("python3 -B tests/lib/imp_permit_gate_test.py", None),
+                ("tail ~/.local/state/agent-hooks/imp-permit-gate.jsonl", None),
+                ("ls src/imp*.py # imp-permit", None),
+            ]
+        )
+
+    def test_edits_to_the_permits_directory_ask_in_any_case(self):
+        state = self.home / ".local/state"
+        for path in (
+            state / "agent-hooks/imp-permits/k.json",
+            state / "Agent-Hooks/imp-permits/k.json",
+            state / "agent-hooks/IMP-PERMITS/k.json",
+        ):
+            for tool in ("Write", "Edit"):
+                with self.subTest(tool=tool, path=str(path)):
+                    self.assertEqual(self.edit(tool, str(path)), "ask")
+        self.assertIsNone(self.edit("Write", str(self.home / "notes/imp-permits.md")))
+
+
 class Failures(Fixture):
     def test_missing_target_list_asks(self):
         moved = TARGETS.with_suffix(".moved")

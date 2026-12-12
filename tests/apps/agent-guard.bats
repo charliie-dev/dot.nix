@@ -49,6 +49,10 @@ check() {
   check Switches
 }
 
+@test "any mention of imp-permit or its permits directory asks" {
+  check ImpPermit
+}
+
 @test "missing targets and malformed input ask; unparseable syntax is left to Bashka" {
   check Failures
 }
