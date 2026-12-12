@@ -54,7 +54,7 @@ setup() {
   result="$output"
   run jq -e '
     .libc == "gnu" and
-    .tombi == {"exe": "tombi", "version": "latest"} and
+    .tombi == "latest" and
     .hasRegistryAlias == false
   ' <<<"$result"
   [ "$status" -eq 0 ]

@@ -107,6 +107,6 @@
   };
 
   capabilities.nvidiaGpu = with pkgs; [
-    nvtopPackages.nvidia # GPU process monitor (htop-like) for NVIDIA
+    nvtop # GPU process monitor (htop-like); covers NVIDIA and other GPU families
   ];
 }
