@@ -29,6 +29,33 @@ let
       builtins.unsafeDiscardStringContext
         host.xdg.configFile."bashka/register-hooks".source.text;
   };
+  # The native fixture runs a pinned Bashka release instead of whatever mise installed on the
+  # developer machine, so CI runners get the same binary. Linux takes the static musl build.
+  nativeAssets = {
+    aarch64-darwin = {
+      target = "aarch64-apple-darwin";
+      hash = "sha256-tKI9Q2EhKuWCpbFQK016XXhWWKm/MUKwKoSB9jj7LJ8=";
+    };
+    x86_64-darwin = {
+      target = "x86_64-apple-darwin";
+      hash = "sha256-28hDXm09rq4Vu54bPtlP7TP3P4aqIQ/32sAk2Jp7y9Q=";
+    };
+    aarch64-linux = {
+      target = "aarch64-unknown-linux-musl";
+      hash = "sha256-j+0FrgFYRkyj8+pKGuOGveThNHJH9Zxo0MeQMqJp6tc=";
+    };
+    x86_64-linux = {
+      target = "x86_64-unknown-linux-musl";
+      hash = "sha256-ZCY6uy6/yIwrVrL+pHRKwedVNoHPMgwu+lk/LBtioeY=";
+    };
+  };
+  nativeAsset = nativeAssets.${builtins.currentSystem};
+  # Flat hashes match the sha256 digests GitHub lists for each release asset.
+  nativeDownload = pkgs.fetchurl {
+    url = "https://github.com/dmtrKovalenko/bashka/releases/download/v0.12.0/bashka-${nativeAsset.target}";
+    inherit (nativeAsset) hash;
+  };
+  native = pkgs.runCommand "bashka-native" { } "install -m755 ${nativeDownload} $out";
   scripts =
     map
       (name: {
@@ -53,6 +80,10 @@ pkgs.linkFarm "bashka-hook-tests" (
     {
       name = "bash";
       path = pkgs.bash;
+    }
+    {
+      name = "bashka";
+      path = native;
     }
     {
       name = "gating.json";

@@ -2,7 +2,6 @@
 
 import collections
 import fcntl
-import hashlib
 import importlib.util
 import io
 import json
@@ -22,10 +21,8 @@ ROOT = Path(os.environ["BASHKA_TEST_ROOT"])
 BUNDLE = Path(os.environ["BASHKA_TEST_BUNDLE"])
 PYTHON = BUNDLE / "python/bin/python3"
 BASH = BUNDLE / "bash/bin/bash"
-NATIVE = Path(
-    "/Users/charles/.local/share/mise/installs/github-dmtr-kovalenko-bashka/0.12.0/bashka"
-)
-NATIVE_SHA256 = "b4a23d4361212ae582a5b1502b4d7a5d785658a9bf3142b02a8481f638fb2c9f"
+# Pinned Bashka release from tests/fixtures/bashka/module.nix; nix checks its hash.
+NATIVE = BUNDLE / "bashka"
 
 
 def load(name):
@@ -956,7 +953,6 @@ class NativeFixture(Fixture):
         self.assertTrue(
             NATIVE.is_file(), "verified native Bashka fixture binary is required"
         )
-        self.assertEqual(hashlib.sha256(NATIVE.read_bytes()).hexdigest(), NATIVE_SHA256)
         binary = Path(RUNNER.BINARY)
         binary.parent.mkdir(parents=True, exist_ok=True)
         if binary.exists() or binary.is_symlink():
