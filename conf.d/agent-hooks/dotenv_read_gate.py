@@ -54,8 +54,8 @@ Locked 面三條自身路徑：
    （`cat .e?v`、`cat .en*`）與 `{a..b}` 序列展開，屬刻意構造，threat model 不防。
 10. 借放行形狀夾帶讀取：`echo x | cat .env`、`echo $(< .env)`、`echo <(cat .env)`、`rg -g '!.env' .env.local`、
    `rg -g '.env*' x`、`grep --exclude-from=.env`、`fd -H .env -x cat`、`fd -H .env | xargs cat` → echo 的下游
-   仍須是安全 filter，`$(…)` 內子句逐一檢查，`<(` 拒絕；只移除否定排除值，其餘 .env 字樣照查；fd 帶執行旗標
-   或接非安全下游即拒絕。
+   仍須是安全 filter，`$(…)` 內子句逐一檢查，`<(` 拒絕；只移除否定排除值，而且只在該值所屬命令的那一段
+   管線移除（`fd x | grep -E . .env` 的 `-E` 屬於 grep，.env 照查）；fd 帶執行旗標或接非安全下游即拒絕。
 
 """
 
@@ -1323,16 +1323,36 @@ EXCLUSION_OPTIONS = (
 FD_EXCLUDE = re.compile(rf"(?<!\S)-E\s*{EXCLUSION_VALUE}")
 
 
-def strip_exclusion_values(clause: str) -> str:
-    """The clause without the values of exclusion options, which name what is not read."""
-    for option in EXCLUSION_OPTIONS:
-        clause = option.sub(" ", clause)
-    words = clause.split()
+# Commands whose --exclude/--exclude-dir or negated -g/--glob value names what is not read.
+EXCLUSION_OWNERS = {"grep", "egrep", "fgrep", "rg", "tar", "rsync", "fd", "fdfind"}
+
+
+def stage_command(stage: str) -> str | None:
+    words = stage.split()
     while words and (words[0] == "command" or re.match(r"^[A-Za-z_]\w*=", words[0])):
         words.pop(0)
-    if words and os.path.basename(words[0]) in ("fd", "fdfind"):
-        clause = FD_EXCLUDE.sub(" ", clause)
-    return clause
+    return os.path.basename(words[0]) if words else None
+
+
+def strip_exclusion_values(clause: str) -> str:
+    """The clause without the values of exclusion options, which name what is not read.
+
+    Each pipeline stage drops only its own command's exclusion values: fd's -E is
+    --exclude, but grep/sed/cat -E downstream is not, so a grep -E stage after fd keeps
+    its secret-file operand. A clause whose pipes cannot be split keeps everything."""
+    stages = split_top_level_pipes(clause)
+    if stages is None:
+        return clause
+    kept = []
+    for stage in stages:
+        command = stage_command(stage)
+        if command in EXCLUSION_OWNERS:
+            for option in EXCLUSION_OPTIONS:
+                stage = option.sub(" ", stage)
+        if command in ("fd", "fdfind"):
+            stage = FD_EXCLUDE.sub(" ", stage)
+        kept.append(stage)
+    return " | ".join(kept)
 
 
 def check_bash_command(command: str) -> str | None:

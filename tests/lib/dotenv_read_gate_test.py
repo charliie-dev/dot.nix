@@ -822,6 +822,14 @@ class DotenvReadGateTest(unittest.TestCase):
             "fd -H .env --exec cat {}",
             "fd -Hx cat .env",
             "fd -H .env | xargs cat",
+            # fd's -E is stripped only in fd's own stage; -E downstream is grep/sed/cat's.
+            "fd x | grep -E . .env",
+            "fd -q x | grep -E API_KEY .env",
+            "fd x | grep -E '' .env.local",
+            "fd x | sed -E p .env",
+            "fd -q x | cat -E .env",
+            # An exclusion value belongs to its own command's stage only.
+            "rg -l foo | grep --exclude=x . .env",
         )
         for command in denied + allowed:
             with self.subTest(command=command):
