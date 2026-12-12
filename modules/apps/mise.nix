@@ -29,7 +29,9 @@
         "aqua:LuaLS/lua-language-server" = "latest";
         "aqua:artempyanykh/marksman" = "latest";
         "aqua:astral-sh/ruff" = "latest";
-        "aqua:hashicorp/terraform-ls" = "latest";
+        # Pinned to the release before HCSEC-2026-64 (HashiCorp CI credentials leaked
+        # 2026-12-05); back to "latest" once HashiCorp resumes signed releases (#15).
+        "aqua:hashicorp/terraform-ls" = "0.39.1";
         "aqua:mrjosh/helm-ls" = "latest";
         "aqua:terraform-linters/tflint" = "latest";
         # shell LSP and linter; replaces bash-language-server. GitHub Release
@@ -48,7 +50,8 @@
 
         # Formatters
         "aqua:apple/pkl" = "latest"; # Pkl CLI: format, eval and analyze (hk.pkl)
-        "go:github.com/hashicorp/hcl/v2/cmd/hclfmt" = "latest"; # generic HCL (.tflint.hcl, *.tftest.hcl)
+        # generic HCL (.tflint.hcl, *.tftest.hcl). Pinned for HCSEC-2026-64 (#15), see terraform-ls.
+        "go:github.com/hashicorp/hcl/v2/cmd/hclfmt" = "2.25.0";
         "go:golang.org/x/tools/cmd/goimports" = "latest";
         "go:mvdan.cc/gofumpt" = "latest";
         "npm:fixjson" = "latest";
@@ -135,8 +138,9 @@
         "go:golang.org/x/vuln/cmd/govulncheck" = "latest"; # project-wide Go vulnerability scanner
         "npm:@rivolink/leaf" = "latest";
         # Terraform CLI for editor checks (nvim-lint terraform_validate). Projects
-        # still pin their own version in mise.toml.
-        "aqua:hashicorp/terraform" = "latest";
+        # still pin their own version in mise.toml. Pinned for HCSEC-2026-64 (#15),
+        # see terraform-ls.
+        "aqua:hashicorp/terraform" = "1.17.3";
         # Cloudflare CLI; replaces flarectl and wrangler. opentofu and
         # cf-terraforming stay pinned in home-lab's cloudflare/.mise/tasks/cf/*
         # #MISE tools headers because they are tied to the tofu state format.
