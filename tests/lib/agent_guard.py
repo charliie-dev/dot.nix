@@ -447,6 +447,10 @@ class Switches(Fixture):
                 ("exec 3> out.log", None),
                 (f"exec 3< {settings}", None),
                 ("exec 2>&1", None),
+                # tree-sitter-bash parses a bare assignment with a redirect as an error
+                # (MISSING command name): left to Bashka, which denies it
+                # (bashka_hooks Nested.test_invalid_ast).
+                (f"X=1 > {settings}", None),
             ]
         )
 
@@ -643,6 +647,8 @@ class ImpPermit(Fixture):
                 (f"find {hooks} -name 'imp-p*'", None),
                 ("cat tests/lib/imp_*.py | wc -l", None),
                 ("head -n 3 conf.d/agent-hooks/imp_*.py", None),
+                ("ls imp* 2>&1", None),
+                ("cat tests/lib/imp_*.py | sort -n | uniq -c", None),
                 # Run, sourced, copied, written or fed to something that runs it.
                 (f"{hooks}/imp*t --repo /r c1", "ask"),
                 ("python3 tests/lib/imp_*.py", "ask"),
@@ -664,6 +670,21 @@ class ImpPermit(Fixture):
                 (f"rg --pre {hooks}/imp-p????t x .", "ask"),
                 (f'for f in {hooks}/imp-p*; do "$f" --repo /r c1; done', "ask"),
                 (f"bash -c 'ls {hooks}/imp-p*'", "ask"),
+                # A substitution inside a read tool's argument runs.
+                (f"ls $({hooks}/imp-p????t --session S --repo /r c1)", "ask"),
+                (f"cat <({hooks}/imp-p????t --session S --repo /r c1)", "ask"),
+                (f'head -c0 "$(python3 {hooks}/imp-p????t --repo /r c1)"', "ask"),
+                ("wc -l `conf.d/imp-p????t --repo /r c1`", "ask"),
+                (f"wc -c ${{x:-$({hooks}/imp-p????t --repo /r c1)}}", "ask"),
+                (f"grep -q x <({hooks}/imp-p????t --repo /r c1) 2>/dev/null", "ask"),
+                # A copy through an fd or a filter that writes its own output file.
+                ("exec 3>p; cat conf.d/imp-p????t >&3", "ask"),
+                ("cat conf.d/imp-p????t | uniq - p", "ask"),
+                ("cat conf.d/imp-p????t | sort -o p", "ask"),
+                # A path-named or environment-steered tool may be the agent's own script.
+                ("./cat conf.d/imp-p????t", "ask"),
+                ("PATH=.:$PATH cat conf.d/imp-p????t", "ask"),
+                ("env PATH=. cat conf.d/imp-p????t", "ask"),
                 # A literal mention asks in a read position too.
                 ("ls ~/.local/state/agent-hooks/imp-permits/", "ask"),
                 ("rg -g 'imp-permit*' foo", "ask"),

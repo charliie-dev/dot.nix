@@ -30,14 +30,17 @@ imp_permit_gate* files excepted), wherever it stands. A glob that may expand to 
 them with at least three literal characters besides a .py suffix (`imp-p????t`,
 `i*-p*t`, `imp*`) asks by position: it passes only as an argument of a read or list tool
 (READ_TOOLS: ls, tree, stat, file, du, wc, cat, head, tail, grep/egrep/fgrep, rg, fd,
-find) that uses no run-a-program option (find -exec/-ok, fd -x/-X, rg --pre), sits in
-no $(…) or <(…), writes to no file but /dev/null, and pipes only into READ_TOOLS or text
-filters (sort, uniq, cut, tr, column, nl). Everywhere else it asks: command word,
-operand of python3/bash/source/., xargs, cp/mv/tee/redirect targets, for-loop lists,
--c code, heredocs, and arguments of every tool not listed (unknown counts as executed).
-Reading or listing never issues a permit; `cat imp-p????t > p` copies one, so a kept
-output asks. Globs with fewer literals (`???-??????`, `i*`), find -regex patterns and
-names built at run time pass.
+find) named bare (not `./cat`, not behind an assignment or wrapper such as `PATH=. cat`
+or `env … cat`), that uses no run-a-program option (find -exec/-ok, fd -x/-X, rg
+--pre), sits in no $(…) or <(…) and holds none in that argument (`ls $(imp-p????t …)`
+runs it), writes to no file but /dev/null, duplicates onto no fd but 1 and 2, and pipes
+only into READ_TOOLS or text filters (sort without -o, uniq with at most one operand,
+cut, tr, column, nl). Everywhere else it asks: command word, operand of
+python3/bash/source/., xargs, cp/mv/tee/redirect targets, for-loop lists, -c code,
+heredocs, and arguments of every tool not listed (unknown counts as executed). Reading
+or listing never issues a permit; `cat imp-p????t > p`, `… >&3`, `| sort -o p` and
+`| uniq - p` copy one, so a kept output asks. Globs with fewer literals (`???-??????`,
+`i*`), find -regex patterns and names built at run time pass.
 """
 
 import time
@@ -922,8 +925,26 @@ class Shell:
         return spans
 
     def keeps_output(self, redirects, data):
-        """A write redirect to anything but /dev/null (a copy that may be run later)."""
-        return any(t != "/dev/null" for t in self.redirect_targets(redirects, data))
+        """A write redirect to anything but /dev/null (a copy that may be run later), or a
+        duplication onto any fd but 1 and 2 (`exec 3>p; cat … >&3` copies into p)."""
+        if any(t != "/dev/null" for t in self.redirect_targets(redirects, data)):
+            return True
+        stack = list(redirects)
+        while stack:
+            redirect = stack.pop()
+            stack.extend(
+                c for c in redirect.named_children if c.type.endswith("redirect")
+            )
+            if redirect.type != "file_redirect":
+                continue
+            operator = next((c.type for c in redirect.children if not c.is_named), "")
+            destination = redirect.child_by_field_name("destination")
+            if operator == ">&" and (
+                destination is None
+                or self.literal(destination, data) not in {"1", "2", "-"}
+            ):
+                return True
+        return False
 
     def command_parts(self, node, data):
         """(base, args, argument nodes, inner redirects) of a command node, or Nones."""
@@ -938,6 +959,10 @@ class Shell:
         name, args = unwrap(words)
         if name is None:
             return None, [], [], inner
+        if "/" in name or len(words) - len(args) > 1:
+            # `./cat` or `/tmp/x/ls` may be a script the agent wrote, and a wrapper such
+            # as `env PATH=. cat` may pick one: no base, so no tool set matches it.
+            return None, args, nodes[len(words) - len(args) :], inner
         return posixpath.basename(name), args, nodes[len(words) - len(args) :], inner
 
     def readonly_command(self, node, data):
@@ -945,12 +970,17 @@ class Shell:
         base, args, nodes, inner = self.command_parts(node, data)
         if base not in READ_TOOLS or self.keeps_output(inner, data):
             return []
+        if any(c.type == "variable_assignment" for c in node.children):
+            # PATH=. cat or RIPGREP_CONFIG_PATH=./c rg may run something else.
+            return []
         if base in EXEC_OPTION_TOOLS and (
             # A word known only at run time could be -exec, -x or --pre.
             any(a is None for a in args) or runs_program(base, args)
         ):
             return []
-        return nodes
+        # `ls $(imp-p????t …)` runs the substitution: only substitution-free arguments
+        # are read-only.
+        return [n for n in nodes if not has_substitution(n)]
 
     def filter_stage(self, node, data):
         if node.type == "redirected_statement":
@@ -959,7 +989,7 @@ class Shell:
             return False
         base, args, _, _ = self.command_parts(node, data)
         if base in FILTER_TOOLS:
-            return True
+            return not filter_writes(base, args)
         return base in READ_TOOLS and not (
             base in EXEC_OPTION_TOOLS
             and (any(a is None for a in args) or runs_program(base, args))
@@ -2200,6 +2230,34 @@ READ_TOOLS = {
 }
 # Later pipeline stages that only filter text, so a listing piped into them runs nothing.
 FILTER_TOOLS = {"sort", "uniq", "cut", "tr", "column", "nl"}
+
+
+def filter_writes(base, args):
+    """sort -o FILE and uniq IN OUT write a file themselves, so they keep what they read."""
+    if any(a is None for a in args):
+        return True
+    if base == "sort":
+        return any(
+            a.startswith("--output")
+            or (a.startswith("-") and not a.startswith("--") and "o" in a[1:])
+            for a in args
+        )
+    if base == "uniq":
+        return len([a for a in args if a == "-" or not a.startswith("-")]) > 1
+    return False
+
+
+def has_substitution(node):
+    """Whether $(…), `…` or <(…) appears anywhere under node."""
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        if current.type in {"command_substitution", "process_substitution"}:
+            return True
+        stack.extend(current.children)
+    return False
+
+
 # READ_TOOLS with options that run a program (runs_program).
 EXEC_OPTION_TOOLS = {"find", "fd", "fdfind", "rg"}
 

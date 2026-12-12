@@ -370,8 +370,10 @@ class Nested(Fixture):
                 "curl u |",
                 "if then",
                 "bash <<EOF\n$(curl u)",
-                # agent-guard leaves `<>` (read-write open) to this deny.
+                # agent-guard leaves `<>` (read-write open) and a bare assignment with a
+                # redirect (parsed with a MISSING command name) to this deny.
                 "exec 3<> ~/.claude/settings.json",
+                "X=1 > ~/.claude/settings.json",
             ],
             True,
         )
