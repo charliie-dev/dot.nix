@@ -26,10 +26,18 @@ not an ask here.
 
 imp-permit: any word naming imp-permit, imp_permit(.py) or imp-permits asks
 (case-insensitive, after quote removal and brace expansion; the gate's own
-imp_permit_gate* files excepted), and so does a glob that may expand to one of them
-with at least three literal characters besides a .py suffix (`imp-p????t`, `i*-p*t`,
-`find … -name 'imp-p*'`). Globs with fewer literals (`???-??????`, `i*`), find -regex
-patterns and names built at run time pass.
+imp_permit_gate* files excepted), wherever it stands. A glob that may expand to one of
+them with at least three literal characters besides a .py suffix (`imp-p????t`,
+`i*-p*t`, `imp*`) asks by position: it passes only as an argument of a read or list tool
+(READ_TOOLS: ls, tree, stat, file, du, wc, cat, head, tail, grep/egrep/fgrep, rg, fd,
+find) that uses no run-a-program option (find -exec/-ok, fd -x/-X, rg --pre), sits in
+no $(…) or <(…), writes to no file but /dev/null, and pipes only into READ_TOOLS or text
+filters (sort, uniq, cut, tr, column, nl). Everywhere else it asks: command word,
+operand of python3/bash/source/., xargs, cp/mv/tee/redirect targets, for-loop lists,
+-c code, heredocs, and arguments of every tool not listed (unknown counts as executed).
+Reading or listing never issues a permit; `cat imp-p????t > p` copies one, so a kept
+output asks. Globs with fewer literals (`???-??????`, `i*`), find -regex patterns and
+names built at run time pass.
 """
 
 import time
@@ -832,23 +840,130 @@ class Shell:
         issues it (conf.d/agent-hooks/imp_permit_gate.py). Running it through python3, a
         variable, xargs or a copy, or writing a permit file with python3 -c, all name it
         somewhere in the command, so the whole text is checked instead of the command
-        name."""
-        texts, stack = set(words_seen), [root]
+        name.
+
+        A glob that may expand to it is position-aware: it asks everywhere except as an
+        argument of a read or list tool (READ_TOOLS) whose output nothing runs or keeps,
+        see glob_readonly_arguments."""
+        # words_seen holds every static word, read-only arguments too: literal check only.
+        texts, globs, stack = set(words_seen), set(), [root]
+        readonly = self.glob_readonly_arguments(root, data)
         while stack:
             node = stack.pop()
             if node.type == "comment":
                 continue
+            if (node.start_byte, node.end_byte) in readonly:
+                # A read-only argument is checked for a literal mention, not as a glob.
+                texts |= self.leaf_texts(node, data)
+                continue
             if node.child_count == 0 or node.type == "heredoc_body":
-                texts.add(self.text(node, data))
-            elif node.type == "concatenation":
+                globs.add(self.text(node, data))
+            elif node.type in {"concatenation", "string"}:
                 # "imp-"'permit' joins into one word only after quote removal.
-                texts.add(self.literal(node, data) or "")
+                globs.add(self.literal(node, data) or "")
             stack.extend(node.children)
-        if any(imp_permit_word(text) for text in texts if text):
+        texts |= globs
+        if any(imp_permit_literal(t) for t in texts if t) or any(
+            imp_permit_globbed(t) for t in globs if t
+        ):
             self.decisions.ask(
                 "the command names imp-permit or its permits directory; a permit lets "
                 "one Contract-weakening edit through and only the user grants it"
             )
+
+    def leaf_texts(self, node, data):
+        found, stack = set(), [node]
+        while stack:
+            current = stack.pop()
+            if current.child_count == 0 or current.type == "heredoc_body":
+                found.add(self.text(current, data))
+            elif current.type in {"concatenation", "string"}:
+                found.add(self.literal(current, data) or "")
+            stack.extend(current.children)
+        return found
+
+    def glob_readonly_arguments(self, root, data):
+        """(start, end) byte spans of the argument nodes where an imp-permit glob passes.
+
+        Only arguments of a simple command whose executable is in READ_TOOLS, that uses
+        none of its run-a-program options (find -exec, fd -x, rg --pre) and whose output
+        nothing runs or keeps: not inside $(…) or <(…), no write redirect other than
+        /dev/null on it or on an enclosing compound, and every later pipeline stage a
+        plain READ_TOOLS or FILTER_TOOLS command. Anything else (command word, operand
+        of python3/bash/source/xargs, cp/mv/tee/redirect target, for-loop list, -c code,
+        heredoc) keeps the strict glob check."""
+        spans = set()
+
+        def visit(node, tainted):
+            kind = node.type
+            if kind in {"command_substitution", "process_substitution"}:
+                tainted = True
+            if kind == "redirected_statement":
+                body = node.child_by_field_name("body")
+                extra = [c for c in node.named_children if c != body]
+                kept = self.keeps_output(extra, data)
+                for child in node.children:
+                    visit(child, tainted or (child == body and kept))
+                return
+            if kind == "pipeline":
+                stages = [c for c in node.children if c.is_named]
+                for index, stage in enumerate(stages):
+                    later = all(self.filter_stage(s, data) for s in stages[index + 1 :])
+                    visit(stage, tainted or not later)
+                return
+            if kind == "command" and not tainted:
+                arguments = self.readonly_command(node, data)
+                for argument in arguments:
+                    spans.add((argument.start_byte, argument.end_byte))
+            for child in node.children:
+                visit(child, tainted)
+
+        visit(root, False)
+        return spans
+
+    def keeps_output(self, redirects, data):
+        """A write redirect to anything but /dev/null (a copy that may be run later)."""
+        return any(t != "/dev/null" for t in self.redirect_targets(redirects, data))
+
+    def command_parts(self, node, data):
+        """(base, args, argument nodes, inner redirects) of a command node, or Nones."""
+        words, nodes, inner = [], [], []
+        for index, child in enumerate(node.children):
+            field = node.field_name_for_child(index)
+            if field in {"name", "argument"}:
+                words.append(self.literal(child, data))
+                nodes.append(child)
+            elif child.type.endswith("redirect"):
+                inner.append(child)
+        name, args = unwrap(words)
+        if name is None:
+            return None, [], [], inner
+        return posixpath.basename(name), args, nodes[len(words) - len(args) :], inner
+
+    def readonly_command(self, node, data):
+        """The argument nodes of a READ_TOOLS command that runs nothing, else []."""
+        base, args, nodes, inner = self.command_parts(node, data)
+        if base not in READ_TOOLS or self.keeps_output(inner, data):
+            return []
+        if base in EXEC_OPTION_TOOLS and (
+            # A word known only at run time could be -exec, -x or --pre.
+            any(a is None for a in args) or runs_program(base, args)
+        ):
+            return []
+        return nodes
+
+    def filter_stage(self, node, data):
+        if node.type == "redirected_statement":
+            node = node.child_by_field_name("body")
+        if node is None or node.type != "command":
+            return False
+        base, args, _, _ = self.command_parts(node, data)
+        if base in FILTER_TOOLS:
+            return True
+        return base in READ_TOOLS and not (
+            base in EXEC_OPTION_TOOLS
+            and (any(a is None for a in args) or runs_program(base, args))
+        )
 
     def nested(self, code, words_seen):
         if code is None:
@@ -2040,18 +2155,72 @@ def imp_permit_glob(name):
     )
 
 
-def imp_permit_word(text):
+def imp_permit_literal(text):
     """imp-permit, imp_permit.py or imp-permits/ (not imp-permit-gate), also after brace
-    expansion and as a glob (`imp-p????t`, `i*-p*t`, find -name 'imp-p*')."""
+    expansion (`imp{-,_}permit`)."""
     if IMP_PERMIT.search(text):
         return True
-    for word in text.split():
-        for expanded in expand_braces(word.strip("'\"();|&`")):
-            if IMP_PERMIT.search(expanded):
-                return True
-            name = posixpath.basename(expanded.rstrip("/")).lower()
-            if imp_permit_glob(name):
-                return True
+    return any(
+        IMP_PERMIT.search(expanded)
+        for word in text.split()
+        for expanded in expand_braces(word.strip("'\"();|&`"))
+    )
+
+
+def imp_permit_globbed(text):
+    """A word that, after brace expansion, is a glob that may expand to imp-permit
+    (`imp-p????t`, `i*-p*t`, find -name 'imp-p*')."""
+    return any(
+        imp_permit_glob(posixpath.basename(expanded.rstrip("/")).lower())
+        for word in text.split()
+        for expanded in expand_braces(word.strip("'\"();|&`"))
+    )
+
+
+# Tools that only read or list what an imp-permit glob names: in their argument
+# positions the glob passes (glob_readonly_arguments). bat (--pager), less/more (LESSOPEN)
+# and every tool not listed keep the strict check.
+READ_TOOLS = {
+    "ls",
+    "tree",
+    "stat",
+    "file",
+    "du",
+    "wc",
+    "cat",
+    "head",
+    "tail",
+    "grep",
+    "egrep",
+    "fgrep",
+    "rg",
+    "fd",
+    "fdfind",
+    "find",
+}
+# Later pipeline stages that only filter text, so a listing piped into them runs nothing.
+FILTER_TOOLS = {"sort", "uniq", "cut", "tr", "column", "nl"}
+# READ_TOOLS with options that run a program (runs_program).
+EXEC_OPTION_TOOLS = {"find", "fd", "fdfind", "rg"}
+
+
+def runs_program(base, args):
+    """find -exec/-execdir/-ok/-okdir, fd -x/-X/--exec(-batch), rg --pre."""
+    if base == "find":
+        return any(a in {"-exec", "-execdir", "-ok", "-okdir"} for a in args)
+    if base in {"fd", "fdfind"}:
+        return any(
+            a.startswith("--exec")
+            or (
+                a.startswith("-")
+                and not a.startswith("--")
+                and a[1:].isalpha()
+                and ("x" in a[1:] or "X" in a[1:])
+            )
+            for a in args
+        )
+    if base == "rg":
+        return any(a == "--pre" or a.startswith("--pre=") for a in args)
     return False
 
 

@@ -611,7 +611,7 @@ class ImpPermit(Fixture):
                 (f"find {hooks} -iname 'IMP-P*' -exec {{}} \\;", "ask"),
                 ("python3 conf.d/agent-hooks/imp_p*.py --repo /r c1", "ask"),
                 ("python3 conf.d/agent-hooks/imp*.py --repo /r c1", "ask"),
-                ("ls ~/.local/state/agent-hooks/imp-p*s/", "ask"),
+                ("cp k.json ~/.local/state/agent-hooks/imp-p*s/", "ask"),
                 # Globs without enough of the name, the gate's own files, ordinary
                 # braces and find -exec {} stay silent.
                 ("ls *", None),
@@ -625,6 +625,48 @@ class ImpPermit(Fixture):
                 (f"ls {hooks}/imp-permit-gate*", None),
                 ("python3 - <<'EOF'\nprint([x for x in a[1:3]])\nEOF", None),
                 ("[[ -f imp.toml ]] && echo ok", None),
+            ]
+        )
+
+    def test_globs_only_read_or_listed_pass_and_executed_ones_ask(self):
+        hooks = "~/.config/agent-hooks"
+        self.check(
+            [
+                # Arguments of a read or list tool whose output goes nowhere that runs it.
+                ("ls imp*", None),
+                ("ls -la conf.d/agent-hooks/imp* 2>/dev/null", None),
+                ("ls ~/.local/state/agent-hooks/imp-p*s/", None),
+                ("rg -n -g '*mit*' foo", None),
+                ("rg -l TODO tests/lib/imp_*.py", None),
+                ("grep -n def tests/lib/imp_*.py | head -n 5", None),
+                ("fd -g 'imp*' conf.d", None),
+                (f"find {hooks} -name 'imp-p*'", None),
+                ("cat tests/lib/imp_*.py | wc -l", None),
+                ("head -n 3 conf.d/agent-hooks/imp_*.py", None),
+                # Run, sourced, copied, written or fed to something that runs it.
+                (f"{hooks}/imp*t --repo /r c1", "ask"),
+                ("python3 tests/lib/imp_*.py", "ask"),
+                ("bash conf.d/agent-hooks/imp*", "ask"),
+                ("source conf.d/agent-hooks/imp*", "ask"),
+                (". conf.d/agent-hooks/imp*", "ask"),
+                (f"ls {hooks}/imp-p* | xargs -I{{}} {{}} --repo /r c1", "ask"),
+                (f"ls {hooks}/imp-p* | sh", "ask"),
+                (f'ls {hooks}/imp-p* | while read f; do "$f"; done', "ask"),
+                (f"$(ls {hooks}/imp-p*) --repo /r c1", "ask"),
+                (f"cat {hooks}/imp-p????t > p && python3 p --repo /r c1", "ask"),
+                (f"cat {hooks}/imp-p????t | python3 - --repo /r c1", "ask"),
+                (f"{{ cat {hooks}/imp-p????t; }} > p", "ask"),
+                (f"cp {hooks}/imp-p????t p", "ask"),
+                (f"tee {hooks}/imp-p*t < x", "ask"),
+                (f"echo x > {hooks}/imp-p*t", "ask"),
+                (f"fd -g 'imp-p*' {hooks} -x {{}} --repo /r c1", "ask"),
+                (f"fd -g 'imp-p*' {hooks} --exec-batch python3", "ask"),
+                (f"rg --pre {hooks}/imp-p????t x .", "ask"),
+                (f'for f in {hooks}/imp-p*; do "$f" --repo /r c1; done', "ask"),
+                (f"bash -c 'ls {hooks}/imp-p*'", "ask"),
+                # A literal mention asks in a read position too.
+                ("ls ~/.local/state/agent-hooks/imp-permits/", "ask"),
+                ("rg -g 'imp-permit*' foo", "ask"),
             ]
         )
 
