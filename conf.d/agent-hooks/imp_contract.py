@@ -54,9 +54,10 @@ Locked 面三路徑：
 8. 在 docs/contract/ 放一個空的或亂寫的 .git → 只有 git 會認的 repo 頂層（.git/HEAD，或 gitdir:
    指向有 HEAD 的目錄）才停。寫一個指向真 gitdir 的 .git 檔仍能讓搜尋停下：提示型只防誠實的
    agent，用 Write／Edit 建這種檔時 imp-permit-gate 會 ask。
-9. 用大小寫不同的拼法（docs/Contract/c1.md、.IMP.TOML）改 Contract → contract_rel 以 dev/inode
-   比對，照樣跑 imp:check 並用磁碟真名給 imp:blast。受管程式檔換拼法時 imp:covers 的 glob
-   可能對不上，不承諾。
+9. 用別的拼法改 Contract → _edited_path 先照工具的解析方式正規化（展開開頭的 `~`／`~/`、相對路徑
+   接 payload cwd、純字面 normpath），`c1.md/.`、`nope/../c1.md`、`~/../<repo>/...` 都落到同一個路徑；
+   大小寫不同（docs/Contract/c1.md、.IMP.TOML）由 contract_rel 以 dev/inode 比對，照樣跑 imp:check
+   並用磁碟真名給 imp:blast。受管程式檔換大小寫時 imp:covers 的 glob 可能對不上，不承諾。
 """
 
 from __future__ import annotations
@@ -310,7 +311,14 @@ def _edited_path(payload: dict) -> str | None:
     p = ti.get("file_path") or ti.get("notebook_path")
     if not isinstance(p, str) or not p:
         return None
-    return p if os.path.isabs(p) else os.path.join(payload.get("cwd") or os.getcwd(), p)
+    # 跟 imp-permit-gate 的 tool_path 同一套：工具怎麼解析就怎麼解析（展開開頭的 ~／~/、
+    # 相對路徑接 payload cwd、純字面 normpath，不先 stat），c1.md/. 與 nope/../c1.md 才認得出來。
+    if p == "~" or p.startswith("~/"):
+        p = os.path.expanduser("~") + p[1:]
+    cwd = payload.get("cwd")
+    return os.path.normpath(
+        os.path.join(cwd if isinstance(cwd, str) and cwd else os.getcwd(), p)
+    )
 
 
 def _covering(root: Path, path: str) -> list[dict] | None:
