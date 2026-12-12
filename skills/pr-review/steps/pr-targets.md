@@ -74,8 +74,12 @@ JSON
 
 For each target in the preparation state (`checkout`, `review_root`, `head`):
 
-1. If `review_root` already exists (an earlier run's leftover at this run's path), remove it with
-   `remove-worktree` and this run's `preparation_path` (`steps/cleanup.md`); stop if that refuses.
+1. If `review_root` already exists (an earlier run's leftover at this run's path, possibly one the
+   user asked to keep), remove it with `remove-worktree` and this run's `preparation_path`
+   (`steps/cleanup.md`); stop if that refuses. `REMOVE_DIRTY` means the user has uncommitted
+   edits, untracked files or local commits there: list `dirty_paths` / `unreachable_head`, stop
+   the run and ask the user to keep it (this review cannot reuse that path) or clean it up
+   themselves, then rerun. Never retry, force, or remove it any other way.
 2. Its own call: `git -C <checkout> worktree add --detach <review_root> <head>` (Network git
    rule; it writes `<checkout>/.git`, so it may need the unsandboxed rerun).
 3. `git -C <review_root> rev-parse HEAD` must equal `head`.

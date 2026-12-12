@@ -452,6 +452,50 @@ class RemoveWorktreeTest(TargetsBase):
         self.assertEqual((code, result["status"]), (0, "OK"), result)
         self.assertFalse(root.exists())
 
+    def kept_review_root(self):
+        """A second review of PR 11 whose review_root is a worktree the user kept from the first."""
+        prepared = self.prepare(self.pr_payload())
+        root = Path(prepared["targets"][0]["review_root"])
+        git(self.repo, "worktree", "add", "-q", "--detach", str(root), self.c)
+        return root, prepared["preparation_path"]
+
+    def assert_refused_dirty(self, root, path, expected):
+        code, result = self.remove(root, preparation_path=path)
+        self.assertEqual((code, result["status"]), (1, "REFUSED"), result)
+        self.assertEqual(result["reason_codes"], ["REMOVE_DIRTY"])
+        self.assertFalse(result["removed"])
+        self.assertTrue(root.exists())
+        for item in expected:
+            self.assertIn(item, result["dirty_paths"])
+        return result
+
+    def test_refuses_a_kept_worktree_with_an_uncommitted_tracked_edit(self):
+        root, path = self.kept_review_root()
+        (root / "src/c.ts").write_text("user edit\n")
+        self.assert_refused_dirty(root, path, ["src/c.ts"])
+        self.assertEqual((root / "src/c.ts").read_text(), "user edit\n")
+
+    def test_refuses_a_kept_worktree_with_an_untracked_file(self):
+        root, path = self.kept_review_root()
+        (root / "notes").mkdir()
+        (root / "notes/todo.md").write_text("draft\n")
+        self.assert_refused_dirty(root, path, ["notes/todo.md"])
+        self.assertTrue((root / "notes/todo.md").exists())
+
+    def test_refuses_a_kept_worktree_whose_head_no_ref_reaches(self):
+        root, path = self.kept_review_root()
+        mine = commit(root, "src/c.ts", "committed in the kept worktree\n")
+        result = self.assert_refused_dirty(root, path, [])
+        self.assertEqual(result["dirty_paths"], [])
+        self.assertEqual(result["unreachable_head"], mine)
+        self.assertEqual(git(root, "rev-parse", "HEAD"), mine)
+
+    def test_removes_a_clean_detached_worktree_at_the_pr_head(self):
+        root, path = self.kept_review_root()
+        code, result = self.remove(root, preparation_path=path)
+        self.assertEqual((code, result["status"]), (0, "OK"), result)
+        self.assertFalse(root.exists())
+
     def test_refuses_a_worktree_this_run_did_not_record(self):
         prepared = self.prepare(self.pr_payload())
         stray = self.add_worktree(".worktrees/review-pr-99")

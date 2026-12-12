@@ -1862,9 +1862,49 @@ def worktree_listing(repo):
     return worktrees
 
 
+DIRTY_PATHS_SHOWN = 50
+
+
+def unsaved_work(repo, review_root):
+    """What `git worktree remove --force` would destroy in review_root, or None when nothing.
+
+    Returns (paths, unreachable_head): uncommitted tracked edits and untracked files (ignored
+    files excluded, so dependencies a reviewer installed do not count), and HEAD when no ref
+    contains it (commits made in the detached worktree). A git failure counts as unsaved work.
+    """
+    status = git(
+        review_root,
+        "--no-optional-locks",
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+    )
+    head = git_ok(review_root, "rev-parse", "--verify", "HEAD^{commit}")
+    if status.returncode != 0 or not head:
+        return ["<git status or HEAD unreadable>"], head
+    paths, entries = [], status.stdout.split("\0")
+    index = 0
+    while index < len(entries):
+        entry = entries[index]
+        index += 1
+        if len(entry) < 4:
+            continue
+        paths.append(entry[3:])
+        if entry[0] in "RC":
+            index += 1  # -z puts a rename or copy's source path in the next field
+    containing = git(repo, "for-each-ref", "--contains", head, "--format=%(refname)")
+    reachable = containing.returncode == 0 and containing.stdout.strip()
+    unreachable = None if reachable else head
+    if not paths and not unreachable:
+        return None
+    return paths, unreachable
+
+
 def remove_worktree(payload):
     """Remove a review worktree, but only <repo>/.worktrees/review-pr-*[/<slug>] registered to repo,
-    detached (review worktrees are always added with --detach) and recorded by the run's state."""
+    detached (review worktrees are always added with --detach), recorded by the run's state and
+    holding no unsaved work (a kept worktree the user edited or committed in is never forced)."""
     repo_value = payload.get("repo")
     root_value = payload.get("review_root")
     if not repo_value or not root_value or not payload.get("preparation_path"):
@@ -1940,6 +1980,21 @@ def remove_worktree(payload):
             "REMOVE_NOT_RECORDED",
             "review_root is not a worktree this run created",
         )
+    unsaved = unsaved_work(repo, review_root)
+    if unsaved:
+        paths, unreachable = unsaved
+        refused = refuse_removal(
+            review_root,
+            "REMOVE_DIRTY",
+            "review_root holds uncommitted changes or commits no ref reaches; "
+            "ask the user, never force",
+        )
+        refused.update(
+            dirty_paths=paths[:DIRTY_PATHS_SHOWN],
+            dirty_count=len(paths),
+            unreachable_head=unreachable,
+        )
+        return refused
     proc = git(repo, "worktree", "remove", "--force", str(review_root))
     if proc.returncode != 0:
         return {
