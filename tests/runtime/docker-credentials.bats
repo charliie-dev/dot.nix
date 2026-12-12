@@ -406,6 +406,12 @@ JSON
 }
 
 @test "public-only expired revoked disabled duplicate and malformed key states fail closed" {
+  # The Linux build puts its own gnupg ahead of PATH, so the gpg stub below never runs there and
+  # real gpg bootstraps a fresh key. The key-state parsing is platform-independent Python, which
+  # the Darwin job (no bundled gnupg) checks.
+  if grep -q -- '-gnupg-[^/]*/bin' "$PROGRAM"; then
+    skip "this build bundles gnupg ahead of the gpg fixture"
+  fi
   cat > "$FIXTURE_BIN/gpg" <<'SH'
 #!/bin/sh
 set -eu
