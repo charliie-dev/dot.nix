@@ -124,8 +124,8 @@ rex.bind("cmd+s>d", "popup", { command = { "lazydocker" } })
 rex.bind("cmd+s>y", "popup", { command = { "yazi" } })
 
 -- Claude Code API 錯誤自動續跑:agent-hooks 的 api-error-auto-continue 在 StopFailure 判斷
--- 錯誤可重試後,以 `rex do agent_auto_continue -b <該 pane>` 呼叫;正常結束一輪後以
--- agent_auto_continue_reset 歸零。何時送、送什麼、最多幾次都在這裡設定,hook 只判斷錯誤類型。
+-- 錯誤可重試後,以 `rex do agent_auto_continue -b <該 pane> session=<Claude Code session>` 呼叫;
+-- 該 session 正常結束一輪後以 agent_auto_continue_reset 歸零。何時送、送什麼、最多幾次都在這裡設定,hook 只判斷錯誤類型。
 local auto_continue = {
 	enabled = true,
 	-- 送進 Claude Code 輸入框的文字,後面自動加 Enter
@@ -136,10 +136,18 @@ local auto_continue = {
 	overload_delay = 15,
 	-- 上游 429:hook 依錯誤訊息算出可重試的時間,這裡是上限(秒)
 	rate_limit_max_delay = 960,
-	-- 連續自動續跑的上限;每個 pane 分開計,正常結束一輪或 config reload 後歸零
+	-- 連續自動續跑的上限;每個 Claude Code session 分開計(沒給 session 時以 pane 計),
+	-- 該 session 正常結束一輪或 config reload 後歸零
 	max_consecutive = 2,
 }
 local auto_continue_count = {}
+
+local function count_key(ctx, args)
+	if type(args.session) == "string" and args.session ~= "" then
+		return "session:" .. args.session
+	end
+	return ctx.block_id
+end
 
 -- 該 pane 的 Claude Code 是否正在工作或等使用者回應;是的話就不打字。
 local function agent_busy(session_id, block_id)
@@ -161,8 +169,8 @@ end
 rex.action({
 	name = "agent_auto_continue",
 	title = "Claude Code: Schedule Continue After API Error",
-	description = "Count one automatic continue for this pane and return how many seconds to wait, at most max_consecutive times in a row.",
-	args = { kind = "string?", delay = "number?" },
+	description = "Count one automatic continue for this Claude Code session and return how many seconds to wait, at most max_consecutive times in a row.",
+	args = { kind = "string?", delay = "number?", session = "string?" },
 	run = function(ctx, args)
 		if not auto_continue.enabled then
 			return { action = "disabled" }
@@ -171,11 +179,12 @@ rex.action({
 		if block == nil or ctx.session_id == nil then
 			return { action = "no_block" }
 		end
-		local count = auto_continue_count[block] or 0
+		local key = count_key(ctx, args)
+		local count = auto_continue_count[key] or 0
 		if count >= auto_continue.max_consecutive then
 			return { action = "cap_reached", count = count }
 		end
-		auto_continue_count[block] = count + 1
+		auto_continue_count[key] = count + 1
 		local delay = auto_continue.delay
 		if args.kind == "rate_limit" then
 			delay = math.min(math.max(tonumber(args.delay) or 30, delay), auto_continue.rate_limit_max_delay)
@@ -214,9 +223,10 @@ rex.action({
 rex.action({
 	name = "agent_auto_continue_reset",
 	title = "Claude Code: Reset Auto-Continue Count",
-	run = function(ctx)
+	args = { session = "string?" },
+	run = function(ctx, args)
 		if ctx.block_id ~= nil then
-			auto_continue_count[ctx.block_id] = nil
+			auto_continue_count[count_key(ctx, args)] = nil
 		end
 		return { action = "reset" }
 	end,

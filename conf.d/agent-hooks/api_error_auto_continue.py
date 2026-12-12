@@ -5,12 +5,15 @@
 
 - failure（StopFailure）：錯誤可重試（server_error、overloaded、串流中斷、中繼站串流開始後才回的
   暫時性過載、上游 429）時，以
-  `rex do agent_auto_continue -b $REX_BLOCK kind=… delay=…` 交給 Rex。送什麼文字、等幾秒、
-  連續上限與開關都在 home-manager 的 Rex 設定（modules/apps/rex/init.lua）；本檔只判斷錯誤類型，
-  429 時從錯誤訊息的「not asked again before HH:MM」算出要等幾秒。
+  `rex do agent_auto_continue -b $REX_BLOCK kind=… session=… delay=…` 交給 Rex。送什麼文字、
+  等幾秒、連續上限（每個 Claude Code session 分開計）與開關都在 home-manager 的 Rex 設定
+  （modules/apps/rex/init.lua）；本檔只判斷錯誤類型，429 時從錯誤訊息的
+  「not asked again before HH:MM」算出要等幾秒。
   Rex 回 scheduled 與秒數後，背景程序（--send）等完再呼叫 agent_auto_continue_send：
   init.lua 的 action 沒有計時器（rex.after 只在 rex do 腳本裡有）。
-- stop（Stop）：本 session 先前觸發過續跑時，呼叫 agent_auto_continue_reset 讓 Rex 歸零計數。
+  Rex 回 cap_reached 時也寫 marker，讓這個 session 下一次正常結束時歸零。
+- stop（Stop）：本 session 先前觸發過續跑或撞到上限時，呼叫 agent_auto_continue_reset 讓 Rex
+  歸零這個 session 的計數。
 
 0. Threat model：提示型自動化，判不出來就什麼都不做（不打字）。
 - 明文不承諾：只認上面五種錯誤（暫時性過載只認 error=unknown、以 `API Error:` 開頭且含
@@ -229,16 +232,18 @@ def on_failure(payload: dict) -> None:
     if not interactive(str(payload.get("transcript_path") or "")):
         log({**base, "action": "not_interactive"})
         return
-    pairs = [f"kind={kind}"]
+    pairs = [f"kind={kind}", f"session={session}"]
     if kind == "rate_limit":
         pairs.append(
             f"delay={rate_limit_delay(payload.get('last_assistant_message') or '')}"
         )
     result = rex_do(block, "agent_auto_continue", *pairs)
-    if result.get("action") == "scheduled":
+    if result.get("action") in ("scheduled", "cap_reached"):
+        # A capped session needs the marker too, so its next normal Stop resets the count.
         m = marker(session)
         m.parent.mkdir(parents=True, exist_ok=True)
         m.write_text(block, encoding="utf-8")
+    if result.get("action") == "scheduled":
         delay = result.get("delay")
         delay = delay if isinstance(delay, (int, float)) and 0 <= delay <= 3600 else 3
         # Rex actions in init.lua have no timer, so a detached child waits, then asks Rex to send.
@@ -290,7 +295,7 @@ def on_stop(payload: dict) -> None:
                 "event": "reset",
                 "session": session,
                 "block": block,
-                **rex_do(block, "agent_auto_continue_reset"),
+                **rex_do(block, "agent_auto_continue_reset", f"session={session}"),
             }
         )
 

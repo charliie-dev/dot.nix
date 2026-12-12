@@ -252,15 +252,35 @@ class Hook(unittest.TestCase):
         self.failure("overloaded", transcript=str(transcript))
         self.assertEqual(len(self.actions("agent_auto_continue")), 1)
 
-    # ---- boundary: the cap lives in Rex; a capped answer leaves no reset marker ------------
+    # ---- boundary: the cap lives in Rex and counts per session; a capped session still resets --
 
-    def test_cap_reached_leaves_no_marker(self):
+    def test_cap_reached_leaves_a_marker_so_stop_resets_the_session(self):
         self.spec(
-            {"agent_auto_continue": {"result": {"action": "cap_reached", "count": 2}}}
+            {
+                "agent_auto_continue": {
+                    "result": {"action": "cap_reached", "count": 2}
+                },
+                "agent_auto_continue_reset": {"result": {"action": "reset"}},
+            }
         )
         self.failure("overloaded")
         self.run_hook("stop", {"session_id": "s1"})
-        self.assertEqual([c[1] for c in self.calls()], ["agent_auto_continue"])
+        self.assertEqual(
+            [c[1] for c in self.calls()],
+            ["agent_auto_continue", "agent_auto_continue_reset"],
+        )
+        self.assertIn("session=s1", self.calls()[-1])
+
+    def test_rex_counts_and_resets_per_session(self):
+        self.failure("overloaded", session="sess-a")
+        self.assertTrue(self.wait_until_row("send", "sent"))
+        self.run_hook("stop", {"session_id": "sess-a"})
+        schedule, reset = (
+            self.calls()[0],
+            next(c for c in self.calls() if c[1] == "agent_auto_continue_reset"),
+        )
+        self.assertIn("session=sess-a", schedule)
+        self.assertIn("session=sess-a", reset)
 
     def test_rate_limit_delay_from_the_message(self):
         now = datetime(2026, 12, 2, 2, 0, tzinfo=UTC)  # 10:00 at UTC+8
