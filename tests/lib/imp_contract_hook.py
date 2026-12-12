@@ -113,15 +113,16 @@ class HookTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout) if r.stdout.strip() else None
 
-    def edit(self, mode, path, session="s1", tool="Edit"):
+    def edit(self, mode, path, session="s1", tool="Edit", cwd=None, env=None):
         return self.hook(
             mode,
             {
                 "session_id": session,
                 "tool_name": tool,
                 "tool_input": {"file_path": str(path)},
-                "cwd": str(self.repo),
+                "cwd": str(cwd or self.repo),
             },
+            env,
         )
 
     def stop(self, session="s1", env=None):
@@ -482,6 +483,44 @@ class HookTest(unittest.TestCase):
         ]
         self.assertTrue(blasts)
         self.assertEqual({tuple(b) for b in blasts}, {("docs/contract/c1.md",)})
+
+    def test_lexical_spellings_of_a_contract_still_run_check(self):
+        # Write/Edit resolve these lexically to c1.md / .imp.toml (verified with the real tools).
+        self.spec({"imp:covers": {"stdout": "[]"}, "imp:check": {}})
+        c, r = str(self.repo / "docs" / "contract" / "c1.md"), str(self.repo)
+        forms = [
+            c + "/",
+            c + "/.",
+            c + "/../c1.md",
+            r + "/docs/contract/nope/../c1.md",
+            "docs/contract/nope/../c1.md",  # relative to cwd
+            r + "/nope/../.imp.toml",
+            r + "/.imp.toml/.",
+        ]
+        for i, p in enumerate(forms):
+            with self.subTest(p):
+                before = self.calls().count("imp:check")
+                self.edit("pending", p, session=f"l{i}")
+                self.assertEqual(self.calls().count("imp:check"), before + 1)
+
+    def test_tilde_paths_expand_with_home_not_cwd(self):
+        home, elsewhere = self.tmp / "home", self.tmp / "elsewhere"
+        home.mkdir()
+        elsewhere.mkdir()
+        env = {"HOME": str(home)}
+        out = self.edit("preflight", "~/../repo/src/a.py", cwd=elsewhere, env=env)
+        self.assertIsNotNone(out)
+        self.assertIn("`c1`", out["hookSpecificOutput"]["additionalContext"])
+        self.spec({"imp:covers": {"stdout": "[]"}, "imp:check": {}})
+        before = self.calls().count("imp:check")
+        self.edit(
+            "pending",
+            "~/../repo/docs/contract/c1.md",
+            session="t",
+            cwd=elsewhere,
+            env=env,
+        )
+        self.assertEqual(self.calls().count("imp:check"), before + 1)
 
     def test_control_and_bidi_characters_are_stripped(self):
         evil = {**C1, "title": "ok\x1b[31m\u202eevil\u2066"}

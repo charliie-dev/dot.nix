@@ -83,7 +83,7 @@ class GateTest(unittest.TestCase):
         )
         return r
 
-    def gate(self, tool="Edit", path=None, session="s1", env=None, **ti):
+    def gate(self, tool="Edit", path=None, session="s1", env=None, cwd=None, **ti):
         ti.setdefault("file_path", str(path or self.contract))
         if tool == "Edit":
             ti.setdefault("old_string", "tests: [a, b]")
@@ -92,7 +92,7 @@ class GateTest(unittest.TestCase):
             "session_id": session,
             "tool_name": tool,
             "tool_input": ti,
-            "cwd": str(self.repo),
+            "cwd": str(cwd or self.repo),
         }
         r = self.run_py(GATE, stdin=json.dumps(payload), env=env)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -250,6 +250,76 @@ class GateTest(unittest.TestCase):
         # The permit issued from the printed command is the one the gate takes.
         self.permit()
         self.assertEqual(self.gate(path=alias)["permissionDecision"], "allow")
+
+    def test_spellings_the_tools_resolve_lexically_are_judged(self):
+        # Write/Edit normalise file_path lexically (verified with the real tools), so these all
+        # write c1.md / .imp.toml even though the kernel rejects them as given.
+        c, r = str(self.contract), str(self.repo)
+        contract_forms = [
+            c + "/",
+            c + "/.",
+            c + "/../c1.md",
+            r + "/docs/contract/nope/../c1.md",
+            "docs/contract/nope/../c1.md",  # relative to cwd
+            "./docs//contract/./c1.md",
+        ]
+        writes = {"Write": {"content": "---\nid: c1\ntests: []\n---\n"}, "Edit": {}}
+        for p in contract_forms:
+            for tool, kw in writes.items():
+                with self.subTest(tool=tool, path=p):
+                    n = len(self.calls())
+                    out = self.gate(tool, path=p, **kw)
+                    self.assertIsNotNone(out, "allowed without asking imp:weakens")
+                    self.assertEqual(out["permissionDecision"], "deny")
+                    self.assertEqual(len(self.calls()), n + 1)
+                    self.assertEqual(self.calls()[-1]["argv"][3], "docs/contract/c1.md")
+        self.spec(weakens("approvals lowered"))
+        toml_edit = {"old_string": "approvals = 0", "new_string": "approvals = 1"}
+        for p in (r + "/nope/../.imp.toml", r + "/.imp.toml/.", ".imp.toml/"):
+            for tool, kw in (("Write", {"content": ""}), ("Edit", toml_edit)):
+                with self.subTest(tool=tool, path=p):
+                    out = self.gate(tool, path=p, **kw)
+                    self.assertIsNotNone(out, "allowed without asking imp:weakens")
+                    self.assertEqual(out["permissionDecision"], "deny")
+                    self.assertEqual(self.calls()[-1]["argv"][3], ".imp.toml")
+        for p in (r + "/docs/nope/../.imp.toml/.", r + "/src/x/../.git/"):
+            with self.subTest(path=p):
+                self.assertEqual(
+                    self.gate("Write", path=p, content="")["permissionDecision"], "ask"
+                )
+        # A path that only looks like it climbs into docs/contract is left alone.
+        n = len(self.calls())
+        self.assertIsNone(
+            self.gate("Write", path=r + "/docs/contract/../../src/a.py", content="")
+        )
+        self.assertEqual(len(self.calls()), n)
+
+    def test_tilde_is_expanded_with_home_not_joined_to_cwd(self):
+        home, elsewhere = self.tmp / "home", self.tmp / "elsewhere"
+        home.mkdir()
+        elsewhere.mkdir()
+        env = {"HOME": str(home)}
+        out = self.gate(path="~/../repo/docs/contract/c1.md", cwd=elsewhere, env=env)
+        self.assertIsNotNone(out, "allowed without asking imp:weakens")
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertEqual(self.calls()[-1]["argv"][3], "docs/contract/c1.md")
+        self.assertEqual(self.calls()[-1]["cwd"], str(self.repo))
+        for p in ("~/../repo/docs/contract/.git", "~/../repo/src/.imp.toml"):
+            with self.subTest(path=p):
+                out = self.gate("Write", path=p, content="", cwd=elsewhere, env=env)
+                self.assertIsNotNone(out, "nested scope marker written without ask")
+                self.assertEqual(out["permissionDecision"], "ask")
+        # `~` on its own, and `~name` (not expanded by the tools) stays relative to cwd.
+        (home / ".imp.toml").write_text("approvals = 0\n")
+        self.spec(weakens("approvals lowered"))
+        out = self.gate("Write", path="~/.imp.toml", content="", cwd=elsewhere, env=env)
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn(f"--repo {home} .imp.toml", out["permissionDecisionReason"])
+        n = len(self.calls())
+        self.assertIsNone(
+            self.gate("Write", path="~x/.imp.toml", content="", cwd=elsewhere, env=env)
+        )
+        self.assertEqual(len(self.calls()), n)
 
     def test_nested_imp_toml_does_not_shrink_the_scope(self):
         nested = self.repo / "docs" / ".imp.toml"
