@@ -17,7 +17,12 @@ Explicitly not promised:
 - Script detection is string matching on common entries (`node x.js`, `python3 x.py`); it does not parse
   shell semantics. Only the first layer is read; imports are listed, not followed.
 - The reader sees files as they were when the hook ran; a file changed between the dialog and the run is not re-read.
-- Secret masking is pattern-based; an unusual secret shape can still reach the model.
+- Secret masking is pattern-based; an unusual secret shape can still reach the model. Covered before the prompt
+  and the log line are built: tool_input string fields whose key names a secret (password, api_key, token,
+  client_secret, authorization, cookie ... at any depth, so MCP JSON inputs too); in every string, URL
+  userinfo, `key=value`/`key: value`/`"key": "value"`, `--password v`, `-u user:pass`, Bearer/Basic/Digest
+  credentials and sk-/ghp_-style tokens. Not covered: a secret under an innocent key or flag name (`-p x`,
+  `{"value": "..."}`), or one split across words.
 - It only covers asks raised by the wrapped hook, not `permissions.ask` rules or other hooks.
 
 Recovery: `touch ~/.local/state/agent-hooks/ask-explainer.disabled` passes every decision through unread, or
@@ -92,18 +97,65 @@ def find_imports(text):
     return seen
 
 
+SECRET_KEY = (
+    r"(?:pass(?:word|wd|phrase)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key"
+    r"|credential|authorization|auth(?!or)|cookie|session[_-]?id)"
+)
+
+
 def mask_secrets(text):
     import re
 
     text = re.sub(r"(\w+://)[^\s/:@'\"]+:[^\s/@'\"]+@", r"\1***:***@", text)
+    # Before the key=value pass, which would stop at the scheme word.
+    text = re.sub(r"\b((?:Bearer|Basic|Digest)\s+)[\w.~+/-]+=*", r"\1***", text)
+    value = r"(?:(['\"])(?:\\.|(?!\2).)*\2|[^\s'\",;&|)}]+)"
+
+    def keep_quotes(m):
+        return m.group(1) + (f"{m.group(2)}***{m.group(2)}" if m.group(2) else "***")
+
+    # "password": "a b", 'token' = 'x', password=x, --password=x, PASSWORD: x
     text = re.sub(
-        r"((?:pass(?:word)?|pwd|secret|token|api[_-]?key|access[_-]?key)\w*\s*[=:]\s*)(['\"]?)[^\s'\"]+\2",
-        r"\1\2***\2",
+        rf"([\w-]*{SECRET_KEY}[\w-]*['\"]?\s*[=:]\s*){value}",
+        keep_quotes,
         text,
         flags=re.IGNORECASE,
     )
-    text = re.sub(r"\b(Bearer\s+)[\w.~+/-]+=*", r"\1***", text)
+    # --password x, --api-key 'x'
+    text = re.sub(
+        rf"((?:^|\s)--[\w-]*{SECRET_KEY}[\w-]*\s+)(?!-){value}",
+        keep_quotes,
+        text,
+        flags=re.IGNORECASE,
+    )
+    # curl -u user:pass, --user user:pass
+    text = re.sub(
+        r"((?:^|\s)(?:-u\s*|--user[=\s]+)(?:(['\"])[^:'\"]+:[^'\"]*|[^\s:'\"]+:\S+))",
+        lambda m: m.group(1).split(":", 1)[0] + ":***",
+        text,
+    )
     return re.sub(r"\b(?:sk|pk|ghp|gho|xox[abp])[-_][\w-]{16,}", "***", text)
+
+
+def mask_input(value, secret=False):
+    """tool_input with secret-named string fields blanked and every other string masked.
+
+    MCP inputs are JSON, so a field named password or api_key is blanked by name; string
+    values are masked before json.dumps escapes their quotes."""
+    import re
+
+    if isinstance(value, dict):
+        return {
+            k: mask_input(
+                v, secret or re.search(SECRET_KEY, str(k), re.IGNORECASE) is not None
+            )
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [mask_input(v, secret) for v in value]
+    if isinstance(value, str):
+        return "***" if secret and value else mask_secrets(value)
+    return value
 
 
 def read_scripts(paths, cwd):
@@ -131,7 +183,7 @@ def build_prompt(tool, tool_input, scripts):
 
     parts = [
         f"工具：{tool}",
-        f"輸入：\n{mask_secrets(json.dumps(tool_input, ensure_ascii=False, indent=2))}",
+        f"輸入：\n{json.dumps(mask_input(tool_input), ensure_ascii=False, indent=2)}",
     ]
     for s in scripts:
         if "text" not in s:
@@ -255,9 +307,12 @@ def explain(payload):
     entry = {
         "at": started.isoformat(timespec="seconds"),
         "tool": tool,
-        "input": mask_secrets(
-            (command or json.dumps(tool_input, ensure_ascii=False))[:200]
-        ),
+        # Mask before cutting, so a cut cannot split a secret away from its key.
+        "input": (
+            mask_secrets(command)
+            if command
+            else json.dumps(mask_input(tool_input), ensure_ascii=False)
+        )[:200],
         "scripts": [s["path"] for s in scripts],
     }
     try:

@@ -5,8 +5,15 @@ when every commit it adds along the branch's first-parent line is a merge commit
 local `git merge --no-ff <branch>`, or a merge made on GitHub and pulled. Commits made
 directly on main, fast-forward merges, deleting the branch and rewriting it (force
 push) are refused. Creating the branch on a remote that does not have it yet (a new
-repository's first push) passes, and so do commits already on another remote's main
-or master (syncing a fork from upstream, mirroring to a second remote).
+repository's first push) passes, and so do commits already on the main or master of a
+remote the user syncs from: `upstream` by default, or the remotes listed with
+`git config --add main-pre-push.syncFrom <remote>` (an empty value lists none). That
+covers syncing a fork from upstream, and mirroring (list the source, e.g. origin, in the
+mirror clone). Any other remote's main is not trusted: a contributor's fork main, or a
+direct commit first pushed to a brand-new remote, still needs a merge.
+
+Not covered: an agent that adds a remote named upstream (or edits main-pre-push.syncFrom)
+and pushes a direct commit there first; agent-guard does not ask for `git remote add`.
 
 Scope: one client-side hook. `git push --no-verify`, a remote API, or another clone
 without this hook skip it; branch protection on the server is the hard guarantee.
@@ -18,6 +25,8 @@ import sys
 
 PROTECTED = {"refs/heads/main", "refs/heads/master"}
 LISTED = 5
+# Remotes whose main/master commits count as already reviewed when unset in git config.
+DEFAULT_SYNC = ("upstream",)
 
 
 class Refused(Exception):
@@ -38,6 +47,29 @@ def zero(oid):
     return set(oid) == {"0"}
 
 
+def sync_refs(remote):
+    """main/master of the remotes the user syncs from, other than the one pushed to."""
+    configured = git("config", "--get-all", "main-pre-push.syncFrom")
+    if configured.returncode == 1:
+        sources = list(DEFAULT_SYNC)
+    elif configured.returncode == 0:
+        sources = [name for name in configured.stdout.splitlines() if name]
+    else:
+        raise Refused("cannot read main-pre-push.syncFrom")
+    patterns = [
+        f"refs/remotes/{name}/{branch}"
+        for name in sources
+        if name != remote
+        for branch in ("main", "master")
+    ]
+    if not patterns:
+        return []
+    published = git("for-each-ref", "--format=%(refname)", *patterns)
+    if published.returncode != 0:
+        raise Refused("cannot list the sync remotes' main and master")
+    return published.stdout.splitlines()
+
+
 def check(remote, local_ref, local_oid, remote_ref, remote_oid):
     branch = remote_ref.removeprefix("refs/heads/")
     if zero(local_oid):
@@ -54,19 +86,7 @@ def check(remote, local_ref, local_oid, remote_ref, remote_oid):
         raise Refused(f"the push rewrites {remote}/{branch} (force push)")
     if ancestor != 0:
         raise Refused(f"cannot compare {local_ref} with {remote}/{branch}")
-    published = git(
-        "for-each-ref",
-        "--format=%(refname)",
-        "refs/remotes/*/main",
-        "refs/remotes/*/master",
-    )
-    if published.returncode != 0:
-        raise Refused("cannot list the other remotes' main and master")
-    others = [
-        ref
-        for ref in published.stdout.splitlines()
-        if not ref.startswith(f"refs/remotes/{remote}/")
-    ]
+    others = sync_refs(remote)
     direct = git(
         "rev-list",
         "--first-parent",

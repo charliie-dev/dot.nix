@@ -250,6 +250,8 @@ WRITE_ANY = {
     "sponge",
 }
 WRITE_LAST = {"cp", "install", "ln", "rsync"}
+# A directory destination receives the sources under their own names.
+COPY_INTO_DIRECTORY = {"cp", "mv", "install", "ln"}
 IN_PLACE = {"sed", "perl", "gsed", "yq"}
 # Git settings that decide which hooks run, and environment that replaces git config.
 HOOK_KEYS = ("core.hookspath", "hook.")
@@ -547,9 +549,11 @@ def human_switch(path):
             f"{config}/hooks/"
         ):
             return True
+        # The macOS file system ignores case: Agent-Hooks/IMP-PERMITS is the same directory.
+        folded = candidate.casefold()
         for root in SWITCH_DIRS:
-            root = expand_home(root)
-            if candidate == root or candidate.startswith(root + "/"):
+            root = expand_home(root).casefold()
+            if folded == root or folded.startswith(root + "/"):
                 return True
     return False
 
@@ -669,6 +673,9 @@ class Shell:
                     # list; Bash applies it to the last command, so it resolves against
                     # the directory the list ends in, which self.cwd now holds.
                     self.redirect_writes("a redirect", extra, data)
+            else:
+                # A bare `> f` truncates f with no command at all.
+                self.redirect_writes("a redirect", extra, data)
             for child in extra:
                 yield from self.commands(child, data)
             return
@@ -767,8 +774,34 @@ class Shell:
             return
         root, data = parsed
         words_seen = self.static_words(root, data)
+        self.imp_permit(root, data, words_seen)
         for words, assignments, redirects in self.commands(root, data):
             self.local(words, assignments, redirects, data, words_seen)
+
+    def imp_permit(self, root, data, words_seen):
+        """Any mention of imp-permit or its permits directory asks.
+
+        A permit lets the imp-permit-gate pass one Contract-weakening edit; only the user
+        issues it (conf.d/agent-hooks/imp_permit_gate.py). Running it through python3, a
+        variable, xargs or a copy, or writing a permit file with python3 -c, all name it
+        somewhere in the command, so the whole text is checked instead of the command
+        name."""
+        texts, stack = set(words_seen), [root]
+        while stack:
+            node = stack.pop()
+            if node.type == "comment":
+                continue
+            if node.child_count == 0 or node.type == "heredoc_body":
+                texts.add(self.text(node, data))
+            elif node.type == "concatenation":
+                # "imp-"'permit' joins into one word only after quote removal.
+                texts.add(self.literal(node, data) or "")
+            stack.extend(node.children)
+        if any(imp_permit_word(text) for text in texts if text):
+            self.decisions.ask(
+                "the command names imp-permit or its permits directory; a permit lets "
+                "one Contract-weakening edit through and only the user grants it"
+            )
 
     def nested(self, code, words_seen):
         if code is None:
@@ -858,12 +891,6 @@ class Shell:
         self.credentials(base, args)
         self.prod_arguments(base, args, words)
         self.switch_writes(base, args, redirects, data)
-        if base == "imp-permit":
-            # A permit lets the imp-permit-gate pass one Contract-weakening edit; only the
-            # user issues it (conf.d/agent-hooks/imp_permit_gate.py).
-            self.decisions.ask(
-                "imp-permit issues a Contract-weakening permit the user grants"
-            )
 
     # -- human-controlled switches ---------------------------------------------------
 
@@ -875,7 +902,15 @@ class Shell:
 
     def redirect_targets(self, redirects, data):
         targets = []
-        for redirect in redirects:
+        # `cat <<'EOF' > f` nests the file redirect inside the heredoc redirect.
+        stack = list(redirects)
+        while stack:
+            redirect = stack.pop(0)
+            if redirect.type in {"heredoc_redirect", "herestring_redirect"}:
+                stack.extend(
+                    c for c in redirect.named_children if c.type.endswith("redirect")
+                )
+                continue
             if redirect.type != "file_redirect":
                 continue
             operator = next((c.type for c in redirect.children if not c.is_named), "")
@@ -894,16 +929,82 @@ class Shell:
             base in IN_PLACE
             and any(
                 a is not None
-                and (a.startswith(("--in-place", "--inplace")) or short_cluster(a, "i"))
+                and (
+                    a.startswith(("--in-place", "--inplace"))
+                    # -i.bak, -i'', -Ei, perl -pi.orig: any short cluster reaching i.
+                    or re.match(r"-[A-Za-z]*i", a) is not None
+                )
                 for a in args
             )
         ):
             targets += operands
         elif base in WRITE_LAST:
-            targets += operands[-1:]
+            explicit, created = (
+                self.into_directory(args)
+                if base in COPY_INTO_DIRECTORY
+                else (False, [])
+            )
+            # With -t DIR the last operand is a source, not the destination.
+            targets += created if explicit else operands[-1:] + created
         elif base == "dd":
             targets += [a[3:] for a in operands if a.startswith("of=")]
+        if base in COPY_INTO_DIRECTORY - WRITE_LAST:
+            targets += self.into_directory(args)[1]
         self.ask_switches(base, targets)
+
+    def into_directory(self, args):
+        """(-t given, paths cp/mv/install/ln create when the destination is a directory).
+
+        `cp src ~/.claude/` writes ~/.claude/<basename of src>; `cp -t dir src` too."""
+        directory, explicit, operands, index = None, False, [], 0
+        while index < len(args):
+            value = args[index]
+            index += 1
+            if value is None or not value.startswith("-") or value == "-":
+                operands.append(value)
+            elif value == "--":
+                operands += args[index:]
+                break
+            elif value.startswith("--target-directory"):
+                explicit = True
+                if "=" in value:
+                    directory = value.split("=", 1)[1]
+                elif index < len(args):
+                    directory = args[index]
+                    index += 1
+            elif not value.startswith("--"):
+                cluster = re.match(r"-[A-Za-z]*?t(.*)", value)
+                if cluster:
+                    explicit = True
+                    if cluster.group(1):
+                        directory = cluster.group(1)
+                    elif index < len(args):
+                        directory = args[index]
+                        index += 1
+        sources = operands
+        if not explicit:
+            if len(operands) < 2 or operands[-1] is None:
+                return False, []
+            directory, sources = operands[-1], operands[:-1]
+            resolved = self.absolute(directory)
+            if not directory.endswith("/") and not (
+                resolved is not None and os.path.isdir(resolved)
+            ):
+                return False, []
+        if directory is None:
+            return explicit, []
+        directory = directory.rstrip("/") or "/"
+        found = []
+        for source in sources:
+            # A file whose name is only known at run time could be settings.json.
+            name = (
+                "settings.json"
+                if source is None
+                else posixpath.basename(source.rstrip("/"))
+            )
+            if name:
+                found.append(posixpath.join(directory, name))
+        return explicit, found
 
     def ask_switches(self, base, targets):
         for target in targets:
@@ -1816,6 +1917,25 @@ class Remote:
         if base in {"env", "printenv"}:
             return False
         return False
+
+
+IMP_PERMIT = re.compile(r"imp[-_]permit(?![-_]gate)", re.IGNORECASE)
+IMP_PERMIT_NAMES = ("imp-permit", "imp_permit", "imp-permits")
+
+
+def imp_permit_word(text):
+    """imp-permit, imp_permit.py or imp-permits/ (not imp-permit-gate), also as a glob."""
+    if IMP_PERMIT.search(text):
+        return True
+    for word in text.split():
+        name = posixpath.basename(word.rstrip("/")).lower()
+        if (
+            any(c in name for c in "*?[")
+            and "perm" in re.sub(r"[*?\[\]]", "", name)
+            and any(fnmatch.fnmatchcase(n, name) for n in IMP_PERMIT_NAMES)
+        ):
+            return True
+    return False
 
 
 def short_cluster(word, letter):

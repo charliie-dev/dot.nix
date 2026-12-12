@@ -41,6 +41,11 @@ Locked 面三條自身路徑：
    路徑判定先剝除控制字元再比對，預篩不因控制字元漏判。
 8. key-list 管線改用未知 grep 選項（`-f`、`-r`、`--file=` 等）、在第一個運算元後再放選項，或 pattern 不是
    錨定的 key 名 → grep 參數改為白名單解析，認不出的一律拒絕。
+9. 用萬用字元或大括號展開代替字面檔名（`cat .env*`、`grep -h . .env*`、`cat *.env`、`cat .env{,.local}`）→
+   路徑判定先做大括號展開（最多 64 個），含 `*?[` 的 basename 只要可能符合常見秘密檔名（.env、.env.local、
+   dev.env 等樣本）或其字面拼法本身就受保護，即視同受保護路徑；`ls .env*` 等 metadata 子句照舊放行，
+   key-list 管線的目標仍不收萬用字元（見 threat model）。未涵蓋：整段命令沒有字面 `.env` 的混淆拼法
+   （`cat .e?v`、`cat .en*`）與 `{a..b}` 序列展開，屬刻意構造，threat model 不防。
 
 """
 
@@ -300,6 +305,33 @@ KEY_NAME_PATTERN = re.compile(
     r"|\([A-Za-z_][A-Za-z0-9_]*(?:\|[A-Za-z_][A-Za-z0-9_]*)+\))="
 )
 PLAIN_SHELL_VAR = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})")
+# Names a glob token is tried against: if `.env*`, `*.env` or `.e?v.local` could match one of these,
+# the token counts as a protected path. Template names (.env.example) are left out on purpose.
+DOTENV_SAMPLE_NAMES = (
+    ".env",
+    ".env.local",
+    ".env.dev",
+    ".env.development",
+    ".env.development.local",
+    ".env.prod",
+    ".env.production",
+    ".env.production.local",
+    ".env.staging",
+    ".env.test",
+    ".env.test.local",
+    ".dev.env",
+    ".prod.env",
+    ".local.env",
+    ".test.env",
+    "dev.env",
+    "prod.env",
+    "production.env",
+    "staging.env",
+    "local.env",
+    "secret.env",
+    "secrets.env",
+)
+BRACE_EXPANSION_LIMIT = 64
 
 
 def recovery_sentinel():
@@ -393,13 +425,80 @@ def hook_deny(
     )
 
 
+def _expand_braces(text: str, limit: int = BRACE_EXPANSION_LIMIT) -> list[str]:
+    """Expand bash-style `{a,b}` groups (not `${…}`), capped at `limit` results."""
+    depth = 0
+    start = -1
+    comma = False
+    for idx, ch in enumerate(text):
+        if ch == "{" and (idx == 0 or text[idx - 1] != "$"):
+            if depth == 0:
+                start = idx
+                comma = False
+            depth += 1
+        elif ch == "{":
+            depth += 1 if depth else 0
+        elif ch == "}" and depth:
+            depth -= 1
+            if depth == 0 and start >= 0:
+                if not comma:
+                    start = -1
+                    continue
+                body = text[start + 1 : idx]
+                alternatives: list[str] = []
+                buf: list[str] = []
+                inner = 0
+                for body_ch in body:
+                    if body_ch == "{":
+                        inner += 1
+                    elif body_ch == "}":
+                        inner -= 1
+                    if body_ch == "," and inner == 0:
+                        alternatives.append("".join(buf))
+                        buf = []
+                    else:
+                        buf.append(body_ch)
+                alternatives.append("".join(buf))
+                results: list[str] = []
+                for alt in alternatives:
+                    for expanded in _expand_braces(
+                        text[:start] + alt + text[idx + 1 :], limit
+                    ):
+                        results.append(expanded)
+                        if len(results) >= limit:
+                            return results
+                return results
+        elif ch == "," and depth == 1:
+            comma = True
+    return [text]
+
+
+def _glob_matches_dotenv(base: str) -> bool:
+    """A basename with `*?[` is protected when it could match a typical secret dotenv name."""
+    from fnmatch import fnmatchcase
+
+    if "env" not in base:
+        return False
+    return any(fnmatchcase(name, base) for name in DOTENV_SAMPLE_NAMES)
+
+
 def is_protected_dotenv_path(raw_path: str) -> bool:
     if not raw_path or not isinstance(raw_path, str):
         return False
     cleaned = re.sub(CONTROL_BIDI, "", raw_path).strip().strip("'\"`").rstrip("/")
     if not cleaned:
         return False
+    if "{" in cleaned:
+        expansions = _expand_braces(cleaned)
+        if expansions != [cleaned] and any(
+            is_protected_dotenv_path(alt) for alt in expansions
+        ):
+            return True
     base = os.path.basename(cleaned).lower()
+    # A glob is never weaker than its literal spelling (`.env.x*` stays protected); it is also
+    # protected when it could match a typical secret name (`*.env`, `.env*`, `.e?v.local`).
+    if any(ch in base for ch in "*?[") and _glob_matches_dotenv(base):
+        return True
     if ".env" not in base or base.endswith(SAFE_SUFFIXES):
         return False
     if base == ".env" or base.startswith(".env."):

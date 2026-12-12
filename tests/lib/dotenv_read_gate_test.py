@@ -748,6 +748,36 @@ class DotenvReadGateTest(unittest.TestCase):
                 else:
                     self.assertDenied(payload)
 
+    def test_13_glob_and_brace_tokens_count_as_dotenv_paths(self):
+        denied = (
+            "cat .env*",
+            "head -n 5 .env* 2>/dev/null",
+            "grep -h . .env*",
+            "cat *.env",
+            "cat .env{,.local}",
+            "cat .env.*",
+            "cat config/{a,b}/.env",
+            "tail .env.[lp]*",
+        )
+        allowed = (
+            "ls .env*",
+            "ls -la .env* | head -n 5",
+            "cat *.env.example",
+            "test -f .env.local && cat src/*.py",
+            'command grep -E "^[A-Za-z_][A-Za-z0-9_]*=" .env.local | cut -d= -f1',
+            'command grep -E "^(PORT|HOST)=" .env',
+        )
+        for command in denied + allowed:
+            with self.subTest(command=command):
+                payload = {"tool_name": "Bash", "tool_input": {"command": command}}
+                if command in allowed:
+                    self.assertAllowed(payload)
+                else:
+                    self.assertDenied(payload)
+        self.assertDenied(
+            {"tool_name": "Read", "tool_input": {"file_path": "/app/.env{,.local}"}}
+        )
+
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0], "-v", *sys.argv[1:]])
