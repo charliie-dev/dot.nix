@@ -146,7 +146,7 @@ jobs:
           - runner: macos-latest
             host: charles@24041-LABNB01
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    timeout-minutes: 35
     defaults:
       run:
         shell: bash
@@ -170,3 +170,13 @@ jobs:
         run: >-
           nix shell --inputs-from . nixpkgs#mise nixpkgs#python3 nixpkgs#jq nixpkgs#zsh
           -c mise run ci:bedrock-api-key
+
+      # Everything else under tests/: hook gates, pr-review scripts, rendered config. Before this
+      # step only the two suites above ran anywhere automatically.
+      - name: Run all other Bats suites
+        env:
+          HM_CONFIG: ${{ matrix.host }}
+        run: >-
+          nix shell --inputs-from . nixpkgs#mise nixpkgs#python3 nixpkgs#jq nixpkgs#zsh
+          nixpkgs#lua5_4 nixpkgs#nodejs nixpkgs#uv nixpkgs#git nixpkgs#gnupg nixpkgs#bashInteractive
+          -c mise run ci:bats

@@ -37,15 +37,16 @@ run = [
 #  CI — run the same gates as .github/workflows/ci.yml before pushing
 # ==============================================================================
 # `mise run ci` mirrors CI: formatting, host eval, rendered mise config schema,
-# then offline contracts. Host evaluation and contract fixtures follow the
-# current system. `mise run fmt` fixes.
+# offline contracts, then every other Bats suite. Host evaluation and test
+# fixtures follow the current system. `mise run fmt` fixes.
 [tasks.ci]
-description = "Run formatting, host evaluation, mise schema check, and offline Bedrock/Doppler contracts"
+description = "Run formatting, host evaluation, mise schema check, offline Bedrock/Doppler contracts, and all Bats suites"
 run = [
   { task = "ci:fmt" },
   { task = "ci:eval" },
   { task = "ci:mise-schema" },
   { task = "ci:bedrock-api-key" },
+  { task = "ci:bats" },
 ]
 
 # mise sync-transient-prompt: update colors in plugins.zsh after changing theme
