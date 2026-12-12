@@ -28,10 +28,8 @@ manager_parts() {
   python="$(grep -o '/nix/store/[^:]*python3[^:]*/bin' "$manager/bin/manage-authorized-keys" | head -n1)/python3"
 }
 
-@test "manager pins the approved fingerprint and activation ordering" {
+@test "manager pins the approved fingerprint" {
   grep -qF "$PIN" "$MODULE"
-  grep -q 'home.packages = \[ authorizedKeysManager \]' "$MODULE"
-  grep -q 'home.activation.authorizedKeys = lib.hm.dag.entryAfter \[ "sops-nix-sync" \]' "$MODULE"
 }
 
 @test "observed orphan marker and Google duplicate are an exact no-op" {

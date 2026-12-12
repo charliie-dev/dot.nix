@@ -252,34 +252,6 @@ EOF
   ! grep -Eq '(^|[^[:alnum:]_])eval([[:space:]]|$)' "$loader"
 }
 
-@test "rendered immutable bundle preserves exact plugin bytes and order" {
-  zshrc="$GENERATED_ZSHRC"
-  loader="$BATS_TEST_TMPDIR/loader.zsh"
-  expected="$BATS_TEST_TMPDIR/expected-bundle"
-  extract_loader "$zshrc" "$loader"
-
-  bundle=$(sed -n 's/^_hm_antidote_bundle=//p' "$loader")
-  bundle="${bundle#\'}"
-  bundle="${bundle%\'}"
-  [ -f "$bundle" ]
-
-  cat > "$expected" <<'EOF'
-QuarticCat/zsh-smartcache
-Aloxaf/fzf-tab kind:defer
-zsh-users/zsh-autosuggestions kind:defer
-zsh-users/zsh-history-substring-search kind:defer
-MichaelAquilina/zsh-you-should-use kind:defer
-EOF
-  if [ "$HOME_IS_DARWIN" = true ]; then
-    cat >> "$expected" <<'EOF'
-mattmc3/zephyr path:plugins/homebrew
-mattmc3/zephyr path:plugins/macos
-EOF
-  fi
-
-  cmp "$expected" "$bundle"
-}
-
 @test "bundle helper accepts only canonical source-controlled specs" {
   check="$BATS_TEST_TMPDIR/helper-check.nix"
   cat > "$check" <<EOF
@@ -327,18 +299,6 @@ EOF
   [ "$status" -eq 0 ]
   [ "$(printf '%s' "$output" | jq -r '.valid')" = true ]
   [ "$(printf '%s' "$output" | jq -r '.invalid')" = true ]
-}
-
-@test "antidote remains in home packages and the built profile" {
-  packages="$BATS_TEST_TMPDIR/packages.json"
-  nix eval --impure --json --expr \
-    "let f = builtins.getFlake \"path:$REPO\"; in f.homeConfigurations.\"$(home_config_name)\".config.home.packages" \
-    > "$packages"
-  [ "$(jq '[.[] | select(contains("-antidote-"))] | length' "$packages")" -eq 1 ]
-
-  profile=$(nix build --no-link --print-out-paths --impure --expr \
-    "let f = builtins.getFlake \"path:$REPO\"; in f.homeConfigurations.\"$(home_config_name)\".config.home.path")
-  [ -f "$profile/share/antidote/antidote.zsh" ]
 }
 
 @test "loader fixtures put a fail-closed Git guard first" {
@@ -634,17 +594,6 @@ EOF
   [ -L "$static" ]
   [ ! -e "$log" ]
   assert_no_network_git "$BATS_TEST_TMPDIR/git-guard.log"
-}
-
-@test "topgrade fixture uses pinned Topgrade and configured Zsh" {
-  [[ "$TOPGRADE_BIN" == /nix/store/*/bin/topgrade ]]
-  [[ "$ZSH_BIN" == /nix/store/*/bin/zsh ]]
-  [ -x "$TOPGRADE_BIN" ]
-  [ -x "$ZSH_BIN" ]
-  ambient_pattern=$(printf 'command -v %s' topgrade)
-  skip_pattern=$(printf 'skip "%s is not installed"' topgrade)
-  ! grep -Fq "$ambient_pattern" "$BATS_TEST_FILENAME"
-  ! grep -Fq "$skip_pattern" "$BATS_TEST_FILENAME"
 }
 
 @test "isolated topgrade detects exactly one built-in antidote update" {

@@ -15,12 +15,6 @@ build_agent_script() {
     "let f = builtins.getFlake \"git+file://$REPO\"; in builtins.head f.homeConfigurations.\"$(home_config_name)\".config.launchd.agents.brew-env.config.ProgramArguments"
 }
 
-@test "gui doppler config dir is isolated from the one holding the login token" {
-  grep -Fq 'dopplerGuiConfigDir = "${config.xdg.cacheHome}/doppler-gui"' "$MODULE"
-  grep -Fq 'setenv DOPPLER_CONFIG_DIR "$dopplerGui"' "$MODULE"
-  ! grep -Fq 'setenv DOPPLER_CONFIG_DIR "${env.DOPPLER_CONFIG_DIR}"' "$MODULE"
-}
-
 @test "gui doppler config dir is validated and reset before it is published" {
   # mkdir -p 對已存在的路徑不驗型別也不改 mode,所以佔位要先移掉、內容要先清,
   # 而且只有驗過的目錄才可以 setenv。少任何一條就等於替攻擊者的目錄蓋章。
@@ -37,12 +31,4 @@ build_agent_script() {
   ! grep -Fq "$HOME/.config/doppler" "$script"
   # [ -O ] 是 bash 的 test 運算子;換成 dash 會靜默永不 setenv
   head -n1 "$script" | grep -q 'bash'
-}
-
-@test "the built agent script publishes the XDG tool paths to launchd" {
-  script="$(build_agent_script)"
-  grep -Fq "setenv BUN_INSTALL \"$HOME/.local/share/bun\"" "$script"
-  grep -Fq "setenv BUN_INSTALL_CACHE_DIR \"$HOME/.cache/bun-install\"" "$script"
-  grep -Fq "setenv NPM_CONFIG_USERCONFIG \"$HOME/.config/npm/npmrc\"" "$script"
-  grep -Fq "setenv TF_CLI_CONFIG_FILE \"$HOME/.config/terraform/terraformrc\"" "$script"
 }

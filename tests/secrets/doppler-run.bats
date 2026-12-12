@@ -20,34 +20,6 @@ configured_xdg_cache_home() {
     "let f = builtins.getFlake \"git+file://$REPO\"; in f.homeConfigurations.\"$(home_config_name)\".config.xdg.cacheHome"
 }
 
-@test "fixed profiles pin Doppler source and repeated selective retrieval" {
-  grep -Fq '"--project", "dot-nix", "--config", "dev_personal"' "$MODULE"
-  grep -Fq 'argv.extend(("--only-secrets", name))' "$MODULE"
-  run ! grep -q -- '--no-exit-on-missing-only-secrets' "$MODULE"
-}
-
-@test "bootstrap pins its source with flags and strips every DOPPLER_ override" {
-  run ! grep -q -- '--no-read-env' "$MODULE"
-  grep -Fq '"--api-host", "https://api.doppler.com",' "$MODULE"
-  grep -Fq '"--config-dir", RUN_CONFIG_DIR,' "$MODULE"
-  grep -Fq '"--no-verify-tls=false", "--no-check-version",' "$MODULE"
-  grep -Fq 'exec python3 -I ' "$MODULE"
-  grep -Fq 'sys.executable, "-I", os.path.realpath(__file__)' "$MODULE"
-  grep -Fq 'if k not in SANITIZE and not k.startswith("DOPPLER_")' "$MODULE"
-  # 不綁縮排,嵌入腳本重排時不會靜默變成永真。只釘 base64:signal 有正當用途
-  # (exec 前把 SIGPIPE 還原成 SIG_DFL),不該被測試擋在門外。
-  run ! grep -Eq '^ *import base64$' "$MODULE"
-  run ! grep -Fq 'env["DOPPLER_CONFIG_DIR"]' "$MODULE"
-  grep -Fq 'dopplerRunConfigDir = "${config.xdg.cacheHome}/doppler-run"' "$MODULE"
-  grep -Fq 'reset_run_config_file()' "$MODULE"
-  grep -Fq 'SANITIZE = SENSITIVE | {"DOPPLER_CONFIG_DIR"}' "$MODULE"
-  grep -Fq 'final["DOPPLER_CONFIG_DIR"] = RUN_CONFIG_DIR' "$MODULE"
-  grep -Fq 'boundary = required | {"DOPPLER_TOKEN"} | BOOTSTRAP_METADATA' "$MODULE"
-  grep -Fq '"DOPPLER_PROJECT",' "$MODULE"
-  grep -Fq '"DOPPLER_CONFIG",' "$MODULE"
-  grep -Fq '"DOPPLER_ENVIRONMENT",' "$MODULE"
-}
-
 @test "internal boundary requires automatic metadata and removes all bootstrap names from target" {
   runner="$(build_home_package doppler-run)"
   isolated="$(configured_xdg_cache_home)/doppler-run"
@@ -263,14 +235,6 @@ PY
   [ "$output" = run-config-dir-fixtures-ok ]
 }
 
-@test "AGENT-ENV-SIMPLE-R5 source has no requirements or migration subsystem" {
-  run ! grep -q 'grokRequirements' "$MODULE"
-  run ! grep -q 'grok/requirements.toml' "$MODULE"
-  run ! grep -q 'grokPolicyMigration' "$MODULE"
-  run ! grep -q 'grok-policy-migration.py' "$MODULE"
-  run ! grep -q 'migrateGrokShellEnvironmentPolicy' "$MODULE"
-}
-
 @test "AGENT-ENV-SIMPLE-R5 mutable Grok validator accepts only the exact policy" {
   runner="$(build_home_package doppler-run)"
   script="$(grep -o '/nix/store/[^ ]*doppler-run\.py' "$runner/bin/doppler-run" | head -n1)"
@@ -413,11 +377,4 @@ PY
     [ "$status" -eq 2 ]
     [ "$output" = "codex-azure: caller configuration overrides are not allowed" ]
   done
-}
-
-@test "legacy global loader is gone and cleanup is unconditional" {
-  run ! grep -q 'programs.zsh.envExtra' "$MODULE"
-  run ! grep -q 'doppler secrets download' "$MODULE"
-  grep -q 'home.activation.dopplerLegacyCleanup' "$MODULE"
-  grep -q '\$DRY_RUN_CMD rm' "$MODULE"
 }

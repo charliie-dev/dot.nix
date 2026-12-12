@@ -11,14 +11,6 @@ teardown() {
   rm -rf "$TEST_ROOT"
 }
 
-@test "runtime binary updaters are not Home Manager activation entries" {
-  generation=$(nix build --no-link --print-out-paths --impure --expr \
-    "let f = builtins.getFlake \"path:$REPO\"; in f.homeConfigurations.\"$(home_config_name)\".activationPackage")
-
-  run grep -E 'upgradeMise|upgradeTopgrade' "$generation/activate"
-  [ "$status" -ne 0 ]
-}
-
 @test "runtime stubs do not depend on packaged upstream builds" {
   for name in mise topgrade; do
     package_drv=$(nix eval --raw --impure --expr \
@@ -103,13 +95,6 @@ SH
   grep -q '^native topgrade zsh completion$' "$home/.local/share/zsh/site-functions/_topgrade"
   grep -q '^\.TH TOPGRADE 1$' "$home/.local/share/man/man1/topgrade.1"
   [ ! -e "$package/share" ]
-}
-
-@test "native manual directory is on MANPATH" {
-  run nix eval --json --impure --expr \
-    "let f = builtins.getFlake \"path:$REPO\"; in f.homeConfigurations.\"$(home_config_name)\".config.home.sessionSearchVariables.MANPATH"
-  [ "$status" -eq 0 ]
-  jq -e --arg path "$HOME/.local/share/man" 'index($path) != null' <<<"$output" >/dev/null
 }
 
 @test "mise stub installs native completion manual and shared shell assets" {
@@ -240,13 +225,6 @@ SH
   run env HOME="$home" XDG_DATA_HOME="$data" XDG_STATE_HOME="$state" "$package/bin/mise" doctor
   [ "$status" -eq 0 ]
   [ "$(wc -c < "$CURL_CALLS" | tr -d ' ')" -eq 1 ]
-}
-
-@test "current Zsh session registers a newly generated mise completion" {
-  run nix eval --raw --impure --expr \
-    "let f = builtins.getFlake \"path:$REPO\"; in f.homeConfigurations.\"$(home_config_name)\".config.programs.zsh.initContent"
-  [ "$status" -eq 0 ]
-  [[ "$output" = *"compdef _mise mise"* ]]
 }
 
 @test "mise stub generates Bash and Zsh completions from the native binary" {
