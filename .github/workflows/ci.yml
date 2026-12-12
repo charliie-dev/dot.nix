@@ -147,6 +147,11 @@ jobs:
             host: charles@24041-LABNB01
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
+    env:
+      # betterleaks only serves the hk commit hooks. mise auto-installs it with every task, and its
+      # sigstore verification cannot reach the TUF CDN from macOS runners, which failed the job
+      # before any test ran.
+      MISE_DISABLE_TOOLS: betterleaks
     defaults:
       run:
         shell: bash
