@@ -21,10 +21,10 @@ upstream's git-author check.
 | `imp-contract pending` | PostToolUse `Write\|Edit\|MultiEdit\|NotebookEdit` | feedback + context | Adds those Contracts to the session's pending list; after an edit to `docs/contract/*.md` or `.imp.toml`, sends `mise run imp:check` errors back. When a Contract passes and its frontmatter changed since the session last looked, `mise run imp:blast` (sem, adapted from upstream `sem-plan-blast-radius`) lists callers outside its `covers` and the covered files sem cannot see. Once per session per Contract, it also points to the `contract-review` skill. |
 | `imp-contract stop` | Stop | block (reminder) | Blocks stopping while a pending Contract with tests has no receipt `mise run imp:verify` accepts, listing the `imp:run` commands. Releases, with an audit line, on the 3rd stop with the same missing set, the 6th block in a session, or any mise or imp error. |
 | `imp-permit-gate` | PreToolUse `Write\|Edit\|MultiEdit` | deny | In a repository with `.imp.toml`, an edit to `docs/contract/<id>.md` or `.imp.toml` that `mise run imp:weakens` calls loosening (a test or covers glob removed, id changed, owner added, approvals lowered, a `[[tests]]` entry changed, a `phase.ignore` pattern added) is denied unless the user issued a permit with `imp-permit`; the deny message gives the exact command. A permit is bound to the session, repository and target, expires after 30 minutes and allows one edit. When `imp:weakens` cannot decide, the edit is denied. |
-| `model-routing-gate` | PreToolUse `Agent\|Task\|Workflow` | deny | A general-purpose subagent (also when no type is given) must name `model`; `fable` needs `<fable-ok: reason>` and a fork (always the main model) `<fork-ok: reason>` in the description. A Workflow script's `agent()` whose options object names neither `model` nor `agentType` is denied with its line numbers. The deny message carries the model rule. |
+| `model-routing-gate` | PreToolUse `Agent\|Task\|Workflow` | deny | A general-purpose subagent (also when no type is given) must name `model`; a `fable` model on any subagent type needs `<fable-ok: reason>` and a fork (always the main model) `<fork-ok: reason>` in the description. A Workflow script's `agent()` whose options object names neither `model` nor `agentType` is denied with its line numbers, and one whose `model` is a string literal naming fable needs `<fable-ok: reason>` in the call or the Workflow description. Options passed in a variable, a model held in a variable, and a fable model set in an agent definition file are not checked. The deny message carries the model rule. |
 | `model-drift-watch` | UserPromptSubmit | message | The first time a resolved model id answers (an alias moved to a new version), tells the user once. |
 | `session-limit-nudge` | PostToolUse (all) | context + message | When the 5-hour usage the statusline caches reaches 90%, tells the user the number and the agent to checkpoint and ask before large fan-outs, once per session and window. |
-| `api-error-auto-continue` | StopFailure, Stop | Rex action | After a retryable API error (`server_error`, `overloaded`, a cut stream, a relay's mid-stream overload, upstream 429), asks Rex's `agent_auto_continue` action to type the continue text into this pane; text, delay, cap and on/off live in `modules/apps/rex/init.lua`. Only in Rex and only for the interactive CLI. |
+| `api-error-auto-continue` | StopFailure, Stop, SessionEnd, UserPromptSubmit | Rex action | After a retryable API error (`server_error`, `overloaded`, a cut stream, a relay's mid-stream overload, upstream 429), asks Rex's `agent_auto_continue` action to type the continue text into this pane; text, delay, cap (per Claude Code session) and on/off live in `modules/apps/rex/init.lua`. The text goes only to the same Claude Code process, still in the foreground and idle; a Stop, SessionEnd or the user's own prompt during the wait cancels it. Only in Rex and only for the interactive CLI. |
 | `pr-review-report-write-gate` | PreToolUse `Write\|Edit\|MultiEdit` | deny | A final or evidence report of the `pr-review` skill (`pr-<N>-`, `local-<sha>-` or `set-<id>-review.md` / `.audit.md`) is denied anywhere: only `pr-review-report-projection.py` writes those. A draft (`*-review.audit.draft.md`) passes only at `~/.local/state/pr-review/reports/<repo>/` (sets in `<repo>/sets/`), lowercase. |
 | `ask-explainer` | wraps a PreToolUse hook | annotation | Runs the wrapped hook unchanged; when it answers `ask`, appends a Haiku reading (what it does, what it touches, reversibility, risk) from `claude -p --safe-mode` to the dialog. Never changes a decision. |
 
@@ -59,7 +59,8 @@ home-manager installs the files in `~/.config/agent-hooks/`. Register them by ha
 ],
 "UserPromptSubmit": [
   { "hooks": [
-    { "type": "command", "command": "/Users/charles/.config/agent-hooks/model-drift-watch", "timeout": 10 } ] }
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/model-drift-watch", "timeout": 10 },
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/api-error-auto-continue prompt", "timeout": 10 } ] }
 ],
 "StopFailure": [
   { "hooks": [
@@ -80,8 +81,16 @@ home-manager installs the files in `~/.config/agent-hooks/`. Register them by ha
   { "hooks": [
     { "type": "command", "command": "/Users/charles/.config/agent-hooks/imp-contract stop", "timeout": 90 },
     { "type": "command", "command": "/Users/charles/.config/agent-hooks/api-error-auto-continue stop", "timeout": 30 } ] }
+],
+"SessionEnd": [
+  { "hooks": [
+    { "type": "command", "command": "/Users/charles/.config/agent-hooks/api-error-auto-continue end", "timeout": 30 } ] }
 ]
 ```
+
+`api-error-auto-continue` needs all four entries: without `prompt` a continue the user already
+typed by hand is still sent when the wait ends, and without `end` a `/clear` during the wait
+lets the text reach the new session.
 
 `ask-explainer` takes the wrapped hook's argv, so it replaces that hook's command; raise
 the timeout to cover the 12-second model call:
