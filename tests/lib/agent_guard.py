@@ -368,6 +368,25 @@ class Git(Fixture):
         log = (self.root / "state/agent-guard/snapshots.log").read_text()
         self.assertIn("before git checkout", log)
 
+    def test_racily_clean_edit_is_still_snapshotted(self):
+        # A same-size edit whose stat matches the index entry is caught only through git's
+        # racy-entry check (entry mtime not older than the index file). The private index copy
+        # must keep the index's mtime, or git trusts the stale stat and stash create sees no
+        # change. Seen on a Linux runner: commit and edit in one second, copy in the next.
+        repo = self.repo()
+        self.git(repo, "config", "core.trustctime", "false")
+        tracked, past = repo / "a.txt", 1_600_000_000_000_000_000
+        os.utime(tracked, ns=(past, past))
+        self.git(repo, "add", "a.txt")
+        tracked.write_text("two\n")
+        os.utime(tracked, ns=(past, past))
+        os.utime(repo / ".git/index", ns=(past, past))
+        self.assertIsNone(self.decision("git checkout -- a.txt", cwd=repo))
+        snapshots = self.snapshots(repo)
+        self.assertEqual(len(snapshots), 1)
+        saved = self.git(repo, "show", f"{snapshots[0][1]}:a.txt").stdout
+        self.assertEqual(saved, "two\n")
+
     def test_clean_tree_needs_no_snapshot(self):
         repo = self.repo()
         self.assertIsNone(self.decision("git reset --hard", cwd=repo))
