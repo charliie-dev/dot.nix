@@ -6,6 +6,7 @@ Subcommands read one JSON object on stdin: reconcile (JSON), render (Markdown dr
 """
 
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -1081,6 +1082,23 @@ def main(argv=None):
         result = build_set(payload) if args.mode == "reconcile" else cleanup(payload)
     except ValueError as error:
         return error_exit(str(error))
+    except OSError as error:
+        # cleanup deletes under the state root; the agent sandbox may refuse that path.
+        denied = error.errno in (errno.EACCES, errno.EPERM, errno.EROFS)
+        json.dump(
+            {
+                "status": "BLOCKED",
+                "reason_codes": [
+                    "STATE_NOT_WRITABLE" if denied else "STATE_WRITE_FAILED"
+                ],
+                "path": error.filename,
+                "detail": error.strerror or str(error),
+            },
+            sys.stdout,
+            ensure_ascii=False,
+        )
+        sys.stdout.write("\n")
+        return 1
     result["status"] = "OK"
     json.dump(result, sys.stdout, ensure_ascii=False)
     sys.stdout.write("\n")

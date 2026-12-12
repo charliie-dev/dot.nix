@@ -7,6 +7,7 @@ initial replies and at most one repair reply into a fixed ledger and the group-r
 """
 
 import argparse
+import errno
 import hashlib
 import importlib.util
 import json
@@ -527,6 +528,23 @@ def error_exit():
     return 1
 
 
+def state_write_exit(error):
+    """The ledger under the state root could not be written (often the agent sandbox)."""
+    denied = error.errno in (errno.EACCES, errno.EPERM, errno.EROFS)
+    json.dump(
+        {
+            "status": "BLOCKED",
+            "reason_codes": ["STATE_NOT_WRITABLE" if denied else "STATE_WRITE_FAILED"],
+            "path": error.filename,
+            "detail": error.strerror or str(error),
+        },
+        sys.stdout,
+        ensure_ascii=False,
+    )
+    sys.stdout.write("\n")
+    return 1
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("plan", "reduce"))
@@ -555,7 +573,10 @@ def main(argv=None):
                 return {"status": "error", "reason": "missing-fixed-response"}
             return responses.pop(0)
 
-        result = run_group_review({**payload, "state": state}, reviewer)
+        try:
+            result = run_group_review({**payload, "state": state}, reviewer)
+        except OSError as error:
+            return state_write_exit(error)
     json.dump(result, sys.stdout, ensure_ascii=False, sort_keys=True)
     sys.stdout.write("\n")
     return 0

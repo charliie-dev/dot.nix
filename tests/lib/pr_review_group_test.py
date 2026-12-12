@@ -146,6 +146,33 @@ class CcGroupFlowTest(LocalPlanBase):
         self.assertEqual(ledger.parent.name, "run-g")
         self.assertEqual(json.loads(ledger.read_text())["status"], "COMPLETE")
 
+    def test_unwritable_ledger_directory_is_a_json_status_not_a_traceback(self):
+        run_dir = Path(self.path).parent / "materials" / "run-g"
+        run_dir.chmod(0o500)
+        self.addCleanup(run_dir.chmod, 0o700)
+        responses = [
+            {
+                "status": "ok",
+                "accounted_files": self.accounted("src/one.py", "src/two.py"),
+            },
+            {"status": "ok", "accounted_files": self.accounted("src/one.py")},
+        ]
+        code, result = run_json(
+            FLOW,
+            "reduce",
+            {
+                "preparation_path": self.path,
+                "confirmation": "go",
+                "responses": responses,
+            },
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            (result["status"], result["reason_codes"]),
+            ("BLOCKED", ["STATE_NOT_WRITABLE"]),
+        )
+        self.assertTrue(result["path"].startswith(str(run_dir)), result["path"])
+
     def test_unaccounted_file_gets_one_repair_round_then_stays_unverified(self):
         responses = [
             {"status": "ok", "accounted_files": self.accounted("src/one.py")},
@@ -277,6 +304,24 @@ class CleanupTest(unittest.TestCase):
         self.assertEqual(result["reason_codes"], ["MATERIALS_PARTIALLY_RETAINED"])
         self.assertTrue((run_dir / "t" / "review.diff").exists())
         self.assertFalse((run_dir / "t" / "spec-1-a.md").exists())
+
+    def test_unwritable_materials_are_a_json_status_not_a_traceback(self):
+        run_dir = self.tmp / "state" / "materials" / "run-w"
+        (run_dir / "t").mkdir(parents=True)
+        (run_dir / "t" / "review.diff").write_text("d")
+        (run_dir / "t").chmod(0o500)
+        self.addCleanup((run_dir / "t").chmod, 0o700)
+        code, result = run_json(
+            REPORT,
+            "cleanup",
+            {"run_id": "run-w", "state_root": str(self.tmp / "state")},
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            (result["status"], result["reason_codes"]),
+            ("BLOCKED", ["STATE_NOT_WRITABLE"]),
+        )
+        self.assertTrue((run_dir / "t" / "review.diff").exists())
 
     def test_cleanup_refuses_a_symlinked_run_directory(self):
         outside = self.tmp / "outside"

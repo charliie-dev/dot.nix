@@ -15,11 +15,14 @@ ${XDG_STATE_HOME:-~/.local/state}/pr-review/reports:
 
 import argparse
 import datetime
+import errno
 import fcntl
 import hashlib
+import json
 import os
 import re
 import stat
+import sys
 import tempfile
 from pathlib import Path
 
@@ -1911,7 +1914,24 @@ def main():
     parser.add_argument("paths", nargs="+", type=Path)
     args = parser.parse_args()
     if len(args.paths) == 3:
-        publish_report_pair(*args.paths)
+        try:
+            publish_report_pair(*args.paths)
+        except OSError as error:
+            # The reports directory is outside the agent sandbox's write allowlist by default.
+            if error.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
+                raise
+            json.dump(
+                {
+                    "status": "BLOCKED",
+                    "reason_codes": ["STATE_NOT_WRITABLE"],
+                    "path": error.filename,
+                    "detail": error.strerror or str(error),
+                },
+                sys.stdout,
+                ensure_ascii=False,
+            )
+            sys.stdout.write("\n")
+            sys.exit(1)
         return
     parser.error("expected DRAFT AUDIT MAIN")
 

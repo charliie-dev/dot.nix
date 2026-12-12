@@ -38,6 +38,7 @@ except ImportError:
 
 import hashlib
 import json
+import re
 import subprocess
 import tempfile
 import unittest
@@ -190,6 +191,23 @@ class SingleReportTest(ProjectionBase):
         self.assertEqual((audit.read_text(), main.read_text()), before)
         self.assertEqual(draft.read_text(), bad)
 
+    def test_unwritable_report_directory_is_a_json_status_not_a_traceback(self):
+        draft, audit, main = self.single_paths()
+        draft.write_text(minimal_report())
+        draft.parent.chmod(0o500)
+        self.addCleanup(draft.parent.chmod, 0o700)
+        proc = self.publish(draft, audit, main)
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        result = json.loads(proc.stdout)
+        self.assertEqual(
+            (result["status"], result["reason_codes"]),
+            ("BLOCKED", ["STATE_NOT_WRITABLE"]),
+        )
+        self.assertTrue(result["path"].startswith(str(draft.parent)), result["path"])
+        self.assertEqual(draft.read_text(), minimal_report())
+        self.assertFalse(main.exists())
+
     def test_paths_outside_the_report_root_or_symlinked_are_refused(self):
         outside = self.state / "elsewhere" / "saas"
         outside.mkdir(parents=True)
@@ -216,6 +234,102 @@ class SingleReportTest(ProjectionBase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertEqual(sibling.read_text(), "keep")
         self.assertTrue(draft.exists())
+
+
+class StepTextFollowsProjectionTest(ProjectionBase):
+    """Drafts written exactly as the step files say must publish.
+
+    Each case reads its rule from the step text instead of restating it, so a step that drifts
+    from the projection's contract fails here.
+    """
+
+    STEPS = SCRIPTS.parent / "steps"
+
+    def finding_rows(self, rows):
+        table = "\n".join(
+            f"| F-{n:02d} | {title} | {suggestion} | {action} | 理由 |"
+            for n, title, suggestion, action, _ in rows
+        )
+        return f"""| # | 問題 | 最終建議 | Action | Action 理由 |
+|---|---|---|---|---|
+{table}
+
+auto-fix 只是處置建議；沒有使用者另行下令，不修改 code、commit、push 或 PR。
+"""
+
+    def test_inline_blocks_follow_the_publish_step(self):
+        text = " ".join(
+            (self.STEPS / "publish.md").read_text().replace("`", "").split()
+        )
+        exemption = re.search(r"with inline=none appended only on (.*?)\.", text) or (
+            re.search(r"append inline=none only for (.*?)\)", text)
+        )
+        self.assertIsNotNone(exemption, "publish.md names no inline=none rule")
+        block_rule = re.search(
+            r"Then ### Inline Comments per Finding(.*?)\(a finding pinned", text
+        )
+        self.assertIsNotNone(block_rule, "publish.md names no inline block rule")
+        rule = block_rule.group(1)
+
+        def exempt(action, has_line):
+            # Both wordings exempt exactly a no-op row without a file:line.
+            return action == "no-op" and not has_line
+
+        def needs_block(action, has_line):
+            if "every row without inline=none needs at least one block" in rule:
+                return not exempt(action, has_line)
+            if "one block per auto-fix / ask-user row" in rule:
+                return action in ("auto-fix", "ask-user")
+            self.fail(f"unrecognised inline block rule: {rule!r}")
+
+        rows = [
+            (1, "修法明確", "Should Fix", "auto-fix", True),
+            (2, "外部席誤判", "參考用", "no-op", True),
+            (3, "沒有位置的提醒", "參考用", "no-op", False),
+        ]
+        uid_lines, blocks = [], []
+        for n, title, _, action, has_line in rows:
+            suffix = " inline=none" if exempt(action, has_line) else ""
+            uid_lines.append(f"F-{n:02d} finding_uid: {n:020x} action={action}{suffix}")
+            if needs_block(action, has_line):
+                blocks.append(
+                    f"#### F-{n:02d} {title}\n\n**File**: `src/a.ts`\n**Line**: {n}\n\n"
+                    f"**Comment**:\n```\nPAYLOAD-{n}\n```\n"
+                )
+        draft_text = (
+            "# PR #1 Code Review\n\n**Report projection schema**: 1\n"
+            "**Review input basis**: input_binding: verified\n"
+            "**覆蓋 (ENH-A)**: missed 0\n\n## 發現總覽\n\n"
+            + self.finding_rows(rows)
+            + "\n"
+            + "\n".join(uid_lines)
+            + "\n\n### Inline Comments per Finding\n\n"
+            + "\n".join(blocks)
+        )
+        draft, audit, main = self.single_paths()
+        draft.write_text(draft_text)
+        proc = self.publish(draft, audit, main)
+        self.assertEqual(proc.returncode, 0, proc.stderr[-400:])
+
+    def test_zero_prior_findings_follow_the_prior_review_step(self):
+        text = " ".join((self.STEPS / "prior-review.md").read_text().split())
+        match = re.search(
+            r"Zero actionable findings: `([^`]+)`.*?the section[^`]*`([^`]+)`", text
+        )
+        self.assertIsNotNone(match, "prior-review.md names no zero-findings form")
+        header, body = match.groups()
+        draft_text = (
+            minimal_report(2)
+            .replace(
+                "**Prior review continuity**: N-A (no prior audit)",
+                f"**Prior review continuity**: {header}",
+            )
+            .replace("N-A — no prior audit", body)
+        )
+        draft, audit, main = self.single_paths()
+        draft.write_text(draft_text)
+        proc = self.publish(draft, audit, main)
+        self.assertEqual(proc.returncode, 0, proc.stderr[-400:])
 
 
 class LocalReportTest(ProjectionBase):
