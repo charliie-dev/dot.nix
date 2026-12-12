@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -28,13 +29,16 @@ _spec = importlib.util.spec_from_file_location("api_error_auto_continue", HOOK)
 mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(mod)
 
-BLOCK = "block:01a20c9d-38a7-7622-b7a5-5d4aebf3999f"
+# A random block id: a real pane's id would let any call that reached the real rex type into it.
+BLOCK = f"block:{uuid.uuid4()}"
 STUB = r"""#!/usr/bin/env python3
 import json, os, sys
 with open(os.environ["STUB_LOG"], "a") as f:
     f.write(json.dumps(sys.argv[1:]) + "\n")
 spec = json.load(open(os.environ["STUB_SPEC"]))
 ans = spec.get(sys.argv[2], {"exit": 3})
+with open(os.environ["STUB_ANSWERS"], "a") as f:
+    f.write(json.dumps([sys.argv[2], ans.get("result", {}).get("action")]) + "\n")
 sys.stdout.write(json.dumps(ans.get("result", {})))
 sys.exit(ans.get("exit", 0))
 """
@@ -45,19 +49,23 @@ class Hook(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(os.path.realpath(tmp.name))
+        # Cleanups run last-in first-out: wait for the detached senders before the directory goes.
+        self.addCleanup(self.wait_for_senders)
         self.state = self.tmp / "state"
         stub = self.tmp / "rex"
         stub.write_text(STUB)
         stub.chmod(0o755)
         self.log, self.spec_path = self.tmp / "calls.jsonl", self.tmp / "spec.json"
+        self.answers = self.tmp / "answers.jsonl"
         self.env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-            "HOME": os.environ.get("HOME", ""),
+            "HOME": str(self.tmp),
             "API_ERROR_AUTO_CONTINUE_STATE_DIR": str(self.state),
             "API_ERROR_AUTO_CONTINUE_REX": str(stub),
             "REX_BLOCK": BLOCK,
             "STUB_LOG": str(self.log),
             "STUB_SPEC": str(self.spec_path),
+            "STUB_ANSWERS": str(self.answers),
         }
         self.spec(
             {
@@ -71,6 +79,23 @@ class Hook(unittest.TestCase):
 
     def spec(self, data):
         self.spec_path.write_text(json.dumps(data))
+
+    def wait_for_senders(self, timeout=10):
+        """Every scheduled continue spawns one detached sender; each must have called the stub."""
+        end = time.monotonic() + timeout
+        while True:
+            answers = (
+                [json.loads(x) for x in self.answers.read_text().splitlines()]
+                if self.answers.exists()
+                else []
+            )
+            scheduled = answers.count(["agent_auto_continue", "scheduled"])
+            sent = sum(1 for a in answers if a[0] == "agent_auto_continue_send")
+            if sent >= scheduled:
+                return
+            if time.monotonic() > end:
+                self.fail(f"{scheduled - sent} detached sender(s) still running")
+            time.sleep(0.1)
 
     def run_hook(self, mode, payload, env=None):
         r = subprocess.run(
@@ -231,10 +256,32 @@ class Hook(unittest.TestCase):
                 "PATH": "/nonexistent",
             },
         )
+        self.assertEqual(self.rows()[-1]["rex"], "missing")
         self.state.mkdir(exist_ok=True)
         (self.state / "api-error-auto-continue.disabled").write_text("")
         self.failure("overloaded")
         self.assertEqual(len(self.actions("agent_auto_continue")), 1)
+
+    def test_missing_override_never_falls_back_to_another_rex(self):
+        # A rex on PATH and one at the app path stand in for the real binary; neither may run.
+        decoy_log = self.tmp / "decoy.log"
+        decoy = f"#!/bin/sh\necho called >> {decoy_log}\n"
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        app = self.tmp / mod.REX_APP.removeprefix("~/")
+        app.parent.mkdir(parents=True)
+        for path in (bin_dir / "rex", app):
+            path.write_text(decoy)
+            path.chmod(0o755)
+        self.failure(
+            "overloaded",
+            env={
+                "API_ERROR_AUTO_CONTINUE_REX": str(self.tmp / "none"),
+                "PATH": f"{bin_dir}:/usr/bin:/bin",
+            },
+        )
+        self.assertEqual(self.rows()[-1]["rex"], "missing")
+        self.assertFalse(decoy_log.exists())
 
     def test_linked_log_is_refused(self):
         victim = self.tmp / "victim"

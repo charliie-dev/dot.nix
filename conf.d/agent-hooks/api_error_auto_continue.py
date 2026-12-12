@@ -137,11 +137,13 @@ def interactive(transcript: str) -> bool:
 
 
 def rex_bin() -> str | None:
-    for candidate in (
-        os.environ.get("API_ERROR_AUTO_CONTINUE_REX"),
-        shutil.which("rex"),
-        os.path.expanduser(REX_APP),
-    ):
+    # An override (tests, a stub) is the only candidate: falling back to the real rex would type
+    # into a live pane once the override is gone, e.g. after a test removed its temporary directory.
+    if "API_ERROR_AUTO_CONTINUE_REX" in os.environ:
+        candidates = (os.environ["API_ERROR_AUTO_CONTINUE_REX"],)
+    else:
+        candidates = (shutil.which("rex"), os.path.expanduser(REX_APP))
+    for candidate in candidates:
         if candidate and os.access(candidate, os.X_OK):
             return candidate
     return None
