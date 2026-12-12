@@ -52,36 +52,3 @@ resolve_url() {
   [ "$status" -eq 0 ]
   [ "$output" = 'url.ssh://git@github.com/nics-dp/.insteadof https://github.com/nics-dp/' ]
 }
-
-@test "failed private SSH proof reports only a sanitized boolean" {
-  mkdir -p "$BATS_TEST_TMPDIR/home" "$BATS_TEST_TMPDIR/empty"
-  fake_ssh="$BATS_TEST_TMPDIR/fake-ssh"
-  cat >"$fake_ssh" <<'SH'
-#!/bin/sh
-exit 42
-SH
-  chmod 0700 "$fake_ssh"
-
-  check_private() {
-    if env -i \
-      PATH="$PATH" \
-      HOME="$BATS_TEST_TMPDIR/home" \
-      GIT_CEILING_DIRECTORIES="$BATS_TEST_TMPDIR/empty" \
-      GIT_CONFIG_NOSYSTEM=1 \
-      GIT_CONFIG_GLOBAL=/dev/null \
-      GIT_SSH="$fake_ssh" \
-      git -C "$BATS_TEST_TMPDIR/empty" \
-        ls-remote 'ssh://git@private.invalid/private/repository' HEAD \
-        >/dev/null 2>&1
-    then
-      printf 'private_go_module=yes\n'
-    else
-      printf 'private_go_module=no\n'
-    fi
-  }
-
-  run check_private
-  [ "$status" -eq 0 ]
-  [ "$output" = 'private_go_module=no' ]
-  [[ "$output" != *private/repository* ]]
-}

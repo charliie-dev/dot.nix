@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+#MISE description="Run every Bats suite against the platform's host fixture"
+#MISE raw=true
+# The Doppler and Bedrock suites are left to ci:bedrock-api-key, which also forbids skips there.
+# Platform skips (Darwin-only launchd, no topgrade on PATH) are expected and allowed here.
+set -euo pipefail
+
+system=$(nix eval --impure --raw --expr 'builtins.currentSystem')
+case "$system" in
+  aarch64-darwin) fixture='charles@24041-LABNB01' ;;
+  x86_64-linux) fixture='charles@callisto' ;;
+  aarch64-linux) fixture='charles@pluto' ;;
+  *) printf 'Unsupported test platform: %s\n' "$system" >&2; exit 1 ;;
+esac
+export HM_CONFIG="${HM_CONFIG:-$fixture}"
+if [[ ! "$HM_CONFIG" =~ ^[a-zA-Z0-9@._-]+$ ]]; then
+  printf 'Invalid host fixture name\n' >&2
+  exit 1
+fi
+
+temporary=$(mktemp -d "${TMPDIR:-/tmp}/bats-ci.XXXXXX")
+trap 'rm -rf -- "$temporary"' EXIT
+export TMPDIR="$temporary"
+
+suites=()
+while IFS= read -r suite; do
+  case "$suite" in
+    tests/secrets/doppler-run.bats | tests/secrets/bedrock-api-key.bats) ;;
+    *) suites+=("$suite") ;;
+  esac
+done < <(find tests -name '*.bats' -type f | LC_ALL=C sort)
+
+bats --formatter tap --timing "${suites[@]}"

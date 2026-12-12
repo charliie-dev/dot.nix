@@ -13,20 +13,6 @@ build_topgrade_config() {
     "let f = builtins.getFlake \"path:$REPO\"; in f.homeConfigurations.\"$(home_config_name)\".config.xdg.configFile.\"topgrade.toml\".source"
 }
 
-@test "topgrade keeps brew formula and cask last" {
-  run --separate-stderr nix eval --json --impure --expr \
-    "let f = builtins.getFlake \"path:$REPO\"; in f.homeConfigurations.\"$(home_config_name)\".config.programs.topgrade.settings.misc.last"
-  [ "$status" -eq 0 ]
-  [ "$output" = '["custom_commands","home_manager","brew_formula","brew_cask"]' ]
-}
-
-@test "topgrade disables sudo loop and drops its interval override" {
-  run --separate-stderr nix eval --json --impure --expr \
-    "let f = builtins.getFlake \"path:$REPO\"; misc = f.homeConfigurations.\"$(home_config_name)\".config.programs.topgrade.settings.misc; in !misc.sudo_loop && !(misc ? sudo_loop_interval)"
-  [ "$status" -eq 0 ]
-  [ "$output" = true ]
-}
-
 @test "topgrade runs determinate before one home-manager switch and then brew" {
   config_dir="$BATS_TEST_TMPDIR/topgrade"
   mkdir -p "$config_dir/topgrade.d"

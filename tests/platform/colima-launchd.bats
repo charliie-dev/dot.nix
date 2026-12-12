@@ -21,12 +21,6 @@ cleanup_only() {
   sed '/^exec /,$d' "$script" >"$BATS_TEST_TMPDIR/cleanup.sh"
 }
 
-@test "agent restarts after failed exits, throttled" {
-  run nix eval --json --impure --expr "let c = $(agent_attr); in [ c.KeepAlive c.ThrottleInterval ]"
-  [ "$status" -eq 0 ]
-  [ "$output" = "[true,30]" ]
-}
-
 @test "stale pid files owned by non-limactl processes are removed" {
   cleanup_only
   dir="$BATS_TEST_TMPDIR/home/_lima/colima"

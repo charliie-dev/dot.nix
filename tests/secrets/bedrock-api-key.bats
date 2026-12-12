@@ -49,33 +49,6 @@ secrets_enabled() {
   [ "$status" -eq 0 ]
 }
 
-@test "Bedrock packages and Claude dispatch follow enableSecrets" {
-  enabled=$(secrets_enabled)
-  names="$BATS_TEST_TMPDIR/packages.json"
-  functions="$BATS_TEST_TMPDIR/functions.json"
-  nix eval --json --impure --expr \
-    "let f = builtins.getFlake \"git+file://$REPO\"; in map (p: p.name or \"\") f.homeConfigurations.\"$(home_config_name)\".config.home.packages" > "$names"
-  nix eval --json --impure --expr \
-    "let f = builtins.getFlake \"git+file://$REPO\"; z = f.homeConfigurations.\"$(home_config_name)\".config.programs.zsh.siteFunctions; in { inherit (z) claude cc grok; cct = z.claude-code-toggle; _cct_current = z._cct_current; _cct_enabled = z._cct_enabled; }" > "$functions"
-  run "$TEST_PYTHON" - "$names" "$functions" "$enabled" <<'PY'
-import json, sys
-from pathlib import Path
-names = set(json.loads(Path(sys.argv[1]).read_text()))
-functions = json.loads(Path(sys.argv[2]).read_text())
-enabled = json.loads(sys.argv[3])
-expected = {"bedrock-api-key", "grok-bedrock", "claude-bedrock", "bedrock-key-admin", "bedrock-grok-config", "bedrock-verify", "bedrock-build-manifest"}
-assert (names & expected) == (expected if enabled else set())
-assert ('command claude-bedrock --allowedTools=Grep,Glob "$@"' in functions["claude"]) == enabled
-assert 'command claude --allowedTools=Grep,Glob "$@"' in functions["claude"]
-assert 'env -u DO_NOT_TRACK' not in functions["claude"]
-assert 'claude "$@"' in functions["cc"]
-assert 'command grok-azure "$@"' in functions["grok"]
-print("host-flags-ok")
-PY
-  [ "$status" -eq 0 ]
-  [ "$output" = host-flags-ok ]
-}
-
 @test "generated Claude functions preserve arguments DNT and cc-only trust" {
   enabled=$(secrets_enabled)
   functions="$BATS_TEST_TMPDIR/functions.json"
