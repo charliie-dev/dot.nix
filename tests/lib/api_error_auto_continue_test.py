@@ -203,6 +203,39 @@ class Hook(unittest.TestCase):
         self.assertEqual(self.calls(), [])
         self.assertTrue(all(r["action"] == "ignore" for r in self.rows()))
 
+    # ---- ported from upstream bdd1135: a relay's mid-stream overload arrives as error=unknown ----
+
+    def test_transient_overload_markers_reach_rex(self):
+        samples = (
+            "API Error: This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
+            'API Error: Google Gemini: 503 Service Unavailable: [{ "error": { "code": 503, "message": "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.", "status": "UNAVAILABLE" } } ]',
+            "API Error: Our servers are currently overloaded. Please try again later.",
+        )
+        for idx, message in enumerate(samples, 1):
+            with self.subTest(message=message[:60]):
+                self.failure("unknown", message, session=f"overload-{idx}")
+                argv = [c for c in self.calls() if c[1] == "agent_auto_continue"][-1]
+                self.assertIn("kind=transient_overload", argv)
+                # The overload wait lives in init.lua (overload_delay), not in a delay= pair.
+                self.assertFalse(any(a.startswith("delay=") for a in argv))
+        self.assertEqual(len(self.actions("agent_auto_continue")), len(samples))
+
+    def test_transient_overload_rejects_generic_or_non_api_error_or_other_types(self):
+        high_demand = "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later."
+        for error, message in (
+            ("unknown", "API Error: Please try again later."),
+            ("unknown", f"Discussing {high_demand} in normal assistant prose."),
+            ("invalid_request", f"API Error: {high_demand}"),
+            ("rate_limit", f"API Error: {high_demand}"),
+            (
+                "rate_limit",
+                "You've hit your weekly limit · resets Nov 26 at 3am (Asia/Taipei)",
+            ),
+        ):
+            self.failure(error, message)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual([r["action"] for r in self.rows()], ["ignore"] * 5)
+
     def test_outside_rex_or_non_interactive_sessions_do_nothing(self):
         self.failure("overloaded", env={"REX_BLOCK": ""})
         self.failure("overloaded", env={"REX_BLOCK": "block:$(touch x)"})

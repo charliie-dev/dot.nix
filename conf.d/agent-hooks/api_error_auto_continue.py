@@ -3,7 +3,8 @@
 
 用法：api-error-auto-continue failure|stop，stdin 是 hook payload。
 
-- failure（StopFailure）：錯誤可重試（server_error、overloaded、串流中斷、上游 429）時，以
+- failure（StopFailure）：錯誤可重試（server_error、overloaded、串流中斷、中繼站串流開始後才回的
+  暫時性過載、上游 429）時，以
   `rex do agent_auto_continue -b $REX_BLOCK kind=… delay=…` 交給 Rex。送什麼文字、等幾秒、
   連續上限與開關都在 home-manager 的 Rex 設定（modules/apps/rex/init.lua）；本檔只判斷錯誤類型，
   429 時從錯誤訊息的「not asked again before HH:MM」算出要等幾秒。
@@ -12,7 +13,8 @@
 - stop（Stop）：本 session 先前觸發過續跑時，呼叫 agent_auto_continue_reset 讓 Rex 歸零計數。
 
 0. Threat model：提示型自動化，判不出來就什麼都不做（不打字）。
-- 明文不承諾：只認上面四種錯誤；不保證續跑會成功（同一上限可能再撞，由 Rex 的連續上限止損）；
+- 明文不承諾：只認上面五種錯誤（暫時性過載只認 error=unknown、以 `API Error:` 開頭且含
+  OVERLOAD_MARKERS 原句的訊息，泛用的 "Please try again later." 或一般對話裡引用原句都不算）；不保證續跑會成功（同一上限可能再撞，由 Rex 的連續上限止損）；
   使用者正在打字時可能交錯（Rex 送字前只確認 Claude Code 不是 working／blocked）；
   不在 Rex（沒有 REX_BLOCK）或不是互動 session（`claude -p` 等）時不動作。
 
@@ -38,6 +40,12 @@ from pathlib import Path
 
 RETRYABLE_TYPES = {"server_error", "overloaded"}
 STREAM_CUT_MARKER = "stream disconnected before completion"
+# 串流開始後（例如已有 thinking block）上游才回容量過載時，中繼站已送出 HTTP 200，
+# 只能改送 SSE error(type=api_error)，CC 會歸成 error=unknown；只收已實證的暫時性過載原句
+OVERLOAD_MARKERS = (
+    "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
+    "Our servers are currently overloaded. Please try again later.",
+)
 RATE_LIMIT_MARKER = "API Error: Request rejected (429)"
 RATE_LIMIT_BASE = 30
 HELD_UNTIL_RE = re.compile(
@@ -85,6 +93,12 @@ def classify(payload: dict) -> str | None:
         return error
     if error == "unknown" and STREAM_CUT_MARKER in message:
         return "stream_cut"
+    if (
+        error == "unknown"
+        and message.startswith("API Error:")
+        and any(m in message for m in OVERLOAD_MARKERS)
+    ):
+        return "transient_overload"
     if error == "rate_limit" and RATE_LIMIT_MARKER in message:
         return "rate_limit"
     return None

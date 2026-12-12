@@ -132,6 +132,8 @@ local auto_continue = {
 	text = "繼續原本的工作。(上一輪因 API 錯誤中斷,不是任務完成)",
 	-- server_error / overloaded / 串流中斷:幾秒後送出
 	delay = 3,
+	-- 中繼站串流開始後才回的暫時性容量過載(error=unknown):等久一點再送
+	overload_delay = 15,
 	-- 上游 429:hook 依錯誤訊息算出可重試的時間,這裡是上限(秒)
 	rate_limit_max_delay = 960,
 	-- 連續自動續跑的上限;每個 pane 分開計,正常結束一輪或 config reload 後歸零
@@ -177,6 +179,8 @@ rex.action({
 		local delay = auto_continue.delay
 		if args.kind == "rate_limit" then
 			delay = math.min(math.max(tonumber(args.delay) or 30, delay), auto_continue.rate_limit_max_delay)
+		elseif args.kind == "transient_overload" then
+			delay = math.max(auto_continue.overload_delay, delay)
 		end
 		return { action = "scheduled", count = count + 1, delay = delay }
 	end,
