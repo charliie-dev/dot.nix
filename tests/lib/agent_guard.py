@@ -439,6 +439,15 @@ class Switches(Fixture):
                 ("cp --target-directory=~/.claude /somewhere/settings.json", "ask"),
                 ("install -m 600 /x/settings.json ~/.claude/", "ask"),
                 ('cp "$F" ~/.claude/', "ask"),
+                # After an untracked cd a relative destination may be a .claude dir, so
+                # the copied name decides. A run-time prefix with a spelled-out last
+                # component still names the file; an unknown name may be settings.json.
+                ("cd $T; cp $O/settings.json R/x/", "ask"),
+                ('cd "$T"; cp "$F" R/x/', "ask"),
+                ("cd $T; cp $O/$N R/x/", "ask"),
+                ("cd $T; cp $O/ R/x/", "ask"),
+                ("cd $T; cp $O/HEAD ${O}/index R/x/", None),
+                ('cd "$T"; cp "$O/HEAD" R/x/', None),
                 # Ordinary writes stay silent.
                 ("cat <<'EOF' > notes.md\nhi\nEOF", None),
                 ("> out.log", None),
