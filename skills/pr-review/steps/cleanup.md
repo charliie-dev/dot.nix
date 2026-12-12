@@ -16,15 +16,23 @@ to work in it; tell them its path.
    ```
 
    `preparation_path` is required: the helper removes only a detached `review-pr-*` worktree that
-   this run's state records (a non-local target, or a cancel's `left_to_step7`), never a local
-   target's checkout. `"status": "OK"` → removed (an emptied `review-pr-<run_id>` parent goes
-   too). `REFUSED` names why (`REMOVE_INPUT_MISSING`, `REMOVE_NOT_RECORDED`,
-   `REMOVE_NOT_DETACHED`, `REMOVE_SYMLINK`, `REMOVE_NOT_A_WORKTREE`, …): report it and leave the
-   path alone. `ERROR` / `REMOVE_FAILED` with `Operation not permitted` in `detail` is the sandbox
-   refusing `<checkout>/.git`: rerun that same call with the sandbox disabled. Never run
+   this run's state records (a non-local target, or a cancel's `left_to_step7`) and that holds no
+   unsaved work, never a local target's checkout. `"status": "OK"` → removed (an emptied
+   `review-pr-<run_id>` parent goes too). `REFUSED` names why (`REMOVE_INPUT_MISSING`,
+   `REMOVE_NOT_RECORDED`, `REMOVE_NOT_DETACHED`, `REMOVE_SYMLINK`, `REMOVE_NOT_A_WORKTREE`, …):
+   report it and leave the path alone. `REMOVE_DIRTY` means the worktree has uncommitted tracked
+   edits or untracked files (`dirty_paths`, first 50 of `dirty_count`) or a HEAD no ref contains
+   (`unreachable_head`, commits made there): stop, show those to the user and ask whether to keep
+   it or have them clean it up; never retry with force, `git worktree remove` or `rm`. A
+   reviewer's own edit (a lockfile touched by a dependency install) refuses the same way; the
+   user decides. Files git ignores are not checked and go with the worktree. `ERROR` /
+   `REMOVE_FAILED` with `Operation not permitted` in `detail` is the sandbox refusing
+   `<checkout>/.git`: rerun that same call with the sandbox disabled. Never run
    `git worktree remove` or `rm` on a review root yourself. A leftover at this run's
-   `review_root` (Step 2.5) is removed with this run's `preparation_path`; any other leftover is
-   the user's to remove: name its path and leave it.
+   `review_root` (Step 2.5) is removed with this run's `preparation_path` unless it answers
+   `REMOVE_DIRTY`; any other leftover is the user's to remove: name its path and leave it. A
+   worktree the user kept is protected only by that check: their tracked edits, untracked files
+   and commits survive a later run, ignored files do not.
 2. **Fork refs** this run created: `git -C <checkout> update-ref -d refs/remotes/origin/pr-review/pr-<N>`
    (its own call; it writes `<checkout>/.git`, so it may need the unsandboxed rerun).
 3. **Materials**:
@@ -40,7 +48,8 @@ to work in it; tell them its path.
    state file `<…>/runs/<run_id>.json` stays as the record of the run.
 4. Temp files this run created with `mktemp`: delete them.
 
-Done when: every review root is removed or kept on request, and the cleanup results are reported.
+Done when: every review root is removed, kept on request, or left after `REMOVE_DIRTY` with the
+user's answer, and the cleanup results are reported.
 
 ## Step 8: Post comments (only on the user's explicit yes)
 

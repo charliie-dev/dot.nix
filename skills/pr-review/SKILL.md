@@ -303,8 +303,9 @@ Read `steps/cleanup.md`. Worktrees are removed only through `pr-review-targets.p
 remove-worktree`; local targets have none. Posting PR comments (Step 8 there) happens only on the
 user's explicit yes after they have read the report.
 
-Done when: every review root this run created is removed or kept at the user's request, run
-materials are cleaned, and nothing was posted without that yes.
+Done when: every review root this run created is removed or kept at the user's request (a
+`REMOVE_DIRTY` refusal is never forced: the user decides), run materials are cleaned, and nothing
+was posted without that yes.
 
 ## Failure handling
 
