@@ -47,9 +47,13 @@ Locked 面三路徑：
 4. 一張 permit 放行多次修改 → 用過即刪除；第二次修改要新的 permit。
 5. 把 mise 或 imp:weakens 弄壞 → 判不出來時 deny（安全型），使用者可用 permit 或 sentinel 放行。
 6. 把放寬拆成「先改壞 frontmatter 讓舊內容無法解析，再刪 tests」→ 第一步「新內容無法解析」本身就算放寬。
-7. 換拼法改同一個檔（docs/Contract/c1.md、C1.MD、.IMP.TOML；APFS 不分大小寫）、經 symlink
-   目錄或 hard link 改 → 以 dev/inode 比對 root 的 .imp.toml 與 docs/contract/*.md，照樣判定；
-   rel 與 permit target 用磁碟上的真名。
+7. 換拼法改同一個檔 → 先照工具的解析方式把 file_path 正規化（tool_path：
+   相對路徑接 payload cwd、純字面 normpath，在任何 stat 之前），所以 `c1.md/`、`c1.md/.`、
+   `c1.md/../c1.md`、`nope/../c1.md`、`.imp.toml/.` 跟 c1.md
+   是同一個目標；再以 dev/inode 比對 root 的 .imp.toml 與 docs/contract/*.md，大小寫不同
+   （docs/Contract/c1.md、C1.MD、.IMP.TOML；APFS 不分大小寫）、經 symlink 目錄或 hard link 改都照樣判定；
+   rel 與 permit target 用磁碟上的真名。未涵蓋：`symlink/../x` 這類寫法工具與本 gate 都按字面解析，
+   跟 kernel 的結果不同時以工具為準。
 8. 先在 docs/ 寫一個 .imp.toml，或在 docs/contract/ 寫一個 .git，讓 root 搜尋提早停下 →
    root 搜尋不停在最近的 .imp.toml 也不停在 .git，外層 repo 的 Contract 仍是目標。另外在
    imp root 底下新增或修改 .imp.toml 或 .git（root 自己的 .imp.toml 與 .git/ 除外）一律 ask：
@@ -96,6 +100,13 @@ def clean(text: str, limit: int = 1500) -> str:
 
 def permit_key(session: str, root: str, target: str) -> str:
     return hashlib.sha256(f"{session}\0{root}\0{target}".encode()).hexdigest()[:32]
+
+
+def tool_path(raw: str, cwd: str | None) -> str:
+    """Write／Edit 實際寫入的路徑：相對路徑接在 payload 的 cwd 後面，再做純字面的 normpath（不 stat、不解 symlink）。工具就是這樣解析的，
+    所以 `c1.md/.`、`c1.md/`、`nope/../c1.md` 這類 kernel 不接受的寫法照樣寫到 c1.md；
+    之後的 targets、scope_marker、proposed 都只看這一個路徑。"""
+    return os.path.normpath(os.path.join(cwd or os.getcwd(), raw))
 
 
 def _spellings(path: str) -> list[Path]:
@@ -291,11 +302,8 @@ def decide(payload: dict) -> dict | None:
     raw = ti.get("file_path") if isinstance(ti, dict) else None
     if tool not in TOOLS or not isinstance(raw, str) or not raw:
         return None
-    path = (
-        raw
-        if os.path.isabs(raw)
-        else os.path.join(payload.get("cwd") or os.getcwd(), raw)
-    )
+    cwd = payload.get("cwd")
+    path = tool_path(raw, cwd if isinstance(cwd, str) else None)
     session = str(payload.get("session_id") or "")
     found = targets(path)
     if not found:
