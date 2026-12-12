@@ -21,6 +21,9 @@
         node = "latest"; # runtime for npm tools and nub
         python = "latest";
         uv = "latest";
+        # Runs tests/lib/rex_auto_continue_test.py (init.lua under a mocked rex);
+        # Rex embeds Lua 5.4, so stay on that line.
+        lua = "5.4";
 
         # LSP
         "aqua:LuaLS/lua-language-server" = "latest";
