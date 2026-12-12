@@ -207,9 +207,16 @@ def split_top_level_args(masked: str, start: int):
     return None
 
 
-def object_has_routing(src: str, masked: str, a: int, b: int) -> bool:
+def object_entries(
+    src: str, masked: str, a: int, b: int
+) -> list[tuple[str, str | None]]:
+    """(key, value source) per top-level entry of the object literal at a..b; a spread is "...".
+
+    Key and value bounds come from the masked text, so a comment before a key or after a value
+    neither hides the key nor joins it; value is None for a shorthand or a spread.
+    """
     end = masked.rfind("}", a, b)
-    d, entry_start, entries = 0, a + 1, []
+    d, entry_start, spans = 0, a + 1, []
     for i in range(a + 1, end):
         c = masked[i]
         if c in "([{":
@@ -217,17 +224,36 @@ def object_has_routing(src: str, masked: str, a: int, b: int) -> bool:
         elif c in ")]}":
             d -= 1
         elif c == "," and d == 0:
-            entries.append((entry_start, i))
+            spans.append((entry_start, i))
             entry_start = i + 1
-    entries.append((entry_start, end))
-    for s0, s1 in entries:
-        if src[s0:s1].strip().startswith("..."):
-            return True
-        colon = masked[s0:s1].find(":")
-        key = (src[s0 : s0 + colon] if colon != -1 else src[s0:s1]).strip().strip("'\"")
-        if key in ("model", "agentType"):
-            return True
-    return False
+    spans.append((entry_start, end))
+    out: list[tuple[str, str | None]] = []
+    for s0, s1 in spans:
+        k = s0 + len(masked[s0:s1]) - len(masked[s0:s1].lstrip())
+        if masked.startswith("...", k):
+            out.append(("...", None))
+            continue
+        colon = masked.find(":", k, s1)
+        stop = s1 if colon == -1 else colon
+        key = src[k : k + len(masked[k:stop].rstrip())].strip("'\"`")
+        if colon == -1:
+            out.append((key, None))
+            continue
+        v0 = (
+            colon
+            + 1
+            + len(masked[colon + 1 : s1])
+            - len(masked[colon + 1 : s1].lstrip())
+        )
+        out.append((key, src[v0 : v0 + len(masked[v0:s1].rstrip())]))
+    return out
+
+
+def object_has_routing(src: str, masked: str, a: int, b: int) -> bool:
+    return any(
+        key in ("...", "model", "agentType")
+        for key, _ in object_entries(src, masked, a, b)
+    )
 
 
 def find_missing(src: str) -> list[int]:

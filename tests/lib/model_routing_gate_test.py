@@ -100,6 +100,18 @@ const p = `template ${'agent("x")'} text`
 """
         self.assertIsNone(self.workflow(script))
 
+    def test_a_comment_before_a_key_or_spread_does_not_hide_it(self):
+        scripts = (
+            "await agent('x', {\n  // cheap is fine\n  model: 'haiku',\n})\n",
+            "await agent('x', { label: 'l', // note\n  model: 'sonnet' })\n",
+            "await agent('x', { /* shared */ ...base })\n",
+            "await agent('x', { /* typed */ agentType: 'Explore' })\n",
+            "await agent('x', { /* q */ 'model': 'opus' })\n",
+        )
+        for script in scripts:
+            with self.subTest(script=script):
+                self.assertIsNone(self.workflow(script))
+
     # ---- known-bad -------------------------------------------------------------------------
 
     def test_agent_without_model_is_denied_with_the_rule(self):
@@ -122,6 +134,9 @@ const p = `template ${'agent("x")'} text`
         out = self.workflow(script)
         self.assertTrue(self.denied(out))
         self.assertIn("缺漏行號：1, 2", out["permissionDecisionReason"])
+        # A key that only appears inside a comment or a string does not count.
+        commented = "await agent('x', {\n  // model: 'haiku',\n  label: 'model: x' })\n"
+        self.assertTrue(self.denied(self.workflow(commented)))
 
     # ---- boundary --------------------------------------------------------------------------
 
