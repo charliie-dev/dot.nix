@@ -153,7 +153,7 @@ run("agent_auto_continue", { session = "B" })
         )
         self.assertEqual(out[1]["action"], "no_agent")
 
-    def test_send_types_only_into_the_same_idle_foreground_agent(self):
+    def test_send_types_only_into_the_same_idle_or_errored_foreground_agent(self):
         out = self.lua(
             """
 world.records, world.fg = { agent(100, "idle") }, 100

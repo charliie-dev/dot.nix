@@ -45,7 +45,7 @@ def wait_file(path: Path, process: subprocess.Popen[bytes]) -> None:
 
 class ProcessContracts(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR", "/tmp"))
+        temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.env = {"HOME": str(self.root), "PATH": "/usr/bin:/bin"}

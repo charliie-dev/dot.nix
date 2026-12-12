@@ -32,9 +32,7 @@ SHELL_POLICY = {
 
 class GrokContracts(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(
-            prefix="bedrock-grok-", dir=os.environ.get("TMPDIR", "/tmp")
-        )
+        self.temporary = tempfile.TemporaryDirectory(prefix="bedrock-grok-")
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         self.home = self.root / "grok"
