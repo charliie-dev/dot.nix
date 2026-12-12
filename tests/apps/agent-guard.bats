@@ -45,6 +45,10 @@ check() {
   check Git
 }
 
+@test "writes to Claude settings and hook switches ask, however the shell spells them" {
+  check Switches
+}
+
 @test "missing targets and malformed input ask; unparseable syntax is left to Bashka" {
   check Failures
 }

@@ -376,6 +376,44 @@ class Git(Fixture):
         self.assertEqual(self.decision("git reset --hard", cwd=self.root), "ask")
 
 
+class Switches(Fixture):
+    def setUp(self):
+        super().setUp()
+        (self.home / ".claude").mkdir()
+        (self.home / ".local/state/agent-hooks").mkdir(parents=True)
+
+    def test_switch_writes_through_redirects_in_place_and_directories_ask(self):
+        settings = "~/.claude/settings.json"
+        self.check(
+            [
+                (f"cat <<'EOF' > {settings}\n{{}}\nEOF", "ask"),
+                (f"cat > {settings} <<'EOF'\n{{}}\nEOF", "ask"),
+                (f"> {settings}", "ask"),
+                (">> ~/.local/state/agent-hooks/dotenv-read-gate.off", "ask"),
+                (f"sed -i.bak 's/a/b/' {settings}", "ask"),
+                (f"sed -Ei 's/a/b/' {settings}", "ask"),
+                (f"perl -i.bak -pe 's/a/b/' {settings}", "ask"),
+                (f"perl -pi.orig -e 's/a/b/' {settings}", "ask"),
+                ("cp /somewhere/settings.json ~/.claude/", "ask"),
+                ("cp /somewhere/settings.json ~/.claude", "ask"),
+                ("mv /somewhere/settings.local.json ~/.claude/", "ask"),
+                ("cp -t ~/.claude /somewhere/settings.json", "ask"),
+                ("cp --target-directory=~/.claude /somewhere/settings.json", "ask"),
+                ("install -m 600 /x/settings.json ~/.claude/", "ask"),
+                ('cp "$F" ~/.claude/', "ask"),
+                # Ordinary writes stay silent.
+                ("cat <<'EOF' > notes.md\nhi\nEOF", None),
+                ("> out.log", None),
+                ("sed -i.bak 's/a/b/' notes.txt", None),
+                ("perl -i.bak -pe 's/a/b/' notes.txt", None),
+                ("cp /somewhere/notes.md ~/.claude/", None),
+                ("cp -t /somewhere/backup ~/.claude/settings.json", None),
+                ("cp ~/.claude/settings.json /somewhere/backup/", None),
+                ("sed -n 's/a/b/p' ~/.claude/settings.json", None),
+            ]
+        )
+
+
 class Failures(Fixture):
     def test_missing_target_list_asks(self):
         moved = TARGETS.with_suffix(".moved")

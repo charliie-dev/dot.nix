@@ -250,6 +250,8 @@ WRITE_ANY = {
     "sponge",
 }
 WRITE_LAST = {"cp", "install", "ln", "rsync"}
+# A directory destination receives the sources under their own names.
+COPY_INTO_DIRECTORY = {"cp", "mv", "install", "ln"}
 IN_PLACE = {"sed", "perl", "gsed", "yq"}
 # Git settings that decide which hooks run, and environment that replaces git config.
 HOOK_KEYS = ("core.hookspath", "hook.")
@@ -669,6 +671,9 @@ class Shell:
                     # list; Bash applies it to the last command, so it resolves against
                     # the directory the list ends in, which self.cwd now holds.
                     self.redirect_writes("a redirect", extra, data)
+            else:
+                # A bare `> f` truncates f with no command at all.
+                self.redirect_writes("a redirect", extra, data)
             for child in extra:
                 yield from self.commands(child, data)
             return
@@ -875,7 +880,15 @@ class Shell:
 
     def redirect_targets(self, redirects, data):
         targets = []
-        for redirect in redirects:
+        # `cat <<'EOF' > f` nests the file redirect inside the heredoc redirect.
+        stack = list(redirects)
+        while stack:
+            redirect = stack.pop(0)
+            if redirect.type in {"heredoc_redirect", "herestring_redirect"}:
+                stack.extend(
+                    c for c in redirect.named_children if c.type.endswith("redirect")
+                )
+                continue
             if redirect.type != "file_redirect":
                 continue
             operator = next((c.type for c in redirect.children if not c.is_named), "")
@@ -894,16 +907,82 @@ class Shell:
             base in IN_PLACE
             and any(
                 a is not None
-                and (a.startswith(("--in-place", "--inplace")) or short_cluster(a, "i"))
+                and (
+                    a.startswith(("--in-place", "--inplace"))
+                    # -i.bak, -i'', -Ei, perl -pi.orig: any short cluster reaching i.
+                    or re.match(r"-[A-Za-z]*i", a) is not None
+                )
                 for a in args
             )
         ):
             targets += operands
         elif base in WRITE_LAST:
-            targets += operands[-1:]
+            explicit, created = (
+                self.into_directory(args)
+                if base in COPY_INTO_DIRECTORY
+                else (False, [])
+            )
+            # With -t DIR the last operand is a source, not the destination.
+            targets += created if explicit else operands[-1:] + created
         elif base == "dd":
             targets += [a[3:] for a in operands if a.startswith("of=")]
+        if base in COPY_INTO_DIRECTORY - WRITE_LAST:
+            targets += self.into_directory(args)[1]
         self.ask_switches(base, targets)
+
+    def into_directory(self, args):
+        """(-t given, paths cp/mv/install/ln create when the destination is a directory).
+
+        `cp src ~/.claude/` writes ~/.claude/<basename of src>; `cp -t dir src` too."""
+        directory, explicit, operands, index = None, False, [], 0
+        while index < len(args):
+            value = args[index]
+            index += 1
+            if value is None or not value.startswith("-") or value == "-":
+                operands.append(value)
+            elif value == "--":
+                operands += args[index:]
+                break
+            elif value.startswith("--target-directory"):
+                explicit = True
+                if "=" in value:
+                    directory = value.split("=", 1)[1]
+                elif index < len(args):
+                    directory = args[index]
+                    index += 1
+            elif not value.startswith("--"):
+                cluster = re.match(r"-[A-Za-z]*?t(.*)", value)
+                if cluster:
+                    explicit = True
+                    if cluster.group(1):
+                        directory = cluster.group(1)
+                    elif index < len(args):
+                        directory = args[index]
+                        index += 1
+        sources = operands
+        if not explicit:
+            if len(operands) < 2 or operands[-1] is None:
+                return False, []
+            directory, sources = operands[-1], operands[:-1]
+            resolved = self.absolute(directory)
+            if not directory.endswith("/") and not (
+                resolved is not None and os.path.isdir(resolved)
+            ):
+                return False, []
+        if directory is None:
+            return explicit, []
+        directory = directory.rstrip("/") or "/"
+        found = []
+        for source in sources:
+            # A file whose name is only known at run time could be settings.json.
+            name = (
+                "settings.json"
+                if source is None
+                else posixpath.basename(source.rstrip("/"))
+            )
+            if name:
+                found.append(posixpath.join(directory, name))
+        return explicit, found
 
     def ask_switches(self, base, targets):
         for target in targets:
