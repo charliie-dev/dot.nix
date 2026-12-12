@@ -54,7 +54,9 @@ Add verbatim:
    JSON
    ```
 
-   `<stable_id>` is the reconcile result's `stable_id`.
+   `<stable_id>` is the reconcile result's `stable_id`. Both commands write under `<reports>`,
+   which the sandbox refuses by default (`Operation not permitted`): rerun each that fails with
+   the sandbox disabled (SKILL.md, State directory).
 5. Append to the draft (Edit): 「審查工具比較」, 「沒做的部分（結案對帳）」 and 「這次審查範圍」 from
    `steps/publish.md`, and 「待確認問題」 when any question survived. Do not edit what render wrote.
 

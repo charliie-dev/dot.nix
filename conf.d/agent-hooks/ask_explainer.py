@@ -1,4 +1,6 @@
 # Adapted from GGGODLIN/gggodlin-cc-harness hooks/ask-explainer.py (MIT, see README.md).
+# Not ported from bdd1135: the Groq leg through upstream's local relay, stripping ANTHROPIC_* slot variables
+# and pinning a Haiku model id; here the reader is `claude -p --model haiku` on the session's provider.
 """
 Wraps one PreToolUse command hook: runs it unchanged, and when it answers `ask`, appends a history-free Haiku
 reading of the tool call to the reason the approval dialog shows.
@@ -15,7 +17,12 @@ Explicitly not promised:
 - Script detection is string matching on common entries (`node x.js`, `python3 x.py`); it does not parse
   shell semantics. Only the first layer is read; imports are listed, not followed.
 - The reader sees files as they were when the hook ran; a file changed between the dialog and the run is not re-read.
-- Secret masking is pattern-based; an unusual secret shape can still reach the model.
+- Secret masking is pattern-based; an unusual secret shape can still reach the model. Covered before the prompt
+  and the log line are built: tool_input string fields whose key names a secret (password, api_key, token,
+  client_secret, authorization, cookie ... at any depth, so MCP JSON inputs too); in every string, URL
+  userinfo, `key=value`/`key: value`/`"key": "value"`, `--password v`, `-u user:pass`, Bearer/Basic/Digest
+  credentials and sk-/ghp_-style tokens. Not covered: a secret under an innocent key or flag name (`-p x`,
+  `{"value": "..."}`), or one split across words.
 - It only covers asks raised by the wrapped hook, not `permissions.ask` rules or other hooks.
 
 Recovery: `touch ~/.local/state/agent-hooks/ask-explainer.disabled` passes every decision through unread, or
@@ -24,30 +31,25 @@ restore the plain hook command in settings.
 The model call is `claude -p --model haiku` with the environment Claude Code gives its hooks, so it uses the same
 provider and credentials as the session; --safe-mode drops hooks, plugins, MCP and CLAUDE.md so it cannot re-enter
 the wrapped gate.
+
+Every wrapped call runs through this file, so only os, subprocess and sys load up front; output that is not a JSON
+object passes through without loading the rest.
 """
 
-import json
 import os
-import re
 import subprocess
 import sys
-import tempfile
-from datetime import UTC, datetime
-from pathlib import Path
 
 CLAUDE_BIN = os.environ.get("ASK_EXPLAINER_CLAUDE", "claude")
-STATE_DIR = Path(
-    os.environ.get(
-        "ASK_EXPLAINER_STATE_DIR", str(Path.home() / ".local/state/agent-hooks")
-    )
+STATE_DIR = os.environ.get(
+    "ASK_EXPLAINER_STATE_DIR", os.path.expanduser("~/.local/state/agent-hooks")
 )
-LOG = STATE_DIR / "ask-explainer.log"
-DISABLED = STATE_DIR / "ask-explainer.disabled"
+DISABLED = os.path.join(STATE_DIR, "ask-explainer.disabled")
 LOG_KEEP = 500
 MODEL = "haiku"
 TIMEOUT_S = 12
 MAX_SCRIPT_CHARS = 200_000
-SCRIPT_EXT = re.compile(r"\.(?:m?js|cjs|ts|mts|py|sh|bash|zsh|rb)$", re.IGNORECASE)
+SCRIPT_EXT = r"\.(?:m?js|cjs|ts|mts|py|sh|bash|zsh|rb)$"
 
 SYSTEM = (
     "你是一個沒有立場的第三方審查員。使用者正要決定是否放行一個工具呼叫。\n"
@@ -56,17 +58,20 @@ SYSTEM = (
     "只輸出一個 JSON 物件，不要有其他文字、不要用 code fence，欄位都用繁體中文、各一句話：\n"
     '{"does":"這個呼叫實際在做什麼","touches":"會讀或寫到哪裡（檔案、資料庫、主機）",'
     '"reversible":"做完能不能復原、怎麼復原",'
-    '"mismatch":"字面看起來與實際效果不符之處，例如只是提到主機名但不會連線；沒有就寫「無」",'
+    '"mismatch":"先判斷：指令或腳本裡出現的主機、資料庫、檔案，是真的會被連線或寫入，還是只出現在搜尋字串、比對條件、註解或文字裡？'
+    '只是出現就寫「只是提到 X，不會連線／寫入」；描述與實際動作不符也寫這裡；兩者都沒有才寫「無」",'
     '"risk":"高、中、低三選一"}'
 )
 
 
 def find_script_paths(command):
+    import re
+
     tokens = [t.strip("'\"") for t in re.split(r"[\s;&|()]+", command) if t]
     seen = []
     for t in tokens:
         if (
-            SCRIPT_EXT.search(t)
+            re.search(SCRIPT_EXT, t, re.IGNORECASE)
             and not t.startswith("-")
             and "://" not in t
             and t not in seen
@@ -76,6 +81,8 @@ def find_script_paths(command):
 
 
 def find_imports(text):
+    import re
+
     patterns = [
         r"\b(?:require|import)\s*\(\s*['\"](\.{1,2}/[^'\"]+)['\"]\s*\)",
         r"\bfrom\s+['\"](\.{1,2}/[^'\"]+)['\"]",
@@ -90,19 +97,70 @@ def find_imports(text):
     return seen
 
 
+SECRET_KEY = (
+    r"(?:pass(?:word|wd|phrase)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key"
+    r"|credential|authorization|auth(?!or)|cookie|session[_-]?id)"
+)
+
+
 def mask_secrets(text):
+    import re
+
     text = re.sub(r"(\w+://)[^\s/:@'\"]+:[^\s/@'\"]+@", r"\1***:***@", text)
+    # Before the key=value pass, which would stop at the scheme word.
+    text = re.sub(r"\b((?:Bearer|Basic|Digest)\s+)[\w.~+/-]+=*", r"\1***", text)
+    value = r"(?:(['\"])(?:\\.|(?!\2).)*\2|[^\s'\",;&|)}]+)"
+
+    def keep_quotes(m):
+        return m.group(1) + (f"{m.group(2)}***{m.group(2)}" if m.group(2) else "***")
+
+    # "password": "a b", 'token' = 'x', password=x, --password=x, PASSWORD: x
     text = re.sub(
-        r"((?:pass(?:word)?|pwd|secret|token|api[_-]?key|access[_-]?key)\w*\s*[=:]\s*)(['\"]?)[^\s'\"]+\2",
-        r"\1\2***\2",
+        rf"([\w-]*{SECRET_KEY}[\w-]*['\"]?\s*[=:]\s*){value}",
+        keep_quotes,
         text,
         flags=re.IGNORECASE,
     )
-    text = re.sub(r"\b(Bearer\s+)[\w.~+/-]+=*", r"\1***", text)
+    # --password x, --api-key 'x'
+    text = re.sub(
+        rf"((?:^|\s)--[\w-]*{SECRET_KEY}[\w-]*\s+)(?!-){value}",
+        keep_quotes,
+        text,
+        flags=re.IGNORECASE,
+    )
+    # curl -u user:pass, --user user:pass
+    text = re.sub(
+        r"((?:^|\s)(?:-u\s*|--user[=\s]+)(?:(['\"])[^:'\"]+:[^'\"]*|[^\s:'\"]+:\S+))",
+        lambda m: m.group(1).split(":", 1)[0] + ":***",
+        text,
+    )
     return re.sub(r"\b(?:sk|pk|ghp|gho|xox[abp])[-_][\w-]{16,}", "***", text)
 
 
+def mask_input(value, secret=False):
+    """tool_input with secret-named string fields blanked and every other string masked.
+
+    MCP inputs are JSON, so a field named password or api_key is blanked by name; string
+    values are masked before json.dumps escapes their quotes."""
+    import re
+
+    if isinstance(value, dict):
+        return {
+            k: mask_input(
+                v, secret or re.search(SECRET_KEY, str(k), re.IGNORECASE) is not None
+            )
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [mask_input(v, secret) for v in value]
+    if isinstance(value, str):
+        return "***" if secret and value else mask_secrets(value)
+    return value
+
+
 def read_scripts(paths, cwd):
+    from pathlib import Path
+
     scripts = []
     for path in paths:
         full = Path(path).expanduser()
@@ -121,9 +179,11 @@ def read_scripts(paths, cwd):
 
 
 def build_prompt(tool, tool_input, scripts):
+    import json
+
     parts = [
         f"工具：{tool}",
-        f"輸入：\n{mask_secrets(json.dumps(tool_input, ensure_ascii=False, indent=2))}",
+        f"輸入：\n{json.dumps(mask_input(tool_input), ensure_ascii=False, indent=2)}",
     ]
     for s in scripts:
         if "text" not in s:
@@ -137,6 +197,9 @@ def build_prompt(tool, tool_input, scripts):
 
 
 def parse_reading(text):
+    import json
+    import re
+
     m = re.search(r"\{[\s\S]*\}", text or "")
     if not m:
         return None
@@ -185,6 +248,9 @@ def format_failure(why, scripts):
 
 
 def ask_model(prompt):
+    import json
+    import tempfile
+
     # --system-prompt and --tools "" cut the default scaffolding to about 1K tokens.
     argv = [
         CLAUDE_BIN,
@@ -222,6 +288,9 @@ def ask_model(prompt):
 
 
 def explain(payload):
+    import json
+    from datetime import UTC, datetime
+
     tool = payload.get("tool_name", "?")
     tool_input = payload.get("tool_input") or {}
     command = (
@@ -238,9 +307,12 @@ def explain(payload):
     entry = {
         "at": started.isoformat(timespec="seconds"),
         "tool": tool,
-        "input": mask_secrets(
-            (command or json.dumps(tool_input, ensure_ascii=False))[:200]
-        ),
+        # Mask before cutting, so a cut cannot split a secret away from its key.
+        "input": (
+            mask_secrets(command)
+            if command
+            else json.dumps(mask_input(tool_input), ensure_ascii=False)
+        )[:200],
         "scripts": [s["path"] for s in scripts],
     }
     try:
@@ -265,12 +337,17 @@ def explain(payload):
 
 
 def append_log(entry):
+    import json
+    from pathlib import Path
+
+    state_dir = Path(STATE_DIR)
+    log = state_dir / "ask-explainer.log"
     try:
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
-        if LOG.is_symlink() or (LOG.exists() and not LOG.is_file()):
+        state_dir.mkdir(parents=True, exist_ok=True)
+        if log.is_symlink() or (log.exists() and not log.is_file()):
             return
-        lines = LOG.read_text().splitlines()[-(LOG_KEEP - 1) :] if LOG.exists() else []
-        LOG.write_text(
+        lines = log.read_text().splitlines()[-(LOG_KEEP - 1) :] if log.exists() else []
+        log.write_text(
             "\n".join([*lines, json.dumps(entry, ensure_ascii=False)]) + "\n"
         )
     except OSError:
@@ -285,12 +362,16 @@ def main():
     )
     sys.stderr.write(done.stderr)
     out = done.stdout
+    # An ask must be a JSON object. Empty output and other shapes pass through.
     if (
         done.returncode == 0
+        and out.lstrip(" \t\r\n").startswith("{")
         and not os.environ.get("ASK_EXPLAINER_INNER")
         and not os.path.lexists(DISABLED)
     ):
         try:
+            import json
+
             decision = json.loads(out)
             hso = decision["hookSpecificOutput"]
             if hso.get("permissionDecision") == "ask":

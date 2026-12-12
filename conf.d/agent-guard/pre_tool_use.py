@@ -7,6 +7,24 @@ defence against deliberate evasion: absolute /bin paths, scripts written to disk
 run later, other languages, aliases and dynamic executables are out of scope.
 Bashka's own PreToolUse hook still denies unparseable commands and installer
 pipelines; this hook stays silent on syntax it cannot parse.
+
+Human-controlled switches (Claude settings.json/settings.local.json in the config dir or
+any .claude dir, <config>/hooks/, <config>/.claude.json, ~/.local/state/agent-hooks and
+read-image-shrink): a write asks. Write/Edit paths are normalised as the tools do (leading
+`~`/`~/` with HOME, relative to the payload cwd, lexical normpath; same rule as
+imp_permit_gate.tool_path). Every component compares case-folded, since APFS ignores
+case. Bash writes are redirects, in-place editors, WRITE_ANY operands and copy
+destinations; cp/mv/install/ln/rsync into a directory count the names they create there,
+and a cp/rsync source ending in / or /. copies unknown names, which count as
+settings.json. Not covered: recursive copies of a directory whose own name lands it
+on a switch (`cp -r tpl/.claude repo/`), writes from other languages or scripts.
+
+imp-permit: any word naming imp-permit, imp_permit(.py) or imp-permits asks
+(case-insensitive, after quote removal and brace expansion; the gate's own
+imp_permit_gate* files excepted), and so does a glob that may expand to one of them
+with at least three literal characters besides a .py suffix (`imp-p????t`, `i*-p*t`,
+`find … -name 'imp-p*'`). Globs with fewer literals (`???-??????`, `i*`), find -regex
+patterns and names built at run time pass.
 """
 
 import time
@@ -250,6 +268,10 @@ WRITE_ANY = {
     "sponge",
 }
 WRITE_LAST = {"cp", "install", "ln", "rsync"}
+# A directory destination receives the sources under their own names.
+COPY_INTO_DIRECTORY = {"cp", "mv", "install", "ln", "rsync"}
+# A source ending in / (or /.) copies the directory's contents, whose names are unknown.
+COPY_CONTENTS = {"cp", "rsync"}
 IN_PLACE = {"sed", "perl", "gsed", "yq"}
 # Git settings that decide which hooks run, and environment that replaces git config.
 HOOK_KEYS = ("core.hookspath", "hook.")
@@ -525,32 +547,42 @@ def claude_dir():
     return os.path.realpath(expand_home(configured))
 
 
+def tool_path(raw, cwd):
+    """The path Write/Edit actually write: a leading `~` or `~/` expands with HOME (not
+    `~user`, which the tools leave alone), a relative path joins the payload cwd, then a
+    purely lexical normpath. Same rule as tool_path in conf.d/agent-hooks/imp_permit_gate.py;
+    keep the two in step."""
+    if raw == "~" or raw.startswith("~/"):
+        raw = os.path.expanduser("~") + raw[1:]
+    return posixpath.normpath(posixpath.join(cwd or os.getcwd(), raw))
+
+
 def human_switch(path):
     """True when an absolute path is a Claude settings file or a hook off switch.
 
-    Symlinks in the parent are followed (~/.claude may link to the config dir)."""
+    Symlinks in the parent are followed (~/.claude may link to the config dir). Every
+    component compares case-folded: APFS ignores case, so ~/.config/CLAUDE/Settings.json
+    and Agent-Hooks/IMP-PERMITS are the real files."""
     if not path or not path.startswith("/"):
         return False
     path = posixpath.normpath(path)
     real = os.path.join(
         os.path.realpath(posixpath.dirname(path)), posixpath.basename(path)
     )
-    config = claude_dir()
+    config = claude_dir().casefold()
+    roots = [expand_home(root).casefold() for root in SWITCH_DIRS]
     for candidate in {path, real}:
-        parent, name = posixpath.split(candidate)
+        folded = candidate.casefold()
+        parent, name = posixpath.split(folded)
         if name in SETTINGS_NAMES and (
             parent == config or posixpath.basename(parent) == ".claude"
         ):
             return True
         # Hook scripts the settings register, and MCP servers and project trust.
-        if candidate == f"{config}/.claude.json" or candidate.startswith(
-            f"{config}/hooks/"
-        ):
+        if folded == f"{config}/.claude.json" or folded.startswith(f"{config}/hooks/"):
             return True
-        for root in SWITCH_DIRS:
-            root = expand_home(root)
-            if candidate == root or candidate.startswith(root + "/"):
-                return True
+        if any(folded == root or folded.startswith(root + "/") for root in roots):
+            return True
     return False
 
 
@@ -669,6 +701,9 @@ class Shell:
                     # list; Bash applies it to the last command, so it resolves against
                     # the directory the list ends in, which self.cwd now holds.
                     self.redirect_writes("a redirect", extra, data)
+            else:
+                # A bare `> f` truncates f with no command at all.
+                self.redirect_writes("a redirect", extra, data)
             for child in extra:
                 yield from self.commands(child, data)
             return
@@ -767,8 +802,34 @@ class Shell:
             return
         root, data = parsed
         words_seen = self.static_words(root, data)
+        self.imp_permit(root, data, words_seen)
         for words, assignments, redirects in self.commands(root, data):
             self.local(words, assignments, redirects, data, words_seen)
+
+    def imp_permit(self, root, data, words_seen):
+        """Any mention of imp-permit or its permits directory asks.
+
+        A permit lets the imp-permit-gate pass one Contract-weakening edit; only the user
+        issues it (conf.d/agent-hooks/imp_permit_gate.py). Running it through python3, a
+        variable, xargs or a copy, or writing a permit file with python3 -c, all name it
+        somewhere in the command, so the whole text is checked instead of the command
+        name."""
+        texts, stack = set(words_seen), [root]
+        while stack:
+            node = stack.pop()
+            if node.type == "comment":
+                continue
+            if node.child_count == 0 or node.type == "heredoc_body":
+                texts.add(self.text(node, data))
+            elif node.type == "concatenation":
+                # "imp-"'permit' joins into one word only after quote removal.
+                texts.add(self.literal(node, data) or "")
+            stack.extend(node.children)
+        if any(imp_permit_word(text) for text in texts if text):
+            self.decisions.ask(
+                "the command names imp-permit or its permits directory; a permit lets "
+                "one Contract-weakening edit through and only the user grants it"
+            )
 
     def nested(self, code, words_seen):
         if code is None:
@@ -858,12 +919,6 @@ class Shell:
         self.credentials(base, args)
         self.prod_arguments(base, args, words)
         self.switch_writes(base, args, redirects, data)
-        if base == "imp-permit":
-            # A permit lets the imp-permit-gate pass one Contract-weakening edit; only the
-            # user issues it (conf.d/agent-hooks/imp_permit_gate.py).
-            self.decisions.ask(
-                "imp-permit issues a Contract-weakening permit the user grants"
-            )
 
     # -- human-controlled switches ---------------------------------------------------
 
@@ -875,7 +930,15 @@ class Shell:
 
     def redirect_targets(self, redirects, data):
         targets = []
-        for redirect in redirects:
+        # `cat <<'EOF' > f` nests the file redirect inside the heredoc redirect.
+        stack = list(redirects)
+        while stack:
+            redirect = stack.pop(0)
+            if redirect.type in {"heredoc_redirect", "herestring_redirect"}:
+                stack.extend(
+                    c for c in redirect.named_children if c.type.endswith("redirect")
+                )
+                continue
             if redirect.type != "file_redirect":
                 continue
             operator = next((c.type for c in redirect.children if not c.is_named), "")
@@ -894,16 +957,102 @@ class Shell:
             base in IN_PLACE
             and any(
                 a is not None
-                and (a.startswith(("--in-place", "--inplace")) or short_cluster(a, "i"))
+                and (
+                    a.startswith(("--in-place", "--inplace"))
+                    # -i.bak, -i'', -Ei, perl -pi.orig: any short cluster reaching i.
+                    or re.match(r"-[A-Za-z]*i", a) is not None
+                )
                 for a in args
             )
         ):
             targets += operands
         elif base in WRITE_LAST:
-            targets += operands[-1:]
+            explicit, created = (
+                self.into_directory(args, base)
+                if base in COPY_INTO_DIRECTORY
+                else (False, [])
+            )
+            if base == "rsync":
+                operands = positional(args, RSYNC_SHORT_VALUES, RSYNC_LONG_VALUES)
+            # With -t DIR the last operand is a source, not the destination.
+            targets += created if explicit else operands[-1:] + created
         elif base == "dd":
             targets += [a[3:] for a in operands if a.startswith("of=")]
+        if base in COPY_INTO_DIRECTORY - WRITE_LAST:
+            targets += self.into_directory(args)[1]
         self.ask_switches(base, targets)
+
+    def into_directory(self, args, base="cp"):
+        """(-t given, paths cp/mv/install/ln/rsync create when the destination is a directory).
+
+        `cp src ~/.claude/` writes ~/.claude/<basename of src>; `cp -t dir src` too.
+        rsync has no -t DIR (its -t keeps times) and skips its value options' values.
+        A cp/rsync source ending in / or /. copies the directory's contents: the
+        destination is then a directory even when it does not exist yet (rsync creates
+        it), and the names it receives are unknown, so they count as settings.json."""
+        directory, explicit, operands, index = None, False, [], 0
+        if base == "rsync":
+            operands, index = (
+                positional(args, RSYNC_SHORT_VALUES, RSYNC_LONG_VALUES),
+                len(args),
+            )
+        while index < len(args):
+            value = args[index]
+            index += 1
+            if value is None or not value.startswith("-") or value == "-":
+                operands.append(value)
+            elif value == "--":
+                operands += args[index:]
+                break
+            elif value.startswith("--target-directory"):
+                explicit = True
+                if "=" in value:
+                    directory = value.split("=", 1)[1]
+                elif index < len(args):
+                    directory = args[index]
+                    index += 1
+            elif not value.startswith("--"):
+                cluster = re.match(r"-[A-Za-z]*?t(.*)", value)
+                if cluster:
+                    explicit = True
+                    if cluster.group(1):
+                        directory = cluster.group(1)
+                    elif index < len(args):
+                        directory = args[index]
+                        index += 1
+
+        def contents(source):
+            return base in COPY_CONTENTS and (
+                source.endswith(("/", "/.")) or source == "."
+            )
+
+        sources = operands
+        if not explicit:
+            if len(operands) < 2 or operands[-1] is None:
+                return False, []
+            directory, sources = operands[-1], operands[:-1]
+            resolved = self.absolute(directory)
+            if (
+                not directory.endswith("/")
+                and not (resolved is not None and os.path.isdir(resolved))
+                and not any(s is not None and contents(s) for s in sources)
+            ):
+                return False, []
+        if directory is None:
+            return explicit, []
+        directory = directory.rstrip("/") or "/"
+        found = []
+        for source in sources:
+            # A file whose name is only known at run time could be settings.json, and
+            # so could anything inside a directory whose contents are copied.
+            name = (
+                "settings.json"
+                if source is None or contents(source)
+                else posixpath.basename(source.rstrip("/"))
+            )
+            if name:
+                found.append(posixpath.join(directory, name))
+        return explicit, found
 
     def ask_switches(self, base, targets):
         for target in targets:
@@ -913,7 +1062,7 @@ class Shell:
             # Where a relative path lands is unknown after an untracked cd; a settings
             # file name is enough to ask then.
             if human_switch(path) or (
-                path is None and posixpath.basename(target) in SETTINGS_NAMES
+                path is None and posixpath.basename(target).casefold() in SETTINGS_NAMES
             ):
                 self.decisions.ask(
                     f"{base} writes {target}, a Claude setting or hook switch the user "
@@ -1818,6 +1967,70 @@ class Remote:
         return False
 
 
+IMP_PERMIT = re.compile(r"imp[-_]permit(?![-_]gate)", re.IGNORECASE)
+IMP_PERMIT_NAMES = ("imp-permit", "imp_permit", "imp-permits", "imp_permit.py")
+# {a,b} and {a..z} groups that Bash brace expansion rewrites (not ${var} or find's {}).
+BRACE = re.compile(r"(?<!\$)\{([^{}]*)\}")
+BRACE_RANGE = re.compile(r"(\w)\.\.(\w)")
+BRACKET = re.compile(r"\[!?\]?[^\]]*\]")
+# A glob needs this many literal characters (not counting a .py suffix) before it counts
+# as naming imp-permit, so `*`, `*.py`, `*s`, `i*` or `[a-z]*` (which also match every
+# ordinary name) stay silent.
+GLOB_LITERALS = 3
+
+
+def expand_braces(word, limit=64):
+    """The words Bash brace expansion makes of word; a {x..y} range becomes [x-y]."""
+    done, todo = [], [word]
+    while todo and len(done) + len(todo) <= limit:
+        current = todo.pop()
+        group = next(
+            (
+                m
+                for m in BRACE.finditer(current)
+                if "," in m.group(1) or BRACE_RANGE.fullmatch(m.group(1))
+            ),
+            None,
+        )
+        if group is None:
+            done.append(current)
+            continue
+        span = BRACE_RANGE.fullmatch(group.group(1))
+        choices = (
+            ["[{}-{}]".format(*sorted(span.groups()))]
+            if span
+            else group.group(1).split(",")
+        )
+        todo += [current[: group.start()] + c + current[group.end() :] for c in choices]
+    return done + todo
+
+
+def imp_permit_glob(name):
+    """A glob that may expand to imp-permit, imp_permit(.py) or imp-permits."""
+    # The .py suffix is not part of the name: `*.py` is not about imp_permit.py.
+    literals = re.sub(r"[*?]", "", BRACKET.sub("", name.removesuffix(".py")))
+    return (
+        any(c in name for c in "*?[")
+        and len(literals) >= GLOB_LITERALS
+        and any(fnmatch.fnmatchcase(n, name) for n in IMP_PERMIT_NAMES)
+    )
+
+
+def imp_permit_word(text):
+    """imp-permit, imp_permit.py or imp-permits/ (not imp-permit-gate), also after brace
+    expansion and as a glob (`imp-p????t`, `i*-p*t`, find -name 'imp-p*')."""
+    if IMP_PERMIT.search(text):
+        return True
+    for word in text.split():
+        for expanded in expand_braces(word.strip("'\"();|&`")):
+            if IMP_PERMIT.search(expanded):
+                return True
+            name = posixpath.basename(expanded.rstrip("/")).lower()
+            if imp_permit_glob(name):
+                return True
+    return False
+
+
 def short_cluster(word, letter):
     return (
         word is not None
@@ -2271,9 +2484,10 @@ def analyse(payload, decisions):
         path = None
         if isinstance(tool_input, dict):
             path = tool_input.get("file_path") or tool_input.get("notebook_path")
+        cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else None
         if not isinstance(path, str):
             decisions.ask(f"{tool} has no file path to check")
-        elif human_switch(path):
+        elif human_switch(tool_path(path, cwd)):
             decisions.ask(
                 f"{tool} writes {path}, a Claude setting or hook switch the user controls"
             )

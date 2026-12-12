@@ -7,6 +7,8 @@ prepare, finalize, authorize-dispatch, cancel, seats, remove-worktree.
 """
 
 import argparse
+import contextlib
+import errno
 import hashlib
 import importlib.util
 import json
@@ -104,6 +106,35 @@ CODEX_PLUGIN_FILES = (
     "prompts/adversarial-review.md",
     "schemas/review-output.schema.json",
 )
+
+
+class StateWriteError(Exception):
+    """A write under the run's state root failed (often the agent sandbox refusing the path)."""
+
+    def __init__(self, error):
+        super().__init__(str(error))
+        self.error = error
+
+
+@contextlib.contextmanager
+def state_write():
+    try:
+        yield
+    except OSError as error:
+        raise StateWriteError(error) from error
+
+
+def state_write_blocked(payload, error):
+    os_error = error.error
+    denied = os_error.errno in (errno.EACCES, errno.EPERM, errno.EROFS)
+    return {
+        "status": "BLOCKED",
+        "run_id": payload.get("run_id"),
+        "reason_codes": ["STATE_NOT_WRITABLE" if denied else "STATE_WRITE_FAILED"],
+        "path": os_error.filename,
+        "detail": os_error.strerror or str(os_error),
+        "dispatch": {"allowed": False, "reason": "preparation-blocked"},
+    }
 
 
 def state_home():
@@ -1001,12 +1032,14 @@ def build_range(payload, key, records, since_value, candidates=()):
 
 
 def materialize_target(materials_root, target):
-    materials_root.mkdir(parents=True, exist_ok=True)
+    with state_write():
+        materials_root.mkdir(parents=True, exist_ok=True)
     entries = []
     for index, spec in enumerate(target["specs"]):
         digest = sha256_text(spec["content"])
         spec_path = materials_root / f"spec-{index + 1}-{Path(spec['path']).name}"
-        spec_path.write_text(spec["content"])
+        with state_write():
+            spec_path.write_text(spec["content"])
         entries.append(
             {
                 "path": spec["path"],
@@ -1022,7 +1055,8 @@ def materialize_target(materials_root, target):
 def materialize_with_diff(materials_root, target, diff_bytes):
     materials = materialize_target(materials_root, target)
     diff_path = materials_root / REVIEW_DIFF_NAME
-    diff_path.write_bytes(diff_bytes)
+    with state_write():
+        diff_path.write_bytes(diff_bytes)
     target["review_diff"] = {
         "file": str(diff_path),
         "bytes": len(diff_bytes),
@@ -1175,16 +1209,18 @@ def state_path_for(state_root, run_id):
 
 def atomic_write_text(path, text):
     path = Path(str(path)).expanduser()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temp_name = tempfile.mkstemp(
-        dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
-    )
+    with state_write():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temp_name = tempfile.mkstemp(
+            dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
+        )
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp_name, path)
+        with state_write():
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(text)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temp_name, path)
     except BaseException:
         Path(temp_name).unlink(missing_ok=True)
         raise
@@ -1713,9 +1749,12 @@ def cancel(payload):
         if not root.exists():
             removed.append(recorded)
     if materials_base.is_dir() and not any(materials_base.iterdir()):
-        materials_base.rmdir()
+        with state_write():
+            materials_base.rmdir()
     state["status"] = "CANCELLED"
     state["cancelled"] = True
+    # Step 7 still removes these through remove-worktree, which reads them from here.
+    state["left_to_step7"] = [str(root) for root in left_to_step7]
     state["targets"] = []
     state["division_of_labor"] = []
     state["material_manifest"] = {"shared": {}, "targets": {}}
@@ -1793,13 +1832,86 @@ def refuse_removal(review_root, code, detail):
     }
 
 
+def recorded_review_roots(state):
+    """Review roots a run created: non-local targets, plus those a cancel left to Step 7.
+
+    A local target's review_root is the user's own checkout reviewed in place, never a worktree
+    this run made, so it is never a removal candidate.
+    """
+    roots = [
+        target.get("review_root")
+        for target in (state or {}).get("targets") or []
+        if isinstance(target, dict)
+        and target.get("review_root")
+        and target.get("kind") != "local"
+    ]
+    roots += [root for root in (state or {}).get("left_to_step7") or [] if root]
+    return {Path(str(root)).expanduser().resolve() for root in roots}
+
+
+def worktree_listing(repo):
+    """Map each registered worktree path to whether its HEAD is detached."""
+    listing = git_ok(repo, "worktree", "list", "--porcelain")
+    worktrees, current = {}, None
+    for line in (listing or "").splitlines():
+        if line.startswith("worktree "):
+            current = Path(line[len("worktree ") :]).resolve()
+            worktrees[current] = False
+        elif line == "detached" and current is not None:
+            worktrees[current] = True
+    return worktrees
+
+
+DIRTY_PATHS_SHOWN = 50
+
+
+def unsaved_work(repo, review_root):
+    """What `git worktree remove --force` would destroy in review_root, or None when nothing.
+
+    Returns (paths, unreachable_head): uncommitted tracked edits and untracked files (ignored
+    files excluded, so dependencies a reviewer installed do not count), and HEAD when no ref
+    contains it (commits made in the detached worktree). A git failure counts as unsaved work.
+    """
+    status = git(
+        review_root,
+        "--no-optional-locks",
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+    )
+    head = git_ok(review_root, "rev-parse", "--verify", "HEAD^{commit}")
+    if status.returncode != 0 or not head:
+        return ["<git status or HEAD unreadable>"], head
+    paths, entries = [], status.stdout.split("\0")
+    index = 0
+    while index < len(entries):
+        entry = entries[index]
+        index += 1
+        if len(entry) < 4:
+            continue
+        paths.append(entry[3:])
+        if entry[0] in "RC":
+            index += 1  # -z puts a rename or copy's source path in the next field
+    containing = git(repo, "for-each-ref", "--contains", head, "--format=%(refname)")
+    reachable = containing.returncode == 0 and containing.stdout.strip()
+    unreachable = None if reachable else head
+    if not paths and not unreachable:
+        return None
+    return paths, unreachable
+
+
 def remove_worktree(payload):
-    """Remove a review worktree, but only <repo>/.worktrees/review-pr-*[/<slug>] registered to repo."""
+    """Remove a review worktree, but only <repo>/.worktrees/review-pr-*[/<slug>] registered to repo,
+    detached (review worktrees are always added with --detach), recorded by the run's state and
+    holding no unsaved work (a kept worktree the user edited or committed in is never forced)."""
     repo_value = payload.get("repo")
     root_value = payload.get("review_root")
-    if not repo_value or not root_value:
+    if not repo_value or not root_value or not payload.get("preparation_path"):
         return refuse_removal(
-            root_value, "REMOVE_INPUT_MISSING", "repo and review_root required"
+            root_value,
+            "REMOVE_INPUT_MISSING",
+            "repo, review_root and preparation_path required",
         )
     repo = Path(str(repo_value)).expanduser()
     review_root = Path(str(root_value)).expanduser()
@@ -1845,12 +1957,7 @@ def remove_worktree(payload):
         return refuse_removal(
             review_root, "REMOVE_OUT_OF_SCOPE", "review_root escapes repo"
         )
-    listing = git_ok(repo, "worktree", "list", "--porcelain")
-    registered = {
-        Path(line[len("worktree ") :]).resolve()
-        for line in (listing or "").splitlines()
-        if line.startswith("worktree ")
-    }
+    registered = worktree_listing(repo)
     if (
         review_root.resolve() not in registered
         or review_root.resolve() == repo.resolve()
@@ -1860,19 +1967,34 @@ def remove_worktree(payload):
             "REMOVE_NOT_A_WORKTREE",
             "review_root is not a linked worktree of repo",
         )
-    if payload.get("preparation_path"):
-        state = read_state(payload["preparation_path"])
-        recorded = {
-            Path(str(target.get("review_root"))).expanduser().resolve()
-            for target in (state or {}).get("targets") or []
-            if target.get("review_root")
-        }
-        if review_root.resolve() not in recorded:
-            return refuse_removal(
-                review_root,
-                "REMOVE_NOT_RECORDED",
-                "review_root is not a target of this run",
-            )
+    if not registered[review_root.resolve()]:
+        return refuse_removal(
+            review_root,
+            "REMOVE_NOT_DETACHED",
+            "review_root has a branch checked out; review worktrees are always detached",
+        )
+    state = read_state(payload["preparation_path"])
+    if review_root.resolve() not in recorded_review_roots(state):
+        return refuse_removal(
+            review_root,
+            "REMOVE_NOT_RECORDED",
+            "review_root is not a worktree this run created",
+        )
+    unsaved = unsaved_work(repo, review_root)
+    if unsaved:
+        paths, unreachable = unsaved
+        refused = refuse_removal(
+            review_root,
+            "REMOVE_DIRTY",
+            "review_root holds uncommitted changes or commits no ref reaches; "
+            "ask the user, never force",
+        )
+        refused.update(
+            dirty_paths=paths[:DIRTY_PATHS_SHOWN],
+            dirty_count=len(paths),
+            unreachable_head=unreachable,
+        )
+        return refused
     proc = git(repo, "worktree", "remove", "--force", str(review_root))
     if proc.returncode != 0:
         return {
@@ -1925,7 +2047,13 @@ def main(argv=None):
         )
         sys.stdout.write("\n")
         return 1
-    result = MODES[args.mode](payload)
+    try:
+        result = MODES[args.mode](payload)
+    except StateWriteError as error:
+        result = state_write_blocked(payload, error)
+        json.dump(result, sys.stdout, ensure_ascii=False)
+        sys.stdout.write("\n")
+        return 1
     json.dump(result, sys.stdout, ensure_ascii=False)
     sys.stdout.write("\n")
     return 1 if result.get("status") in ("ERROR", "REFUSED") else 0

@@ -1,25 +1,33 @@
 # Adapted from GGGODLIN/gggodlin-cc-harness hooks/code-search-root-gate.py (MIT, see README.md).
 # Local changes: ~/.config/claude (CLAUDE_CONFIG_DIR, which ~/.claude links to) and ~/.config are
 # giant roots, the hook's cwd counts as an implicit `cd` target, audit log under ~/.local/state.
+# Not ported from bdd1135: the rule that denies a recursive grep of the ~/.claude root without
+# `-D skip` (upstream's own tests left FIFOs there; this config root has none).
 # 防漂移型 PreToolUse gate（code-search-root-gate）：
 # Threat model：
 # - 對誰有效：防誠實但健忘的模型在 Bash 執行搜尋時違反 `code-search.md`：
 #   (1) 對 `/`、`~`、`$HOME`、`/Users/<user>`、`~/.claude` 或 `~/.claude*/projects` 等包含兩萬餘份歷史
 #       `.jsonl` 的大目錄執行無深度限制的遞迴搜尋（`grep -r/-R`、`rg`、`ag`、`find`、`fd`）卻未排除
 #       `projects`／`subagents` 或未加 `-maxdepth 0..2`（含透過 `sh`/`bash`/`zsh` 的 `-c`、heredoc、
-#       `cd <大目錄> && ... .` 或 `for d in ~/.claude*/projects; do ... "$d"` 包裝執行）；
+#       `cd <大目錄> && ... .` 或 `for d in ~/.claude*/projects; do ... "$d"` 包裝執行；`grep -D <動作>`／
+#       `--devices <動作>` 的動作值不當成搜尋字串，免得真正的搜尋字串被誤當目標而漏掉省略路徑的 cwd 搜尋）；
 #   (2) 執行遞迴 `grep -r/-R` 卻未加 `command grep` 或 `/usr/bin/grep`（避開 CC 的 ugrep `--ignore-files` shim）；
 #   (3) 透過內嵌 `python`/`python3`（`-c`、`<<<` 或 heredoc，含串接在 `cd ... &&` 或 `bash -c` 後）對
 #       `.claude/projects` 執行跨檔目錄枚舉或對 `.claude` 根目錄執行遞迴掃描（`rglob`、`os.walk`、`fwalk`、
 #       `glob(..., recursive=True)`，含 `Path.home().glob('.claude/**/...')` 這種樣式自帶根目錄的寫法）繞過索引掃歷史對話——替代路徑為 `ccsi search "<關鍵詞>" -k 5`
 #       與 `ccsi events --session <id>`。
 # - 明文不保證：
-#   1. 字串與輕量語法比對型 gate 不承諾完整 shell／Python 語意，只認常見入口（例如不解析磁碟上獨立 `.py`
-#      腳本檔內容、動態 `eval` 或跨多層變數間接展開）；對 `~/Desktop/projects` 根目錄不要求
-#      `--exclude-dir=projects`（避免根目錄同名自排導致空結果），對帶 `-maxdepth 0..2` 的淺層查詢、單一檔案
-#      `grep`（無 `-r/-R`），以及內嵌 Python 直接讀取已知單一 `.jsonl` 檔案路徑（無萬用字元與目錄遍歷）或
-#      對 `~/.claude` 淺層 `listdir`/`iterdir`／具體子目錄（如 `~/.claude/hooks`）遞迴均放行；字面 `ast.walk(` 視為
-#      語法樹走訪放行，但 `from ast import walk` 或別名匯入的 walk 認不出來源，仍當目錄遞迴擋下。
+#   1. 字串與輕量語法比對型 gate 不承諾完整 shell／Python 語意、符號連結解析或防主動規避。
+#      只還原常見的字面路徑及簡單變數賦值。動態 `eval`、獨立 `.py` 腳本與不明路徑沿用既有判定。
+#      已知單一 `.jsonl` 檔案可直接讀。Shell 搜尋目標若是既存一般檔案（如 `~/.claude.json`）不算根目錄；
+#      不存在、目錄或指向目錄的連結照擋。走訪根可辨為家目錄下未觸及歷史根的具體子目錄時（如 `~/code/repo`
+#      或 `~/.claude/hooks`），不會只因同一段 Python 另有 `.claude` 字樣就擋下。程式碼完全不含 `.claude`
+#      字樣時不檢查（例如直接遞迴走訪整個家目錄），沿用舊版放行。對 `~/.claude` 的淺層
+#      `listdir`/`iterdir` 仍放行。只有字面 `ast.walk(` 視為語法樹走訪，別名仍沿用目錄遞迴判定。
+#      `~/Desktop/projects` 可免 `--exclude-dir=projects`，`-maxdepth 0..2` 與單檔 `grep` 也可放行。
+#      本機：內嵌 Python 用 `Path.home() / ".config/claude/projects"` 拼出的非遞迴 glob 不擋（只有 shell 字面
+#      `~/.config/claude` 與 `$CLAUDE_CONFIG_DIR` 會先改寫成 `~/.claude`）；遞迴走訪 `~/.config`、
+#      `~/.config/claude` 照擋，`~/.config/nvim` 這類具體子目錄放行。
 #   2. 字串比對型 gate 也會攔到非單引號 heredoc 內談論該命令的文字（替代路徑：改用 Write/Edit 落檔，或對非
 #      shell／非 Python 消費端使用 `<<'EOF'` 單引號 heredoc）。
 # Surface 四分表：
@@ -74,7 +82,21 @@ SHELL_CD_HOME_RE = re.compile(
     r"(?:^|[;&|(\n])\s*(?:cd|pushd)\s+(?:~|\$HOME|\$\{HOME\}|/Users/[^/\s]+|/home/[^/\s]+)/?\s*(?:&&|;|\n|$)"
 )
 PY_RELATIVE_CLAUDE_RECURSIVE_RE = re.compile(r"^\.claude[^/]*/\*\*")
-PY_HOME_PATH_RE = re.compile(r"^(?:~|\$HOME|\$\{HOME\}|/Users/[^/]+|/home/[^/]+)/?$")
+PY_HOME_PREFIX = r"(?:~|\$HOME|\$\{HOME\}|/Users/[^/]+|/home/[^/]+)"
+PY_HOME_PATH_RE = re.compile(r"^" + PY_HOME_PREFIX + r"/?$")
+PY_HOME_PREFIX_RE = re.compile(r"^" + PY_HOME_PREFIX + r"(?=/|$)")
+# ~/.config/claude is CLAUDE_CONFIG_DIR here (~/.claude links to it), so its projects/ is history too.
+PY_CLAUDE_HISTORY_RE = re.compile(
+    r"(?:^|/)(?:\.claude[^/]*|\.config/claude)/projects(?:/|$)"
+)
+PY_OTHER_HISTORY_RE = re.compile(
+    r"(?:^|/)(?:\.codex/(?:archived_)?sessions|\.pi/agent/sessions)(?:/|$)"
+)
+PY_HISTORY_ANCESTORS = frozenset(
+    {".codex", ".pi", ".pi/agent", ".config", ".config/claude"}
+)
+PY_GLOB_MAGIC_RE = re.compile(r"[*?\[]")
+PY_STATIC_HOME = "/Users/<home>"
 PY_SINGLE_JSONL_FILE_RE = re.compile(
     r"(?:^|[~/])\.claude(?:-[A-Za-z0-9_-]+)?/projects/[^*?\r\n\[\]]+\.jsonl$"
 )
@@ -112,6 +134,9 @@ PY_SAFE_PATH_BUILDERS = frozenset(
 PY_SAFE_MODULE_NAMES = frozenset(
     {"os", "path", "glob", "pathlib", "Path", "PosixPath", "PurePath"}
 )
+GREP_BASES = frozenset({"grep", "egrep", "ugrep"})
+# 只有 grep 系列的 -D 帶值（ACTION）；ag 的 -D 是不帶值的除錯開關，不能放進共用的值旗標清單。
+GREP_VALUE_FLAGS = frozenset({"-D", "--devices"})
 PATTERN_VALUE_FLAGS = frozenset({"-e", "--regexp", "-f", "--file"})
 NO_PATTERN_MODE_FLAGS = frozenset({"--files"})
 OTHER_VALUE_FLAGS = frozenset(
@@ -179,7 +204,9 @@ def extract_search_targets(base, rest):
             has_explicit_pattern = True
             idx += 1
             continue
-        if token in OTHER_VALUE_FLAGS:
+        if token in OTHER_VALUE_FLAGS or (
+            base in GREP_BASES and token in GREP_VALUE_FLAGS
+        ):
             idx += 2
             continue
         if token.startswith("--"):
@@ -195,6 +222,9 @@ def extract_search_targets(base, rest):
                 if matched_pos == len(short_body) - 1:
                     idx += 2
                     continue
+            elif base in GREP_BASES and short_body.endswith("D"):
+                idx += 2
+                continue
             idx += 1
             continue
         positionals.append(token)
@@ -999,6 +1029,185 @@ def _home_claude_recursive_glob(call, home_names=frozenset(), cwd_home=False):
     )
 
 
+def _walk_path_bindings(tree):
+    stores = set()
+    rebound = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.arg):
+            rebound.add(node.arg)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            if node.id in stores:
+                rebound.add(node.id)
+            stores.add(node.id)
+    return {
+        node.targets[0].id: node.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+        and node.targets[0].id not in rebound
+    }
+
+
+def _static_walk_path(node, bindings, depth=0):
+    if depth > 8:
+        return None
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Name):
+        value = bindings.get(node.id)
+        if value is not None and (value.end_lineno, value.end_col_offset) <= (
+            node.lineno,
+            node.col_offset,
+        ):
+            return _static_walk_path(value, bindings, depth + 1)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Div, ast.Add)):
+        left = _static_walk_path(node.left, bindings, depth + 1)
+        right = _static_walk_path(node.right, bindings, depth + 1)
+        if left is not None and right is not None:
+            return (
+                os.path.join(left, right)
+                if isinstance(node.op, ast.Div)
+                else left + right
+            )
+    if not isinstance(node, ast.Call) or node.keywords:
+        return None
+
+    name = _call_name(node)
+    receiver = node.func.value if isinstance(node.func, ast.Attribute) else None
+    if (
+        name == "home"
+        and not node.args
+        and receiver is not None
+        and _is_safe_module_expr(receiver)
+    ):
+        return PY_STATIC_HOME
+    if name == "joinpath":
+        parts = [receiver, *node.args]
+    elif name in (
+        "Path",
+        "PosixPath",
+        "PurePath",
+        "PurePosixPath",
+        "join",
+        "expanduser",
+        "expandvars",
+        "normpath",
+    ):
+        parts = node.args or [receiver]
+    else:
+        return None
+    paths = [_static_walk_path(part, bindings, depth + 1) for part in parts]
+    if all(path is not None for path in paths):
+        path = os.path.join(*paths)
+        if name == "expanduser" and path.rstrip("/") == "~":
+            return PY_STATIC_HOME
+        return path
+    return None
+
+
+def _python_walk_root(call, bindings, cwd_home):
+    name = _call_name(call)
+    receiver = call.func.value if isinstance(call.func, ast.Attribute) else None
+    keywords = {kw.arg: kw.value for kw in call.keywords}
+    arg = (
+        call.args[0]
+        if call.args
+        else keywords.get("pattern") or keywords.get("pathname")
+    )
+    pattern = None
+    recursive = name in ("rglob", "walk", "fwalk")
+    if name in ("glob", "iglob", "rglob"):
+        module_glob = receiver is None or (
+            isinstance(receiver, ast.Name) and receiver.id == "glob"
+        )
+        base = keywords.get("root_dir") if module_glob else receiver
+        pattern = _static_walk_path(arg, bindings)
+        if name != "rglob":
+            rec = keywords.get("recursive")
+            recursive = (
+                isinstance(rec, ast.Constant) and rec.value is True
+                if module_glob
+                else bool(pattern and "**" in pattern.split("/"))
+            )
+    else:
+        base = receiver
+        if _is_safe_module_expr(receiver):
+            base = arg or keywords.get("top") or keywords.get("path")
+
+    path = _static_walk_path(base, bindings)
+    if (
+        path is None
+        and _is_cwd_relative(base)
+        and (base is not None or name in ("glob", "iglob"))
+    ):
+        path = "."
+    if cwd_home and path == ".":
+        path = PY_STATIC_HOME
+    return path, pattern, recursive
+
+
+def _python_walk_scope(call, bindings, cwd_home):
+    """False identifies a bounded home subdirectory; any other value keeps the legacy verdict."""
+    name = _call_name(call)
+    root, pattern, recursive = _python_walk_root(call, bindings, cwd_home)
+    if root is None:
+        return None
+    target = os.path.join(root, pattern) if pattern is not None else root
+    path = root if name == "rglob" else target
+    is_history = PY_CLAUDE_HISTORY_RE.search(target) or PY_CLAUDE_HISTORY_RE.search(
+        root
+    )
+    if is_history:
+        # The new matcher resolves Path.home() joins. Other forms keep their legacy verdicts.
+        if (
+            target.startswith(PY_STATIC_HOME + "/")
+            and name in ("glob", "iglob", "rglob", "walk", "fwalk")
+            and (PY_CLAUDE_HISTORY_RE.search(root) or is_history.end() < len(target))
+        ):
+            return True
+        return None
+    # 不遞迴的 glob 也可能只是讀家目錄具體子目錄，同樣交給下方的根目錄判定。
+    if (
+        (not recursive and name not in ("glob", "iglob"))
+        or PY_OTHER_HISTORY_RE.search(target)
+        or PY_OTHER_HISTORY_RE.search(root)
+    ):
+        return None
+    if name in ("glob", "iglob") and pattern is None:
+        return None
+    if name == "rglob" and pattern is not None and ".." in pattern.split("/"):
+        return None
+
+    # A wildcard before .. cannot prove a bounded root. A leading ** can start at home itself.
+    parts = path.split("/")
+    first_glob = next(
+        (idx for idx, part in enumerate(parts) if PY_GLOB_MAGIC_RE.search(part)),
+        len(parts),
+    )
+    if ".." in parts[first_glob:]:
+        return None
+    path = os.path.normpath("/".join(parts[:first_glob]))
+    if PY_CLAUDE_HISTORY_RE.search(path) or PY_OTHER_HISTORY_RE.search(path):
+        return None
+    home = PY_HOME_PREFIX_RE.match(path)
+    if not home:
+        return None
+    subdir = path[home.end() :].lstrip("/")
+    if not subdir:
+        return True if home.group() == PY_STATIC_HOME else None
+    # 未展開的變數或 ~user 可能指向歷史目錄，認不出就沿用既有判定。
+    if any(marker in subdir for marker in ("$", "~", "%")):
+        return None
+    if subdir.startswith(".claude") and "/" not in subdir:
+        if first_glob == len(parts) or parts[first_glob] == "**":
+            return True if home.group() != "~" else None
+        return None
+    if subdir not in PY_HISTORY_ANCESTORS:
+        return False
+    return None
+
+
 def inspect_python_code(py_source, cwd_home=False):
     if ".claude" not in py_source:
         return None
@@ -1025,11 +1234,15 @@ def inspect_python_code(py_source, cwd_home=False):
     if not walk_calls:
         return None
 
+    bindings = _walk_path_bindings(tree)
+    scopes = {call: _python_walk_scope(call, bindings, cwd_home) for call in walk_calls}
     path_strings = _collect_python_path_strings(tree)
     has_claude_root = any(PY_CLAUDE_DIR_SEGMENT_RE.search(s) for s in path_strings)
     if has_claude_root and any(
-        _is_recursive_walk_call(c) and _walk_call_can_touch_projects(c)
-        for c in walk_calls
+        scopes[call] is not False
+        and _is_recursive_walk_call(call)
+        and _walk_call_can_touch_projects(call)
+        for call in walk_calls
     ):
         return _format_python_projects_deny(py_source)
     home_names = _home_names(tree)
@@ -1048,24 +1261,24 @@ def inspect_python_code(py_source, cwd_home=False):
         )
         for c in walk_calls
     )
-    if not projects_refs and not has_claude_root_glob_projects:
-        return None
-
-    has_parent_climb = any(
-        (isinstance(n, ast.Attribute) and n.attr in ("parent", "parents"))
-        or (isinstance(n, ast.Call) and _call_name(n) == "dirname")
-        for n in ast.walk(tree)
-    )
-    has_bulk_projects_target = (
-        has_claude_root_glob_projects
-        or has_parent_climb
-        or any(not PY_SINGLE_JSONL_FILE_RE.search(ref.strip()) for ref in projects_refs)
-    )
-    if not has_bulk_projects_target:
-        return None
-
-    if any(_walk_call_can_touch_projects(call) for call in walk_calls):
-        return _format_python_projects_deny(py_source)
+    if projects_refs or has_claude_root_glob_projects:
+        has_parent_climb = any(
+            (isinstance(n, ast.Attribute) and n.attr in ("parent", "parents"))
+            or (isinstance(n, ast.Call) and _call_name(n) == "dirname")
+            for n in ast.walk(tree)
+        )
+        has_bulk_projects_target = (
+            has_claude_root_glob_projects
+            or has_parent_climb
+            or any(
+                not PY_SINGLE_JSONL_FILE_RE.search(ref.strip()) for ref in projects_refs
+            )
+        )
+        if has_bulk_projects_target and any(
+            scopes[call] is not False and _walk_call_can_touch_projects(call)
+            for call in walk_calls
+        ):
+            return _format_python_projects_deny(py_source)
     return None
 
 
@@ -1112,6 +1325,16 @@ def append_audit(session_id, reason, detail):
 
 def _cd_is_home(dest):
     return bool(dest) and bool(PY_HOME_PATH_RE.match(dest))
+
+
+def _is_existing_regular_file(token):
+    # `.claude[^\s/]*` 也會配到 ~/.claude.json 這類設定檔；搜尋單一一般檔案不會遞迴進歷史目錄。
+    # 不存在、是目錄（含指向目錄的連結）或讀不到型別時回 False，照舊當根目錄擋。
+    path = os.path.expanduser(re.sub(r"^(?:\$\{HOME\}|\$HOME)(?=/|$)", "~", token))
+    try:
+        return stat.S_ISREG(os.stat(path).st_mode)
+    except (OSError, ValueError):
+        return False
 
 
 def inspect_command(command, _depth=0):
@@ -1254,7 +1477,11 @@ def inspect_command(command, _depth=0):
             )
         ):
             expanded_targets.append(current_cd_giant_root)
-        matched_roots = [t for t in expanded_targets if GIANT_ROOT_RE.match(t)]
+        matched_roots = [
+            t
+            for t in expanded_targets
+            if GIANT_ROOT_RE.match(t) and not _is_existing_regular_file(t)
+        ]
         if is_tree_walker and matched_roots:
             if SHALLOW_DEPTH_RE.search(seg) or PROJECTS_EXCLUDE_RE.search(seg):
                 continue

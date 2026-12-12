@@ -563,6 +563,39 @@ class Sandbox(Fixture):
             False,
         )
 
+    def test_check_status_through_groups_lists_and_pipefail(self):
+        self.sandbox(
+            [
+                "(cd sub && pytest) 2>&1 | tail",
+                "{ pytest; } | tail",
+                "{ cd sub && pytest; } 2>&1 | head -n 5",
+                "cd x && pytest || true",
+                "(pytest) || true",
+                "set -o pipefail; pytest | tail || true",
+                "pytest tests/test_pipefail.py | tail",
+                "pytest -k pipefail | tail",
+                "echo pipefail; pytest | tail",
+                "set +o pipefail; pytest | tail",
+                "set -o pipefail; pytest | tail; echo done",
+            ],
+            True,
+        )
+        self.sandbox(
+            [
+                "(cd sub && pytest)",
+                "cd sub && pytest 2>&1",
+                "set -o pipefail; (cd sub && pytest) 2>&1 | tail",
+                "set -eo pipefail; { pytest; } | tail",
+                "set -o pipefail && pytest | tail",
+                "set -euxo pipefail\ncd x && pytest | tail",
+                "(cd sub && pytest) | tail; echo ${PIPESTATUS[0]}",
+                "cd x && pytest && echo ok",
+                "(git log) | head",
+                "bash -c 'set -o pipefail; bats t.bats | tail'",
+            ],
+            False,
+        )
+
     def test_signing_cannot_be_turned_off(self):
         unsigned = (
             "git commit --no-gpg-sign -m x",

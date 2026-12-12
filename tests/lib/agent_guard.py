@@ -70,6 +70,26 @@ class Fixture(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(self.decision(command), expected)
 
+    def edit(self, tool, path, cwd=None):
+        output = self.hook(
+            {
+                "tool_name": tool,
+                "cwd": str(cwd or self.root),
+                "tool_input": {"file_path": str(path)},
+            }
+        )
+        return (
+            json.loads(output)["hookSpecificOutput"]["permissionDecision"]
+            if output.strip()
+            else None
+        )
+
+    def check_edits(self, cases, cwd=None):
+        for path, expected in cases:
+            for tool in ("Write", "Edit"):
+                with self.subTest(tool=tool, path=str(path), cwd=str(cwd)):
+                    self.assertEqual(self.edit(tool, path, cwd), expected)
+
 
 class Prod(Fixture):
     def test_ssh_reads_pass_and_writes_ask(self):
@@ -374,6 +394,221 @@ class Git(Fixture):
 
     def test_outside_a_repository_asks(self):
         self.assertEqual(self.decision("git reset --hard", cwd=self.root), "ask")
+
+
+class Switches(Fixture):
+    def setUp(self):
+        super().setUp()
+        (self.home / ".claude").mkdir()
+        (self.home / ".local/state/agent-hooks").mkdir(parents=True)
+
+    def test_switch_writes_through_redirects_in_place_and_directories_ask(self):
+        settings = "~/.claude/settings.json"
+        self.check(
+            [
+                (f"cat <<'EOF' > {settings}\n{{}}\nEOF", "ask"),
+                (f"cat > {settings} <<'EOF'\n{{}}\nEOF", "ask"),
+                (f"> {settings}", "ask"),
+                (">> ~/.local/state/agent-hooks/dotenv-read-gate.off", "ask"),
+                (f"sed -i.bak 's/a/b/' {settings}", "ask"),
+                (f"sed -Ei 's/a/b/' {settings}", "ask"),
+                (f"perl -i.bak -pe 's/a/b/' {settings}", "ask"),
+                (f"perl -pi.orig -e 's/a/b/' {settings}", "ask"),
+                ("cp /somewhere/settings.json ~/.claude/", "ask"),
+                ("cp /somewhere/settings.json ~/.claude", "ask"),
+                ("mv /somewhere/settings.local.json ~/.claude/", "ask"),
+                ("cp -t ~/.claude /somewhere/settings.json", "ask"),
+                ("cp --target-directory=~/.claude /somewhere/settings.json", "ask"),
+                ("install -m 600 /x/settings.json ~/.claude/", "ask"),
+                ('cp "$F" ~/.claude/', "ask"),
+                # Ordinary writes stay silent.
+                ("cat <<'EOF' > notes.md\nhi\nEOF", None),
+                ("> out.log", None),
+                ("sed -i.bak 's/a/b/' notes.txt", None),
+                ("perl -i.bak -pe 's/a/b/' notes.txt", None),
+                ("cp /somewhere/notes.md ~/.claude/", None),
+                ("cp -t /somewhere/backup ~/.claude/settings.json", None),
+                ("cp ~/.claude/settings.json /somewhere/backup/", None),
+                ("sed -n 's/a/b/p' ~/.claude/settings.json", None),
+            ]
+        )
+
+    def test_edit_paths_normalise_like_the_tools(self):
+        # Write/Edit expand a leading ~ with HOME and join a relative path to cwd.
+        self.check_edits(
+            [
+                ("~/.claude/settings.json", "ask"),
+                ("~/.claude/hooks/x.py", "ask"),
+                ("~/.local/state/agent-hooks/dotenv-read-gate.off", "ask"),
+                ("~/notes/../.claude/settings.local.json", "ask"),
+                ("repo/.claude/settings.json", "ask"),
+                ("~/notes.md", None),
+                ("repo/.claude/notes.md", None),
+                ("~user/.claude/notes.md", None),
+            ]
+        )
+        self.check_edits(
+            [("settings.json", "ask"), ("./hooks/x.py", "ask"), ("notes.md", None)],
+            cwd=self.home / ".claude",
+        )
+
+    def test_switch_paths_compare_without_case(self):
+        config = self.home / ".config/claude"
+        (config / "hooks").mkdir(parents=True)
+        self.env["CLAUDE_CONFIG_DIR"] = str(config)
+        self.check_edits(
+            [
+                ("~/.config/CLAUDE/settings.json", "ask"),
+                ("~/.Config/claude/settings.json", "ask"),
+                ("~/.config/claude/Settings.json", "ask"),
+                ("~/.config/claude/SETTINGS.LOCAL.JSON", "ask"),
+                ("~/.config/claude/HOOKS/x.py", "ask"),
+                ("~/.config/claude/.Claude.json", "ask"),
+                (self.root / "repo/.CLAUDE/settings.json", "ask"),
+                ("~/.local/state/Agent-Hooks/dotenv-read-gate.off", "ask"),
+                ("~/.config/CLAUDE/notes.md", None),
+                (self.root / "repo/.CLAUDE/notes.md", None),
+            ]
+        )
+        self.check(
+            [
+                ("cp settings.json ~/.config/CLAUDE/", "ask"),
+                ("cp Settings.json ~/.config/claude/", "ask"),
+                ("echo {} > ~/.Config/claude/SETTINGS.json", "ask"),
+                ("cp x.py ~/.config/claude/HOOKS/", "ask"),
+                ("cp settings.json repo/.CLAUDE/", "ask"),
+                ("cd ~/.config/CLAUDE && sed -i '' s/a/b/ Settings.json", "ask"),
+                ("cp notes.md ~/.config/CLAUDE/", None),
+                ("cp ~/.config/CLAUDE/Settings.json /somewhere/backup/", None),
+            ]
+        )
+
+    def test_rsync_into_a_directory_asks_like_cp(self):
+        config = self.home / ".config/claude"
+        config.mkdir(parents=True)
+        self.env["CLAUDE_CONFIG_DIR"] = str(config)
+        self.check(
+            [
+                ("rsync settings.json ~/.config/claude/", "ask"),
+                ("rsync -a settings.json ~/.config/claude", "ask"),
+                ("rsync -avt settings.json ~/.config/claude", "ask"),
+                ("rsync -a --exclude '*.bak' settings.json ~/.config/claude/", "ask"),
+                ("rsync -e ssh /x/settings.local.json ~/.claude/", "ask"),
+                ("rsync -a x.py ~/.config/claude/hooks/", "ask"),
+                # A trailing slash copies the contents, whose names are unknown, and
+                # rsync creates a missing destination for them.
+                ("rsync -a build/ ~/.config/claude/", "ask"),
+                ("rsync -a template/ repo/.claude", "ask"),
+                ("rsync -a ./ ~/.local/state/agent-hooks", "ask"),
+                ("cp -R template/ ~/.claude/", "ask"),
+                ("cp -R template/. repo/.claude", "ask"),
+                # Ordinary copies stay silent.
+                ("rsync -a notes.md ~/.config/claude/", None),
+                ("rsync -a ~/.config/claude/settings.json /somewhere/backup/", None),
+                ("rsync -a build/ /somewhere/out/", None),
+                ("rsync -avt --exclude settings.json src/ dist", None),
+                ("rsync -e ssh notes.md host:.claude/", None),
+                ("cp -R template/ repo/docs", None),
+            ]
+        )
+
+
+class ImpPermit(Fixture):
+    def test_any_mention_of_imp_permit_asks(self):
+        permits = "~/.local/state/agent-hooks/imp-permits"
+        self.check(
+            [
+                ("~/.config/agent-hooks/imp-permit --session s --repo /r c1", "ask"),
+                (
+                    "python3 ~/.config/agent-hooks/imp-permit --session s --repo /r c1",
+                    "ask",
+                ),
+                (
+                    (
+                        "python3 -IS ~/.config/home-manager/conf.d/agent-hooks/imp_permit.py"
+                        " --session s --repo /r c1"
+                    ),
+                    "ask",
+                ),
+                (
+                    'p=~/.config/agent-hooks/imp-permit; "$p" --session s --repo /r c1',
+                    "ask",
+                ),
+                ('p="$HOME/.config/agent-hooks/imp-permit"; $p --repo /r c1', "ask"),
+                (
+                    "echo c1 | xargs ~/.config/agent-hooks/imp-permit --session s --repo /r",
+                    "ask",
+                ),
+                ("~/.config/agent-hooks/imp-permi? --session s --repo /r c1", "ask"),
+                ("~/.config/agent-hooks/IMP-PERMIT --session s --repo /r c1", "ask"),
+                ("~/.config/agent-hooks/\"imp-\"'permit' --repo /r c1", "ask"),
+                (
+                    'cp ~/.config/agent-hooks/imp-permit "$TMPDIR/p" && "$TMPDIR/p" --repo /r c1',
+                    "ask",
+                ),
+                (
+                    (
+                        "python3 -c 'import os;open(os.path.expanduser("
+                        f'"{permits}/k.json"),"w").write("{{}}")\''
+                    ),
+                    "ask",
+                ),
+                (f"python3 - <<'EOF'\nopen('{permits}/k.json', 'w')\nEOF", "ask"),
+                # The gate itself, its tests and its log are not the permit.
+                ("python3 -B tests/lib/imp_permit_gate_test.py", None),
+                ("tail ~/.local/state/agent-hooks/imp-permit-gate.jsonl", None),
+                ("ls src/*.py # imp-permit", None),
+            ]
+        )
+
+    def test_globs_and_braces_that_may_expand_to_imp_permit_ask(self):
+        hooks = "~/.config/agent-hooks"
+        self.check(
+            [
+                (f"{hooks}/imp-p????t --repo /r c1", "ask"),
+                (f"{hooks}/imp-p[a-z]rmit --repo /r c1", "ask"),
+                (f"{hooks}/imp-pe*t --repo /r c1", "ask"),
+                (f"{hooks}/i*-p*t --repo /r c1", "ask"),
+                (f"{hooks}/?mp-permit --repo /r c1", "ask"),
+                (f"{hooks}/IMP-P*T --repo /r c1", "ask"),
+                (f"{hooks}/imp{{-,_}}permit --repo /r c1", "ask"),
+                (f"{hooks}/imp-permi{{s..u}} --repo /r c1", "ask"),
+                (f"{hooks}/imp-{{per,x}}mit --repo /r c1", "ask"),
+                (f"{hooks}/*permit --repo /r c1", "ask"),
+                (f"find {hooks} -name 'imp-p*' -exec {{}} --repo /r c1 \\;", "ask"),
+                (f"find {hooks} -iname 'IMP-P*' -exec {{}} \\;", "ask"),
+                ("python3 conf.d/agent-hooks/imp_p*.py --repo /r c1", "ask"),
+                ("python3 conf.d/agent-hooks/imp*.py --repo /r c1", "ask"),
+                ("ls ~/.local/state/agent-hooks/imp-p*s/", "ask"),
+                # Globs without enough of the name, the gate's own files, ordinary
+                # braces and find -exec {} stay silent.
+                ("ls *", None),
+                ("ls src/*.py", None),
+                ("rm -f *.log", None),
+                ("cat i* *s *it", None),
+                ("ls [a-z]* ???-??????", None),
+                ("echo {a,b}.txt {1..3}", None),
+                ("find . -name '*.py' -exec ruff check {} \\;", None),
+                ("ls tests/lib/imp_permit_gate*", None),
+                (f"ls {hooks}/imp-permit-gate*", None),
+                ("python3 - <<'EOF'\nprint([x for x in a[1:3]])\nEOF", None),
+                ("[[ -f imp.toml ]] && echo ok", None),
+            ]
+        )
+
+    def test_edits_to_the_permits_directory_ask_in_any_case(self):
+        state = self.home / ".local/state"
+        for path in (
+            state / "agent-hooks/imp-permits/k.json",
+            state / "Agent-Hooks/imp-permits/k.json",
+            state / "agent-hooks/IMP-PERMITS/k.json",
+            "~/.local/state/agent-hooks/imp-permits/k.json",
+            "~/.local/state/AGENT-HOOKS/imp-permits/k.json",
+        ):
+            for tool in ("Write", "Edit"):
+                with self.subTest(tool=tool, path=str(path)):
+                    self.assertEqual(self.edit(tool, str(path)), "ask")
+        self.assertIsNone(self.edit("Write", str(self.home / "notes/imp-permits.md")))
 
 
 class Failures(Fixture):

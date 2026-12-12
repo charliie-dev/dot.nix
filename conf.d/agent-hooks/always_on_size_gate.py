@@ -36,6 +36,8 @@ Locked 面自身生命週期三路徑：
 3. 塞入空白、純符號或過短的 `size-gate-suppress:`（如 `<!-- size-gate-suppress: -->` 或 `ok`）→ 排除空白、符號與控制字元後不足 4 字元仍 deny。
 4. 用 MultiEdit 分段累加或 Edit `replace_all=True` 重複展開導致超標 → 依序模擬套用全數 edits 與 replace_all 後重算總 bytes。
 5. 損毀環境變數 cap 或原檔無法解析（在 scope 內）→ scope 判定後 fail-closed deny，不因例外靜默放行。
+6. Edit／MultiEdit 的 old_string 圈住檔內既有 `size-gate-suppress` 註記，再把它原樣放回 new_string 並夾帶
+   新增內容 → 以套用後整檔對照原檔計算 suppress 理由，只認列新出現或次數增加的理由，舊理由不再授權。
 """
 
 from __future__ import annotations
@@ -344,24 +346,24 @@ def simulate_write(
 
     raw_bytes = Path(target_path).read_bytes()
     pre_bytes = len(raw_bytes)
-    working = raw_bytes.decode("utf-8")
+    original = raw_bytes.decode("utf-8")
 
     if tool_name == "Edit":
         old_string = tool_input.get("old_string")
         new_string = tool_input.get("new_string")
         replace_all = tool_input.get("replace_all", False)
         matched, updated = apply_single_edit(
-            working, old_string, new_string, replace_all
+            original, old_string, new_string, replace_all
         )
         if not matched:
             return False, pre_bytes, pre_bytes, [], []
-        return True, pre_bytes, len(updated.encode("utf-8")), [new_string], []
+        return True, pre_bytes, len(updated.encode("utf-8")), [updated], [original]
 
     if tool_name == "MultiEdit":
         edits = tool_input.get("edits")
         if not isinstance(edits, list):
             raise ValueError("MultiEdit tool_input.edits must be a list")
-        suppress_texts: list[str] = []
+        working = original
         for edit in edits:
             if not isinstance(edit, dict):
                 raise ValueError("MultiEdit item must be an object")  # noqa: TRY004
@@ -373,8 +375,7 @@ def simulate_write(
             )
             if not matched:
                 return False, pre_bytes, pre_bytes, [], []
-            suppress_texts.append(new_string)
-        return True, pre_bytes, len(working.encode("utf-8")), suppress_texts, []
+        return True, pre_bytes, len(working.encode("utf-8")), [working], [original]
 
     raise ValueError(f"Unsupported tool: {tool_name}")
 
@@ -400,7 +401,7 @@ def extract_valid_suppress(
     if not existing_texts:
         return post_reasons[0] if post_reasons else None
 
-    # 整檔 Write 不得沿用舊檔既有 suppress；僅認列新出現或次數增加的有效理由
+    # 僅認列新出現或次數增加的有效理由，避免舊理由被當作再次授權
     remaining: dict[str, int] = {}
     for reason in extract_valid_suppress_reasons(existing_texts):
         remaining[reason] = remaining.get(reason, 0) + 1

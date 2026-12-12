@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -28,13 +29,17 @@ _spec = importlib.util.spec_from_file_location("api_error_auto_continue", HOOK)
 mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(mod)
 
-BLOCK = "block:01a20c9d-38a7-7622-b7a5-5d4aebf3999f"
+# A random block id: a real pane's id would let any call that reached the real rex type into it.
+BLOCK = f"block:{uuid.uuid4()}"
+PID = 4242
 STUB = r"""#!/usr/bin/env python3
 import json, os, sys
 with open(os.environ["STUB_LOG"], "a") as f:
     f.write(json.dumps(sys.argv[1:]) + "\n")
 spec = json.load(open(os.environ["STUB_SPEC"]))
 ans = spec.get(sys.argv[2], {"exit": 3})
+with open(os.environ["STUB_ANSWERS"], "a") as f:
+    f.write(json.dumps([sys.argv[2], ans.get("result", {}).get("action")]) + "\n")
 sys.stdout.write(json.dumps(ans.get("result", {})))
 sys.exit(ans.get("exit", 0))
 """
@@ -45,24 +50,33 @@ class Hook(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(os.path.realpath(tmp.name))
+        # Cleanups run last-in first-out: wait for the detached senders before the directory goes.
+        self.addCleanup(self.wait_for_senders)
         self.state = self.tmp / "state"
         stub = self.tmp / "rex"
         stub.write_text(STUB)
         stub.chmod(0o755)
         self.log, self.spec_path = self.tmp / "calls.jsonl", self.tmp / "spec.json"
+        self.answers = self.tmp / "answers.jsonl"
         self.env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-            "HOME": os.environ.get("HOME", ""),
+            "HOME": str(self.tmp),
             "API_ERROR_AUTO_CONTINUE_STATE_DIR": str(self.state),
             "API_ERROR_AUTO_CONTINUE_REX": str(stub),
             "REX_BLOCK": BLOCK,
             "STUB_LOG": str(self.log),
             "STUB_SPEC": str(self.spec_path),
+            "STUB_ANSWERS": str(self.answers),
         }
         self.spec(
             {
                 "agent_auto_continue": {
-                    "result": {"action": "scheduled", "count": 1, "delay": 0}
+                    "result": {
+                        "action": "scheduled",
+                        "count": 1,
+                        "delay": 0,
+                        "pid": PID,
+                    }
                 },
                 "agent_auto_continue_send": {"result": {"action": "sent"}},
                 "agent_auto_continue_reset": {"result": {"action": "reset"}},
@@ -71,6 +85,23 @@ class Hook(unittest.TestCase):
 
     def spec(self, data):
         self.spec_path.write_text(json.dumps(data))
+
+    def wait_for_senders(self, timeout=10):
+        """Every scheduled continue spawns one detached sender; each must have logged its end."""
+        end = time.monotonic() + timeout
+        while True:
+            rows = self.rows()
+            scheduled = sum(
+                1
+                for r in rows
+                if r.get("event") == "failure" and r.get("action") == "scheduled"
+            )
+            done = sum(1 for r in rows if r.get("event") == "send")
+            if done >= scheduled:
+                return
+            if time.monotonic() > end:
+                self.fail(f"{scheduled - done} detached sender(s) still running")
+            time.sleep(0.1)
 
     def run_hook(self, mode, payload, env=None):
         r = subprocess.run(
@@ -115,7 +146,9 @@ class Hook(unittest.TestCase):
 
     def rows(self):
         p = self.state / "api-error-auto-continue.jsonl"
-        return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+        if p.is_symlink() or not p.exists():
+            return []
+        return [json.loads(x) for x in p.read_text().splitlines()]
 
     # ---- known-good: retryable errors reach Rex ----------------------------------------------
 
@@ -178,6 +211,39 @@ class Hook(unittest.TestCase):
         self.assertEqual(self.calls(), [])
         self.assertTrue(all(r["action"] == "ignore" for r in self.rows()))
 
+    # ---- ported from upstream bdd1135: a relay's mid-stream overload arrives as error=unknown ----
+
+    def test_transient_overload_markers_reach_rex(self):
+        samples = (
+            "API Error: This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
+            'API Error: Google Gemini: 503 Service Unavailable: [{ "error": { "code": 503, "message": "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.", "status": "UNAVAILABLE" } } ]',
+            "API Error: Our servers are currently overloaded. Please try again later.",
+        )
+        for idx, message in enumerate(samples, 1):
+            with self.subTest(message=message[:60]):
+                self.failure("unknown", message, session=f"overload-{idx}")
+                argv = [c for c in self.calls() if c[1] == "agent_auto_continue"][-1]
+                self.assertIn("kind=transient_overload", argv)
+                # The overload wait lives in init.lua (overload_delay), not in a delay= pair.
+                self.assertFalse(any(a.startswith("delay=") for a in argv))
+        self.assertEqual(len(self.actions("agent_auto_continue")), len(samples))
+
+    def test_transient_overload_rejects_generic_or_non_api_error_or_other_types(self):
+        high_demand = "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later."
+        for error, message in (
+            ("unknown", "API Error: Please try again later."),
+            ("unknown", f"Discussing {high_demand} in normal assistant prose."),
+            ("invalid_request", f"API Error: {high_demand}"),
+            ("rate_limit", f"API Error: {high_demand}"),
+            (
+                "rate_limit",
+                "You've hit your weekly limit · resets Nov 26 at 3am (Asia/Taipei)",
+            ),
+        ):
+            self.failure(error, message)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual([r["action"] for r in self.rows()], ["ignore"] * 5)
+
     def test_outside_rex_or_non_interactive_sessions_do_nothing(self):
         self.failure("overloaded", env={"REX_BLOCK": ""})
         self.failure("overloaded", env={"REX_BLOCK": "block:$(touch x)"})
@@ -194,15 +260,113 @@ class Hook(unittest.TestCase):
         self.failure("overloaded", transcript=str(transcript))
         self.assertEqual(len(self.actions("agent_auto_continue")), 1)
 
-    # ---- boundary: the cap lives in Rex; a capped answer leaves no reset marker ------------
+    # ---- boundary: the cap lives in Rex and counts per session; a capped session still resets --
 
-    def test_cap_reached_leaves_no_marker(self):
+    def test_cap_reached_leaves_a_marker_so_stop_resets_the_session(self):
         self.spec(
-            {"agent_auto_continue": {"result": {"action": "cap_reached", "count": 2}}}
+            {
+                "agent_auto_continue": {
+                    "result": {"action": "cap_reached", "count": 2}
+                },
+                "agent_auto_continue_reset": {"result": {"action": "reset"}},
+            }
         )
         self.failure("overloaded")
         self.run_hook("stop", {"session_id": "s1"})
-        self.assertEqual([c[1] for c in self.calls()], ["agent_auto_continue"])
+        self.assertEqual(
+            [c[1] for c in self.calls()],
+            ["agent_auto_continue", "agent_auto_continue_reset"],
+        )
+        self.assertIn("session=s1", self.calls()[-1])
+
+    def test_rex_counts_and_resets_per_session(self):
+        self.failure("overloaded", session="sess-a")
+        self.assertTrue(self.wait_until_row("send", "sent"))
+        self.run_hook("stop", {"session_id": "sess-a"})
+        schedule, reset = (
+            self.calls()[0],
+            next(c for c in self.calls() if c[1] == "agent_auto_continue_reset"),
+        )
+        self.assertIn("session=sess-a", schedule)
+        self.assertIn("session=sess-a", reset)
+
+    # ---- A: a pending send is cancelled and carries the agent's pid ------------------------
+
+    def slow_schedule(self, delay=1, pid=PID):
+        result = {"action": "scheduled", "count": 1, "delay": delay}
+        if pid is not None:
+            result["pid"] = pid
+        self.spec(
+            {
+                "agent_auto_continue": {"result": result},
+                "agent_auto_continue_send": {"result": {"action": "sent"}},
+                "agent_auto_continue_reset": {"result": {"action": "reset"}},
+            }
+        )
+
+    def test_send_carries_the_pid_rex_recorded(self):
+        self.failure("overloaded")
+        self.assertTrue(self.wait_for("agent_auto_continue_send"))
+        send = next(c for c in self.calls() if c[1] == "agent_auto_continue_send")
+        self.assertIn(f"pid={PID}", send)
+
+    def test_a_turn_end_or_session_end_cancels_a_pending_send(self):
+        for mode in ("stop", "end"):
+            with self.subTest(mode=mode):
+                session = f"cancel-{mode}"
+                self.slow_schedule()
+                self.failure("overloaded", session=session)
+                self.run_hook(mode, {"session_id": session})
+                self.wait_for_senders()
+                self.assertEqual(self.actions("agent_auto_continue_send"), [])
+                self.assertEqual(
+                    [
+                        r["action"]
+                        for r in self.rows()
+                        if r.get("event") == "send" and r["session"] == session
+                    ],
+                    ["cancelled"],
+                )
+        self.assertEqual(len(self.actions("agent_auto_continue_reset")), 2)
+
+    def test_the_users_own_prompt_cancels_a_pending_send_but_stop_still_resets(self):
+        self.slow_schedule()
+        self.failure("overloaded")
+        self.run_hook("prompt", {"session_id": "s1", "prompt": "keep going"})
+        self.wait_for_senders()
+        self.assertEqual(self.actions("agent_auto_continue_send"), [])
+        self.assertTrue(self.wait_until_row("send", "cancelled"))
+        self.run_hook("stop", {"session_id": "s1"})
+        self.assertEqual(len(self.actions("agent_auto_continue_reset")), 1)
+
+    def test_a_later_failure_supersedes_the_earlier_pending_send(self):
+        self.slow_schedule()
+        self.failure("overloaded")
+        self.failure("overloaded")
+        self.wait_for_senders()
+        self.assertEqual(len(self.actions("agent_auto_continue_send")), 1)
+        self.assertEqual(
+            sorted(r["action"] for r in self.rows() if r.get("event") == "send"),
+            ["cancelled", "sent"],
+        )
+
+    def test_a_schedule_without_a_pid_sends_nothing_but_still_resets(self):
+        self.slow_schedule(delay=0, pid=None)
+        self.failure("overloaded")
+        self.assertEqual(self.rows()[-1]["action"], "no_owner")
+        self.run_hook("stop", {"session_id": "s1"})
+        self.assertEqual(
+            self.actions(), ["agent_auto_continue", "agent_auto_continue_reset"]
+        )
+
+    def test_a_planted_marker_link_is_not_followed(self):
+        victim = self.tmp / "victim"
+        victim.write_text("keep")
+        (self.state / "api-error-auto-continue").mkdir(parents=True)
+        (self.state / "api-error-auto-continue" / "s1").symlink_to(victim)
+        self.failure("overloaded")
+        self.assertEqual(victim.read_text(), "keep")
+        self.assertTrue(self.wait_for("agent_auto_continue_send"))
 
     def test_rate_limit_delay_from_the_message(self):
         now = datetime(2026, 12, 2, 2, 0, tzinfo=UTC)  # 10:00 at UTC+8
@@ -231,10 +395,32 @@ class Hook(unittest.TestCase):
                 "PATH": "/nonexistent",
             },
         )
+        self.assertEqual(self.rows()[-1]["rex"], "missing")
         self.state.mkdir(exist_ok=True)
         (self.state / "api-error-auto-continue.disabled").write_text("")
         self.failure("overloaded")
         self.assertEqual(len(self.actions("agent_auto_continue")), 1)
+
+    def test_missing_override_never_falls_back_to_another_rex(self):
+        # A rex on PATH and one at the app path stand in for the real binary; neither may run.
+        decoy_log = self.tmp / "decoy.log"
+        decoy = f"#!/bin/sh\necho called >> {decoy_log}\n"
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        app = self.tmp / mod.REX_APP.removeprefix("~/")
+        app.parent.mkdir(parents=True)
+        for path in (bin_dir / "rex", app):
+            path.write_text(decoy)
+            path.chmod(0o755)
+        self.failure(
+            "overloaded",
+            env={
+                "API_ERROR_AUTO_CONTINUE_REX": str(self.tmp / "none"),
+                "PATH": f"{bin_dir}:/usr/bin:/bin",
+            },
+        )
+        self.assertEqual(self.rows()[-1]["rex"], "missing")
+        self.assertFalse(decoy_log.exists())
 
     def test_linked_log_is_refused(self):
         victim = self.tmp / "victim"
@@ -243,6 +429,8 @@ class Hook(unittest.TestCase):
         (self.state / "api-error-auto-continue.jsonl").symlink_to(victim)
         self.failure("overloaded")
         self.assertEqual(victim.read_text(), "keep")
+        # The linked log hides the sender's end from wait_for_senders; wait for its call instead.
+        self.assertTrue(self.wait_for("agent_auto_continue_send"))
 
 
 if __name__ == "__main__":

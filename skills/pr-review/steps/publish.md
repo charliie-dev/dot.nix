@@ -120,9 +120,11 @@ Sections, in order (headings exactly as written):
    最終建議 | Action | Action 理由 |`; a seat cell holds its severity or `—`; 複查 holds verdicts
    (`Cdx-N CONFIRMED / Gem-P CONS+baseline:慣例支持`). Then, verbatim:
    `auto-fix 只是處置建議；沒有使用者另行下令，不修改 code、commit、push 或 PR。`
-   Then one line per row: `F-01 finding_uid: <20-hex> action=<action>` (append ` inline=none` only
-   for a `no-op` with no file:line). Then `### Inline Comments per Finding` with one block per
-   `auto-fix` / `ask-user` row (a finding pinned to several places: `F-01a`, `F-01b`):
+   Then one line per row: `F-01 finding_uid: <20-hex> action=<action>`, with ` inline=none`
+   appended only on a `no-op` row that has no file:line. Then `### Inline Comments per Finding`:
+   every row without `inline=none` needs at least one block, in 發現總覽 order — every `auto-fix`
+   and `ask-user` row, and every `no-op` row that has a file:line (a finding pinned to several
+   places: `F-01a`, `F-01b`). The projection rejects a row that has neither (`comment-coverage`):
 
    ````markdown
    #### F-01 <口語短標題：發生什麼事>
@@ -173,7 +175,9 @@ kept apart; an unknown observed model is `UNAVAILABLE`, never filled from frontm
    prepared `head`. This only fills the continuity line; it does not trigger a re-review.
 2. `mkdir -p "<reports>/<repo-dir>"` and write the draft with the Write tool (absolute path, so
    expand `<reports>` first): `pr-<N>-review.audit.draft.md` or `local-<head[:12]>-review.audit.draft.md`.
-   Never under a review root.
+   Never under a review root. `<reports>` is outside the sandbox's writable directories by
+   default: when `mkdir` fails with `Operation not permitted`, rerun it with the sandbox disabled
+   (SKILL.md, State directory).
 3. Publish:
 
    ```bash
@@ -182,6 +186,8 @@ kept apart; an unknown observed model is `UNAVAILABLE`, never filled from frontm
 
    Sets: `<dir>` = `<reports>/<repo-dir>/sets`, `<stem>` = `set-<stable_id>-review`. Exit 0
    consumes the draft and writes both files (an existing set pair is kept as `*.bak.md`). Exit 1
-   ends in `ValueError: <reason>` and restores the draft: fix the draft, rerun. Never write the
+   ends in `ValueError: <reason>` and restores the draft: fix the draft, rerun. Exit 1 with a
+   stdout line `"reason_codes": ["STATE_NOT_WRITABLE"]` means the sandbox refused the reports
+   directory (draft untouched): rerun the same command with the sandbox disabled. Never write the
    `.audit.md` or `.md` yourself. An interrupted run recovers when rerun with the same arguments.
 4. Show the content of `<stem>.md` in the conversation with both paths. Do not git-add or commit.

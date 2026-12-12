@@ -10,9 +10,10 @@ new review. Range reports never lead to code changes, pushes or PR comments.
 ## 1. Fetch
 
 Per PR: `gh pr view <URL> --json state,baseRefName,headRefName,headRefOid,author,mergeCommit`.
-Per repo: `gh repo view <owner/repo> --json id`. Then from each repo checkout, its own call:
-`git fetch origin <baseRefName>`, adding `<headRefName>` when the batch has an open PR in that
-repo. A failed fetch stops the run; never prepare on stale refs.
+Per repo: `gh repo view <owner/repo> --json id`. Then per repo checkout, its own call by the
+Network git rule in SKILL.md: `git -C <checkout> fetch origin <baseRefName>`, adding
+`<headRefName>` when the batch has an open PR in that repo. A failed fetch stops the run; never
+prepare on stale refs.
 
 ## 2. Prepare
 
@@ -58,8 +59,9 @@ over that binding, say the binding was not used.
 
 ## 4. Worktrees at T
 
-Per target, from its checkout, its own call: `git worktree add --detach <review_root> <end.sha>`;
-`git -C <review_root> rev-parse HEAD` must equal `end.sha`. No re-fetch afterwards: T is pinned.
+Per target, its own call by the Network git rule:
+`git -C <checkout> worktree add --detach <review_root> <end.sha>`; `git -C <review_root> rev-parse
+HEAD` must equal `end.sha`. No re-fetch afterwards: T is pinned.
 
 ## Differences from the PR flow
 
