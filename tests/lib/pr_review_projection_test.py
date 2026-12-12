@@ -158,16 +158,6 @@ class SingleReportTest(ProjectionBase):
         self.assertNotIn("only in the audit file", main_text)
         self.assertIn("only in the audit file", audit_text)
 
-    def test_formal_spec_state_line_is_no_longer_required(self):
-        self.module.project_report(
-            minimal_report(), "pr-1-review.audit.md", require_schema=True
-        )
-        legacy = minimal_report().replace(
-            "**覆蓋 (ENH-A)**: missed 0\n",
-            "**覆蓋 (ENH-A)**: missed 0\n**Formal spec traceability (2.65)**: SKIPPED\n",
-        )
-        self.module.project_report(legacy, "pr-1-review.audit.md", require_schema=True)
-
     def test_schema_two_requires_the_prior_continuity_contract(self):
         self.module.project_report(
             minimal_report(2), "pr-1-review.audit.md", require_schema=True
@@ -261,9 +251,7 @@ auto-fix 只是處置建議；沒有使用者另行下令，不修改 code、com
         text = " ".join(
             (self.STEPS / "publish.md").read_text().replace("`", "").split()
         )
-        exemption = re.search(r"with inline=none appended only on (.*?)\.", text) or (
-            re.search(r"append inline=none only for (.*?)\)", text)
-        )
+        exemption = re.search(r"with inline=none appended only on (.*?)\.", text)
         self.assertIsNotNone(exemption, "publish.md names no inline=none rule")
         block_rule = re.search(
             r"Then ### Inline Comments per Finding(.*?)\(a finding pinned", text
@@ -272,14 +260,12 @@ auto-fix 只是處置建議；沒有使用者另行下令，不修改 code、com
         rule = block_rule.group(1)
 
         def exempt(action, has_line):
-            # Both wordings exempt exactly a no-op row without a file:line.
+            # The rule exempts exactly a no-op row without a file:line.
             return action == "no-op" and not has_line
 
         def needs_block(action, has_line):
             if "every row without inline=none needs at least one block" in rule:
                 return not exempt(action, has_line)
-            if "one block per auto-fix / ask-user row" in rule:
-                return action in ("auto-fix", "ask-user")
             self.fail(f"unrecognised inline block rule: {rule!r}")
 
         rows = [

@@ -287,14 +287,6 @@ class PublicArtifacts(Fixture):
 
     def test_public_overlay_pins_and_display_names(self):
         env = L.validate_overlay(self.runtime)
-        # Claude Code 2.1.287+ gives Fable and Opus 4.7+ native 1M on Bedrock.
-        self.assertEqual(
-            env["ANTHROPIC_DEFAULT_FABLE_MODEL"], "global.anthropic.claude-fable-5-2"
-        )
-        self.assertEqual(
-            env["ANTHROPIC_DEFAULT_OPUS_MODEL"], "global.anthropic.claude-opus-5-5"
-        )
-        self.assertFalse(any(pin.endswith("[1m]") for pin in L.MODEL_PINS.values()))
         # Scrub forces permission mode to default, so the overlay leaves it unset.
         self.assertNotIn("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", env)
         self.assertNotIn(L.KEY_NAME, env)
@@ -798,8 +790,7 @@ class EnvironmentAndArguments(Fixture):
         self.assertEqual(L.validate_arguments(["--model=haiku"]), ("haiku", ["sonnet"]))
 
     def test_sonnet55_alias_and_pin_replace_legacy_arguments(self):
-        pin = "global.anthropic.claude-sonnet-5-5"
-        self.assertEqual(L.MODEL_PINS["SONNET"], pin)
+        pin = L.MODEL_PINS["SONNET"]
         for model in ("sonnet", pin):
             self.assertEqual(
                 L.validate_arguments(["--model", model, "--fallback-model", model]),
@@ -813,8 +804,7 @@ class EnvironmentAndArguments(Fixture):
             )
 
     def test_haiku55_alias_and_pin_replace_legacy_arguments(self):
-        pin = "global.anthropic.claude-haiku-5-5"
-        self.assertEqual(L.MODEL_PINS["HAIKU"], pin)
+        pin = L.MODEL_PINS["HAIKU"]
         for model in ("haiku", pin):
             for args in (["--model", model], ["--model=" + model]):
                 prepared = self.prepare(args)

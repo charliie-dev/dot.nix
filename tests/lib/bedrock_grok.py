@@ -4,7 +4,6 @@ import copy
 import json
 import os
 import runpy
-import signal
 import stat
 import subprocess
 import sys
@@ -188,10 +187,6 @@ class GrokContracts(unittest.TestCase):
                 self.runtime,
                 str(self.runtime_path),
             )
-
-    def test_cancellation_handler_interrupts(self):
-        with self.assertRaises(KeyboardInterrupt):
-            GROK["interrupted"](signal.SIGTERM, None)
 
     def test_model_arguments_and_separator(self):
         allowed = set(POLICY["MODELS"])

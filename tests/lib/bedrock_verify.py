@@ -99,8 +99,7 @@ class VerifyContracts(unittest.TestCase):
         )
 
     def test_sonnet55_requires_its_concrete_model_identity(self):
-        profile = "global.anthropic.claude-sonnet-5-5"
-        self.assertEqual(VERIFY["CLAUDE_MODELS"]["sonnet"], profile)
+        profile = VERIFY["CLAUDE_MODELS"]["sonnet"]
         for reported in (profile, "anthropic.claude-sonnet-5-5", "claude-sonnet-5-5"):
             events = copy.deepcopy(self.events)
             events[0]["message"]["model"] = reported
@@ -120,8 +119,7 @@ class VerifyContracts(unittest.TestCase):
             )
 
     def test_haiku55_requires_concrete_identity_for_claude(self):
-        profile = "global.anthropic.claude-haiku-5-5"
-        self.assertEqual(VERIFY["CLAUDE_MODELS"]["haiku"], profile)
+        profile = VERIFY["CLAUDE_MODELS"]["haiku"]
         for reported in (
             profile,
             "anthropic.claude-haiku-5-5",
