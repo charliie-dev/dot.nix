@@ -5,8 +5,8 @@
 Run right after publishing (or after a cancel). Keep a worktree only when the user said they want
 to work in it; tell them its path.
 
-1. **Worktrees** (PR and range targets; local targets have none). For each `review_root` in the
-   preparation state:
+1. **Worktrees** (PR and range targets; local targets have none). For each non-local target's
+   `review_root` in the preparation state (after a cancel: each path in `left_to_step7`):
 
    ```bash
    python3 "$S/pr-review-targets.py" remove-worktree <<'JSON'
@@ -15,11 +15,18 @@ to work in it; tell them its path.
    JSON
    ```
 
-   `"status": "OK"` → removed (an emptied `review-pr-<run_id>` parent goes too). `REFUSED` names
-   why (`REMOVE_NOT_RECORDED`, `REMOVE_SYMLINK`, `REMOVE_NOT_A_WORKTREE`, …): report it and leave
-   the path alone. Never run `git worktree remove` or `rm` on a review root yourself. A leftover
-   from an earlier run (Step 2.5) is removed with the same call without `preparation_path`.
-2. **Fork refs** this run created: `git -C <checkout> update-ref -d refs/remotes/origin/pr-review/pr-<N>`.
+   `preparation_path` is required: the helper removes only a detached `review-pr-*` worktree that
+   this run's state records (a non-local target, or a cancel's `left_to_step7`), never a local
+   target's checkout. `"status": "OK"` → removed (an emptied `review-pr-<run_id>` parent goes
+   too). `REFUSED` names why (`REMOVE_INPUT_MISSING`, `REMOVE_NOT_RECORDED`,
+   `REMOVE_NOT_DETACHED`, `REMOVE_SYMLINK`, `REMOVE_NOT_A_WORKTREE`, …): report it and leave the
+   path alone. `ERROR` / `REMOVE_FAILED` with `Operation not permitted` in `detail` is the sandbox
+   refusing `<checkout>/.git`: rerun that same call with the sandbox disabled. Never run
+   `git worktree remove` or `rm` on a review root yourself. A leftover at this run's
+   `review_root` (Step 2.5) is removed with this run's `preparation_path`; any other leftover is
+   the user's to remove: name its path and leave it.
+2. **Fork refs** this run created: `git -C <checkout> update-ref -d refs/remotes/origin/pr-review/pr-<N>`
+   (its own call; it writes `<checkout>/.git`, so it may need the unsandboxed rerun).
 3. **Materials**:
 
    ```bash
@@ -28,7 +35,8 @@ to work in it; tell them its path.
    JSON
    ```
 
-   `keep` lists file names the user asked to keep (`MATERIALS_PARTIALLY_RETAINED` then). The run
+   `keep` lists file names the user asked to keep (`MATERIALS_PARTIALLY_RETAINED` then);
+   `STATE_NOT_WRITABLE` → rerun with the sandbox disabled (SKILL.md, State directory). The run
    state file `<…>/runs/<run_id>.json` stays as the record of the run.
 4. Temp files this run created with `mktemp`: delete them.
 

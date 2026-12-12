@@ -19,12 +19,12 @@ breaks coverage). `gh pr view --json files` is capped at 100 files; do not use i
 The current repo is the checkout when its `origin` resolves to the same host and `owner/repo`.
 For any other destination repo, ask the user for the path of a local checkout; do not clone.
 
-From each checkout (its own Bash call; `cd <checkout>` first in a separate call when needed):
+Per checkout, one Bash call each, by the Network git rule in SKILL.md (no `cd`):
 
-- same-repo PR: `git fetch origin <headRefName> <baseRefName>`
+- same-repo PR: `git -C <checkout> fetch origin <headRefName> <baseRefName>`
 - fork PR (`isCrossRepository: true`):
-  `git fetch origin <baseRefName> pull/<N>/head:refs/remotes/origin/pr-review/pr-<N>`, and use
-  `pr-review/pr-<N>` as the target's `head_ref` below (Step 7 deletes that ref).
+  `git -C <checkout> fetch origin <baseRefName> pull/<N>/head:refs/remotes/origin/pr-review/pr-<N>`,
+  and use `pr-review/pr-<N>` as the target's `head_ref` below (Step 7 deletes that ref).
 
 A failed fetch stops the whole set.
 
@@ -74,9 +74,10 @@ JSON
 
 For each target in the preparation state (`checkout`, `review_root`, `head`):
 
-1. If `review_root` already exists (an earlier run's leftover), remove it with
-   `remove-worktree` (`steps/cleanup.md`) and stop if that refuses.
-2. From the checkout, its own call: `git worktree add --detach <review_root> <head>`.
+1. If `review_root` already exists (an earlier run's leftover at this run's path), remove it with
+   `remove-worktree` and this run's `preparation_path` (`steps/cleanup.md`); stop if that refuses.
+2. Its own call: `git -C <checkout> worktree add --detach <review_root> <head>` (Network git
+   rule; it writes `<checkout>/.git`, so it may need the unsandboxed rerun).
 3. `git -C <review_root> rev-parse HEAD` must equal `head`.
 
 Record `review_input_basis` per target: source repo id (`headRepository.id`), destination repo id

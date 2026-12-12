@@ -44,7 +44,8 @@ No reviewer dispatch, no new findings from old ones. For each prior actionable `
 Report: the section `## 上一輪 findings 對帳` with one row per prior uid
 (`| 前輪 finding_uid | 問題 | 狀態 | 本輪證據 |`), and the header
 `**Prior review continuity**: CHECKED (fixed F / still-open O / stale S)`. Zero actionable
-findings: `CHECKED (fixed 0 / still-open 0 / stale 0)` and the section says `0 actionable findings`.
+findings: `CHECKED (fixed 0 / still-open 0 / stale 0)`, and the section body is exactly the one
+line `CHECKED — 0 actionable findings` (no table; the projection rejects anything else).
 Sets and ranges pass the statuses as `recheck_responses` (`{"<uid>": {"status", "evidence"}}`) to
 `reconcile`, which renders the section.
 
