@@ -224,10 +224,9 @@ return join(baseDir, AGENTS_DIR, SKILLS_SUBDIR);
 
 這是 global 安裝的 canonical payload 位置，該函式沒有 XDG 覆寫。
 
-目前 repository 也明確依賴它：`.mise/tasks/skills/install:19–20,23–32`
-使用 `skills add ... --global`，並將 Pi 的 skill 連結到
-`"$HOME/.agents/skills/$skill"`。
-本機 Claude／Grok 的部分 skills 同樣以 symlink 指向此處。
+本機 Claude／Grok／Pi 的部分 skills 以 symlink 指向此處。
+（本 repository 原有的 `mise run skills:install` 與 `skills/` 已移到 kura plugin repository，
+不再由此安裝。）
 
 Skills 的 `--copy` 模式能改成每個 agent 各自一份：
 [`installer.ts:366–375`][skills-copy] 的 `if (installMode === 'copy')`

@@ -11,7 +11,7 @@ Nix Home-Manager dotfiles repo — manages dev environments across macOS/Linux u
 - `modules/platform/*.nix` - OS targets, runtime integration, and platform services
 - `modules/secrets/*.nix` - Secret-gated SOPS and Doppler integration
 - Package catalog: `modules/apps/_packages.nix` defines common and role-based packages selected by `hosts.nix`
-- `skills/` - Version-controlled agent skill sources; not Home Manager modules
+- Agent hooks, guard, reviewer agents and skills live in the kura plugin repository, not here; `modules/runtime/agent-guard.nix` only installs the user's `prod-targets.toml`
 - DAG activation: `lib.hm.dag.entryAfter ["writeBoundary"]`
 - Custom scripts: `conf.d/Usercommand/` → `~/.local/bin`
 - Secrets: `sops-nix` + Doppler via `modules/secrets/*.nix`
