@@ -206,7 +206,8 @@
           lazy_bins = [ "tokscale" ];
         };
         # Agent skills installer for the ~/.agents/skills hub (skills-lock.json); used by
-        # hand, since `npx` is denied to agents.
+        # hand: the hub is outside the Claude Code sandbox's writable paths, so an agent's
+        # `npx skills add` (allowed there as a one-shot runner) cannot write it.
         "npm:skills" = {
           version = "latest";
           lazy = true;
