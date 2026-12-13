@@ -117,7 +117,7 @@
         # Interactive CLIs nothing invokes on PATH except a human: lazy, so a
         # fresh machine does not download them until first use. Non-registry
         # backends must name their commands in lazy_bins.
-        "github:dmtrKovalenko/bashka" = "latest"; # Claude Code hook; must exist before any session
+        "github:dmtrKovalenko/bashka" = "latest"; # kura bashka plugin (bin/agent-run) runs this mise path; keep it installed
         "go:github.com/perplexityai/bumblebee/cmd/bumblebee" = {
           version = "latest";
           lazy = true;

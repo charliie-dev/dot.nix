@@ -5,7 +5,6 @@
     ./platform
     ./runtime/agent-guard.nix
     ./runtime/agent-hooks.nix
-    ./runtime/bashka.nix
     ./runtime/claude-agents.nix
     ./runtime/docker.nix
     ./runtime/main-pre-push.nix
