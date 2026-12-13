@@ -123,7 +123,7 @@ rex.bind("cmd+s>g", "popup", { command = { "lazygit" } })
 rex.bind("cmd+s>d", "popup", { command = { "lazydocker" } })
 rex.bind("cmd+s>y", "popup", { command = { "yazi" } })
 
--- Claude Code API 錯誤自動續跑:agent-hooks 的 api-error-auto-continue 在 StopFailure 判斷
+-- Claude Code API 錯誤自動續跑:kura 的 agent-hooks plugin(api-error-auto-continue)在 StopFailure 判斷
 -- 錯誤可重試後,以 `rex do agent_auto_continue -b <該 pane> session=<Claude Code session>` 呼叫;
 -- 該 session 正常結束一輪或結束時以 agent_auto_continue_reset 歸零。何時送、送什麼、最多幾次都在
 -- 這裡設定,hook 只判斷錯誤類型、在使用者自己送出 prompt 後取消還沒送的那次。
