@@ -1,4 +1,5 @@
-# Names that mean production, read by ~/.config/agent-guard/pre-tool-use.
+# Names that mean production, read at run time by the kura agent-guard plugin from
+# ~/.config/agent-guard/prod-targets.toml.
 # Globs use Python fnmatch syntax and match case-sensitively.
 
 # ssh destinations (after any user@). Writes over ssh to these ask; reads pass.
