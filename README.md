@@ -3,6 +3,14 @@
 > [!IMPORTANT]
 > Make sure `curl`, `openssl`, `zsh`, `age`, `sops`, `python3-venv` is already installed.
 
+## Agent tooling
+
+The Claude Code / Grok hooks (bashka, agent-guard, agent-hooks), the reviewer agents and the agent
+skills moved to the kura plugin repository and are enabled there as plugins. This repo keeps only
+the Bashka binary in `modules/apps/mise.nix` (kura's bashka plugin runs it) and
+`~/.config/agent-guard/prod-targets.toml` (`modules/runtime/agent-guard.nix`, read by kura's
+agent-guard plugin). A switch no longer edits `~/.config/claude/settings.json`.
+
 ## Secrets Management
 
 This repo uses **sops-nix** (system-layer) + **Doppler** (application-layer) for secrets management.
