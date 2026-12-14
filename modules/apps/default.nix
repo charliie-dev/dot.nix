@@ -84,6 +84,23 @@ in
     ./wget.nix
   ];
 
+  # zsh/plugins.nix replaces upstream programs.zsh.antidote, whose static file lives at a shared,
+  # predictable /tmp path. Fail evaluation if upstream comes back or the loader is duplicated.
+  assertions =
+    let
+      initContent = config.programs.zsh.initContent;
+      loaderCount = builtins.length (lib.splitString "## home-manager/antidote begin" initContent) - 1;
+    in
+    [
+      {
+        assertion =
+          !config.programs.zsh.antidote.enable
+          && !lib.hasInfix "/tmp/tmp_hm_zsh_plugins" initContent
+          && loaderCount == 1;
+        message = "zsh must load antidote only through modules/apps/zsh/plugins.nix (no upstream programs.zsh.antidote, no /tmp static file); found ${toString loaderCount} loader block(s)";
+      }
+    ];
+
   home.packages = lib.unique (packageSets.common ++ rolePackages ++ nvidiaPackages);
   programs = lib.mkMerge (map loadApp (builtins.attrNames appFiles));
 }
