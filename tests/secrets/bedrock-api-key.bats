@@ -10,6 +10,7 @@ setup_file() {
 }
 
 setup() {
+  bats_require_minimum_version 1.5.0
   require_home_config
   export TMPDIR="$BATS_TEST_TMPDIR"
 }
@@ -21,8 +22,9 @@ secrets_enabled() {
 
 @test "dispatch and Bedrock packages follow enableSecrets on every non-NVIDIA host" {
   # functions.nix and doppler.nix each take enableSecrets; a broken wiring would
-  # silently drop the claude-bedrock dispatch on one side only.
-  run nix eval --json --impure --expr "
+  # silently drop the claude-bedrock dispatch on one side only. Evaluation warnings go to
+  # stderr; mixed into $output they would break the comparison.
+  run --separate-stderr nix eval --json --impure --expr "
     let
       f = builtins.getFlake \"git+file://$REPO\";
       registry = import $REPO/hosts.nix;
@@ -36,8 +38,8 @@ secrets_enabled() {
         in (lib.hasInfix \"command claude-bedrock\" config.programs.zsh.siteFunctions.claude) == enabled
           && (builtins.elem \"claude-bedrock\" (map (p: p.name or \"\") config.home.packages)) == enabled;
     in builtins.all check names"
-  [ "$status" -eq 0 ]
-  [ "$output" = true ]
+  [ "$status" -eq 0 ] || { printf '%s\n' "$stderr" >&2; false; }
+  [ "$output" = true ] || { printf 'output=%s\nstderr=%s\n' "$output" "$stderr" >&2; false; }
 }
 
 @test "generated Claude functions keep arguments DNT, cc trust rule and boolean states" {
