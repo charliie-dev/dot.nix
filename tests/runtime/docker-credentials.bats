@@ -1,8 +1,15 @@
 #!/usr/bin/env bats
-# ci-covers: modules/runtime/docker.nix
+# ci-covers: modules/runtime/docker.nix modules/runtime/docker_credentials.py
 # ci-platforms: linux darwin
 
+# Fixtures for home.activation.dockerCredentials (modules/runtime/docker_credentials.py). Most
+# cases run the program built from the home config; the write-failure and interruption cases
+# import the module from the source tree and patch one function before main(). Linux builds
+# bundle gnupg and pass; on macOS the pass cases skip when pass is not installed.
+
 load "../lib/home-config"
+
+DEDICATED_UID='Home Manager Docker Credentials <docker-credentials@localhost>'
 
 setup_file() {
   require_home_config
@@ -11,48 +18,60 @@ setup_file() {
 }
 
 setup() {
-  # Keep GNUPGHOME short enough for gpg-agent's Unix-domain socket path limit.
-  ROOT="$(mktemp -d /tmp/sec02-docker.XXXXXX)"
+  # Fixtures use the same python3 (and, on Linux, gnupg and pass) as the program.
+  eval "$(grep '^export PATH=' "$PROGRAM")"
+  # gpg-agent puts its sockets in GNUPGHOME; keep that path under the Unix socket length limit.
+  ROOT="$(mktemp -d /tmp/docker-cred.XXXXXX)"
   HOME_DIR="$ROOT/home"
-  XDG_CONFIG="$HOME_DIR/.config"
-  XDG_DATA="$HOME_DIR/.local/share"
-  DOCKER_CONFIG="$XDG_CONFIG/docker/config.json"
-  LOCK="$XDG_CONFIG/.docker-config.lock"
-  GNUPG_HOME="$XDG_DATA/gnupg"
-  BOOTSTRAP_MARKER="$GNUPG_HOME/.home-manager-docker-bootstrap-in-progress"
-  PASSWORD_STORE="$XDG_DATA/password-store"
-  FIXTURE_BIN="$ROOT/bin"
-  mkdir -p "$XDG_CONFIG" "$XDG_DATA" "$FIXTURE_BIN"
-  chmod 700 "$XDG_CONFIG" "$XDG_DATA" "$FIXTURE_BIN"
-  cat > "$FIXTURE_BIN/pass" <<'SH'
-#!/bin/sh
-set -eu
-[ "$1" = init ]
-printf '%s\n' "$2" > "$PASSWORD_STORE_DIR/.gpg-id"
-chmod 600 "$PASSWORD_STORE_DIR/.gpg-id"
-SH
-  chmod 700 "$FIXTURE_BIN/pass"
-  export PATH="$FIXTURE_BIN:$PATH"
+  DOCKER_DIR="$HOME_DIR/.config/docker"
+  DOCKER_CONFIG="$DOCKER_DIR/config.json"
+  GNUPG_HOME="$HOME_DIR/.local/share/gnupg"
+  PASSWORD_STORE="$HOME_DIR/.local/share/password-store"
+  mkdir -p "$HOME_DIR"
+  common=(--docker-config "$DOCKER_CONFIG" --lock "$HOME_DIR/.config/.docker-config.lock")
+  HELPER_ARGS=("${common[@]}" --store osxkeychain
+    --credential-helper asia-east1-docker.pkg.dev=gcloud)
+  PASS_ARGS=("${common[@]}" --store pass --credential-helper asia-east1-docker.pkg.dev=gcr
+    --gnupg-home "$GNUPG_HOME" --password-store "$PASSWORD_STORE")
 }
 
 teardown() {
+  for homedir in "$GNUPG_HOME" "$ROOT/other-gnupg"; do
+    if [ -d "$homedir" ]; then
+      gpgconf --homedir "$homedir" --kill all 2>/dev/null || :
+    fi
+  done
   rm -rf "$ROOT"
 }
 
-run_bootstrap() {
-  run "$PROGRAM" \
-    --home "$HOME_DIR" \
-    --xdg-config "$XDG_CONFIG" \
-    --xdg-data "$XDG_DATA" \
-    --docker-config "$DOCKER_CONFIG" \
-    --lock "$LOCK" \
-    --gnupg-home "$GNUPG_HOME" \
-    --password-store "$PASSWORD_STORE" \
-    --store pass --linux "$@"
+# Import the module, run $1 (Python statements that patch `module`), then call main() with the
+# remaining arguments.
+run_patched() {
+  local patch="$1"
+  shift
+  run python3 -I -B -c '
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("docker_credentials", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+exec(sys.argv[2], {"module": module})
+module.main(sys.argv[3:])
+' "$REPO/modules/runtime/docker_credentials.py" "$patch" "$@"
 }
 
-config_hash() {
-  shasum -a 256 "$DOCKER_CONFIG" | awk '{print $1}'
+assert_success() {
+  [ "$status" -eq 0 ] || {
+    echo "$output" >&2
+    return 1
+  }
+}
+
+require_pass() {
+  command -v pass >/dev/null || skip "pass is not installed"
+}
+
+hash_of() {
+  shasum -a 256 "$1" | awk '{print $1}'
 }
 
 # A Nix profile can put GNU stat ahead of BSD stat on macOS; pick the syntax per platform.
@@ -64,466 +83,238 @@ file_mode() {
   fi
 }
 
-link_count() {
-  if [ "$(uname -s)" = Darwin ]; then
-    /usr/bin/stat -f '%l' "$1"
-  else
-    stat -c '%h' "$1"
-  fi
+fingerprints_of() {
+  GNUPGHOME="$1" gpg --batch --with-colons --list-keys "=$2" 2>/dev/null |
+    awk -F: '$1 == "pub" { primary = 1 } $1 == "fpr" && primary { print $10; primary = 0 }'
 }
 
-run_darwin_bootstrap() {
-  run "$PROGRAM" \
-    --home "$HOME_DIR" \
-    --xdg-config "$XDG_CONFIG" \
-    --xdg-data "$XDG_DATA" \
-    --docker-config "$DOCKER_CONFIG" \
-    --lock "$LOCK" \
-    --gnupg-home "$GNUPG_HOME" \
-    --password-store "$PASSWORD_STORE" \
-    --store osxkeychain
+dedicated_fingerprints() {
+  fingerprints_of "$GNUPG_HOME" "$DEDICATED_UID"
 }
 
-@test "Darwin initializes then preserves the gcloud GAR helper and unrelated Docker settings" {
-  [ "$(uname -s)" = Darwin ] || skip "Darwin helper policy"
-  run_darwin_bootstrap
-  [ "$status" -eq 0 ]
-  jq -e '.credsStore == "osxkeychain" and .credHelpers["asia-east1-docker.pkg.dev"] == "gcloud"' \
+# generate_key HOMEDIR UID EXPIRY [GPG OPTION...] prints the new primary fingerprint.
+generate_key() {
+  local homedir="$1" uid="$2" expiry="$3"
+  shift 3
+  mkdir -p "$homedir"
+  chmod 700 "$homedir"
+  GNUPGHOME="$homedir" gpg --batch --pinentry-mode loopback --passphrase '' \
+    --default-new-key-algo 'ed25519/cert+cv25519/encr' "$@" \
+    --quick-generate-key "$uid" default default "$expiry" 2>/dev/null
+  fingerprints_of "$homedir" "$uid"
+}
+
+@test "credential-helper mode keeps unrelated settings and is idempotent" {
+  run "$PROGRAM" "${HELPER_ARGS[@]}"
+  assert_success
+  jq -e '. == {"credsStore":"osxkeychain","credHelpers":{"asia-east1-docker.pkg.dev":"gcloud"}}' \
     "$DOCKER_CONFIG" >/dev/null
   [ "$(file_mode "$DOCKER_CONFIG")" = 600 ]
   [ ! -e "$GNUPG_HOME" ]
   [ ! -e "$PASSWORD_STORE" ]
-  printf '%s\n' '{"credsStore":"osxkeychain","credHelpers":{"asia-east1-docker.pkg.dev":"gcloud","registry.invalid":"other"},"currentContext":"colima","auths":{"registry.invalid":{}}}' > "$DOCKER_CONFIG"
-  chmod 600 "$DOCKER_CONFIG"
-  run_darwin_bootstrap
-  if [ "$status" -ne 0 ]; then
-    echo "$output" >&2
-    return 1
-  fi
+  printf '%s\n' '{"credHelpers":{"registry.invalid":"other"},"currentContext":"colima","auths":{"registry.invalid":{}}}' >"$DOCKER_CONFIG"
+  run "$PROGRAM" "${HELPER_ARGS[@]}"
+  assert_success
   jq -e '
     .credsStore == "osxkeychain"
-    and .credHelpers["asia-east1-docker.pkg.dev"] == "gcloud"
-    and .credHelpers["registry.invalid"] == "other"
+    and .credHelpers == {"asia-east1-docker.pkg.dev":"gcloud","registry.invalid":"other"}
     and .currentContext == "colima"
     and .auths == {"registry.invalid":{}}
   ' "$DOCKER_CONFIG" >/dev/null
-  before="$(config_hash)"
-  run_darwin_bootstrap
-  [ "$status" -eq 0 ]
-  [ "$(config_hash)" = "$before" ]
-  [ ! -e "$GNUPG_HOME" ]
-  [ ! -e "$PASSWORD_STORE" ]
+  before="$(hash_of "$DOCKER_CONFIG")"
+  run "$PROGRAM" "${HELPER_ARGS[@]}"
+  assert_success
+  [ "$(hash_of "$DOCKER_CONFIG")" = "$before" ]
 }
 
-@test "Darwin rejects a conflicting GAR helper without replacing Docker config" {
-  [ "$(uname -s)" = Darwin ] || skip "Darwin helper policy"
-  mkdir -m 700 "$(dirname "$DOCKER_CONFIG")"
-  printf '%s\n' '{"credHelpers":{"asia-east1-docker.pkg.dev":"gcr"}}' > "$DOCKER_CONFIG"
-  chmod 600 "$DOCKER_CONFIG"
-  before="$(config_hash)"
-  run_darwin_bootstrap
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"conflicting GAR credential helper"* ]]
-  [ "$(config_hash)" = "$before" ]
-  [ ! -e "$GNUPG_HOME" ]
-  [ ! -e "$PASSWORD_STORE" ]
+@test "a conflicting credsStore or credential helper is refused without touching the file" {
+  mkdir -p "$DOCKER_DIR"
+  for document in '{"credsStore":"desktop"}' '{"credHelpers":{"asia-east1-docker.pkg.dev":"gcr"}}'; do
+    printf '%s\n' "$document" >"$DOCKER_CONFIG"
+    before="$(hash_of "$DOCKER_CONFIG")"
+    run "$PROGRAM" "${HELPER_ARGS[@]}"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"conflicting"* ]]
+    [ "$(hash_of "$DOCKER_CONFIG")" = "$before" ]
+  done
 }
 
-# The pass/--linux bootstrap runs on both platforms, so these also run on Linux hosts
-# listed in hosts.nix (CI does not run bats).
-@test "a Home Manager-created 0755 Docker directory is tightened to 0700" {
-  # linkGeneration can create docker/ as 0755 for the cli-plugins links on a fresh host.
-  mkdir -m 755 "$(dirname "$DOCKER_CONFIG")"
-  run_bootstrap
-  if [ "$status" -ne 0 ]; then
-    echo "$output" >&2
-    return 1
-  fi
-  [ "$(file_mode "$(dirname "$DOCKER_CONFIG")")" = 700 ]
-  [ "$(file_mode "$DOCKER_CONFIG")" = 600 ]
+@test "the Docker directory is tightened to 0700 and config.json to 0600" {
+  for mode in 755 775; do
+    rm -rf "$HOME_DIR/.config"
+    mkdir -p "$DOCKER_DIR"
+    chmod "$mode" "$DOCKER_DIR"
+    printf '{}\n' >"$DOCKER_CONFIG"
+    chmod 644 "$DOCKER_CONFIG"
+    run "$PROGRAM" "${HELPER_ARGS[@]}"
+    assert_success
+    [ "$(file_mode "$DOCKER_DIR")" = 700 ]
+    [ "$(file_mode "$DOCKER_CONFIG")" = 600 ]
+  done
 }
 
-@test "a group-writable Docker directory is still rejected unchanged" {
-  mkdir "$(dirname "$DOCKER_CONFIG")"
-  chmod 775 "$(dirname "$DOCKER_CONFIG")"
-  run_bootstrap
-  [ "$status" -ne 0 ]
-  [ "$(file_mode "$(dirname "$DOCKER_CONFIG")")" = 775 ]
-  [ ! -e "$DOCKER_CONFIG" ]
-  [ ! -e "$GNUPG_HOME" ]
-}
-
-assert_exact_key() {
-  public="$(GNUPGHOME="$GNUPG_HOME" gpg --batch --with-colons --fixed-list-mode --with-fingerprint --list-keys)"
-  secret="$(GNUPGHOME="$GNUPG_HOME" gpg --batch --with-colons --fixed-list-mode --with-fingerprint --list-secret-keys)"
-  # awk has no /re/i flag: gawk parsed `$12 ~ /c/i` as `$12 ~ (($0 ~ /c/) i)` (never true) and
-  # BSD awk as `($12 ~ /c/) i` (always true), so match case-insensitively with tolower().
-  [ "$(printf '%s\n' "$public" | awk -F: '$1=="pub" && $4==22 && $7=="" && tolower($12) ~ /c/ && $17=="ed25519" {n++} END{print n+0}')" -eq 1 ]
-  [ "$(printf '%s\n' "$public" | awk -F: '$1=="sub" && $4==18 && $7=="" && tolower($12) ~ /e/ && $17=="cv25519" {n++} END{print n+0}')" -eq 1 ]
-  [ "$(printf '%s\n' "$secret" | awk -F: '$1=="ssb" && $4==18 && tolower($12) ~ /e/ {n++} END{print n+0}')" -eq 1 ]
-  # Separate -e patterns: BSD grep treats `$` inside a \(...\) group as a literal.
-  [ "$(grep -cv -e '^[[:space:]]*$' -e '^[[:space:]]*#' "$PASSWORD_STORE/.gpg-id")" -eq 1 ]
-}
-
-@test "a pristine bootstrap generates the exact key and later runs reuse it idempotently" {
-  run_bootstrap
-  if [ "$status" -ne 0 ]; then
-    echo "$output" >&2
-    return 1
-  fi
-  [ "$(file_mode "$GNUPG_HOME")" = 700 ]
-  [ "$(file_mode "$PASSWORD_STORE")" = 700 ]
-  [ "$(file_mode "$PASSWORD_STORE/.gpg-id")" = 600 ]
-  [ ! -e "$BOOTSTRAP_MARKER" ]
-  helper=gcr
-  if [ "$(uname -s)" = Darwin ]; then
-    helper=gcloud
-  fi
-  jq -e --arg helper "$helper" '.credsStore == "pass" and .credHelpers["asia-east1-docker.pkg.dev"] == $helper' \
+@test "a pristine pass bootstrap makes one passwordless key, reruns idempotently, reuses the key" {
+  require_pass
+  run "$PROGRAM" "${PASS_ARGS[@]}"
+  assert_success
+  jq -e '.credsStore == "pass" and .credHelpers["asia-east1-docker.pkg.dev"] == "gcr"' \
     "$DOCKER_CONFIG" >/dev/null
-  assert_exact_key
-  before="$(config_hash)"
-  run_bootstrap
-  [ "$status" -eq 0 ]
-  [ "$(config_hash)" = "$before" ]
-  [ ! -e "$BOOTSTRAP_MARKER" ]
+  [ "$(file_mode "$GNUPG_HOME")" = 700 ]
+  # One ed25519 certify-only primary and one cv25519 encrypt-only subkey, neither expiring.
+  structure="$(GNUPGHOME="$GNUPG_HOME" gpg --batch --with-colons --list-secret-keys "=$DEDICATED_UID" |
+    awk -F: '$1 == "sec" || $1 == "ssb" { caps = $12; gsub(/[^a-z]/, "", caps); print $1, $4, caps, $7, $17 }')"
+  [ "$structure" = "$(printf 'sec 22 c  ed25519\nssb 18 e  cv25519')" ]
+  fingerprint="$(dedicated_fingerprints)"
+  [ "$(cat "$PASSWORD_STORE/.gpg-id")" = "$fingerprint" ]
+  # docker-credential-pass needs exactly this to work without a prompt.
+  printf 'stored-secret\n' | PASSWORD_STORE_DIR="$PASSWORD_STORE" GNUPGHOME="$GNUPG_HOME" \
+    pass insert -m docker-credential-helpers/fixture/user >/dev/null
+  [ "$(PASSWORD_STORE_DIR="$PASSWORD_STORE" GNUPGHOME="$GNUPG_HOME" \
+    pass show docker-credential-helpers/fixture/user)" = stored-secret ]
+  before="$(hash_of "$DOCKER_CONFIG")"
+  run "$PROGRAM" "${PASS_ARGS[@]}"
+  assert_success
+  [ "$(hash_of "$DOCKER_CONFIG")" = "$before" ]
+  [ "$(dedicated_fingerprints)" = "$fingerprint" ]
   rm -rf "$PASSWORD_STORE"
-  mkdir -m 700 "$PASSWORD_STORE"
-  run_bootstrap
-  [ "$status" -eq 0 ]
-  [ ! -e "$BOOTSTRAP_MARKER" ]
-  assert_exact_key
+  run "$PROGRAM" "${PASS_ARGS[@]}"
+  assert_success
+  [ "$(dedicated_fingerprints)" = "$fingerprint" ]
+  [ "$(cat "$PASSWORD_STORE/.gpg-id")" = "$fingerprint" ]
 }
 
-@test "Docker Hub token-like registry identifiers are accepted and idempotent" {
-  run_bootstrap
-  [ "$status" -eq 0 ]
-  cat > "$DOCKER_CONFIG" <<'JSON'
-{
-  "auths": {
-    "https://index.docker.io/v1/": {},
-    "/access-token": {},
-    "/refresh-token": {}
-  },
-  "credsStore": "pass"
-}
-JSON
-  chmod 600 "$DOCKER_CONFIG"
-  run_bootstrap
-  [ "$status" -eq 0 ]
-  jq -e '
-    .credsStore == "pass"
-    and .auths["https://index.docker.io/v1/"] == {}
-    and .auths["/access-token"] == {}
-    and .auths["/refresh-token"] == {}
-  ' "$DOCKER_CONFIG" >/dev/null
-  before="$(config_hash)"
-  run_bootstrap
-  [ "$status" -eq 0 ]
-  [ "$(config_hash)" = "$before" ]
-}
-
-@test "inline credentials and malformed auth types are rejected before GPG without disclosure" {
+@test "inline auth and token fields are refused before GPG work; token-like registry names are accepted" {
+  mkdir -p "$DOCKER_DIR"
   cases=(
     '{"auths":{"registry.invalid":{"auth":"SENTINEL_PRIVATE"}}}'
     '{"credsStore":"pass","auths":{"registry.invalid":{"identityToken":"SENTINEL_PRIVATE"}}}'
-    '{"credHelpers":{"registry.invalid":"gcr"},"auths":{"registry.invalid":{"nested":{"RefreshTOKEN":"SENTINEL_PRIVATE"}}}}'
-    '{"auths":{"registry.invalid":{"entries":[{"AUTH":"SENTINEL_PRIVATE"}]}}}'
-    # Docker Hub token-like registry identifiers do not exempt the fields beneath them.
-    '{"credsStore":"pass","auths":{"https://index.docker.io/v1/":{"auth":"SENTINEL_PRIVATE"}}}'
-    '{"credsStore":"pass","auths":{"/access-token":{"identityToken":"SENTINEL_PRIVATE"}}}'
-    '{"credsStore":"pass","auths":{"/refresh-token":{"nested":[{"RefreshTOKEN":"SENTINEL_PRIVATE"}]}}}'
-    '{"auths":[]}'
-    '{"auths":{"registry.invalid":[]}}'
-    '{"credHelpers":[]}'
-    '{"credsStore":{}}'
+    '{"auths":{"registry.invalid":{"nested":[{"RefreshTOKEN":"SENTINEL_PRIVATE"}]}}}'
+    '{"auths":{"/access-token":{"identityToken":"SENTINEL_PRIVATE"}}}'
+    '{"auths":{"registry.invalid":"SENTINEL_PRIVATE"}}'
   )
   for document in "${cases[@]}"; do
-    mkdir -p "$(dirname "$DOCKER_CONFIG")"
-    chmod 700 "$(dirname "$DOCKER_CONFIG")"
-    printf '%s\n' "$document" > "$DOCKER_CONFIG"
-    chmod 600 "$DOCKER_CONFIG"
-    before="$(config_hash)"
-    run_bootstrap
+    printf '%s\n' "$document" >"$DOCKER_CONFIG"
+    before="$(hash_of "$DOCKER_CONFIG")"
+    run "$PROGRAM" "${PASS_ARGS[@]}"
     [ "$status" -ne 0 ]
-    [ "$(config_hash)" = "$before" ]
+    [ "$(hash_of "$DOCKER_CONFIG")" = "$before" ]
     [[ "$output" != *SENTINEL_PRIVATE* ]]
-    # inspect_config must reject the document before any GnuPG or pass state exists.
     [ ! -e "$GNUPG_HOME" ]
     [ ! -e "$PASSWORD_STORE" ]
   done
+  printf '%s\n' '{"auths":{"https://index.docker.io/v1/":{"username":"u"},"/access-token":{},"/refresh-token":{}}}' >"$DOCKER_CONFIG"
+  run "$PROGRAM" "${HELPER_ARGS[@]}"
+  assert_success
+  jq -e '.auths | keys == ["/access-token", "/refresh-token", "https://index.docker.io/v1/"]' \
+    "$DOCKER_CONFIG" >/dev/null
 }
 
-@test "subkey-complete interrupted generation marker blocks automatic recovery" {
-  mkdir -p "$(dirname "$DOCKER_CONFIG")"
-  chmod 700 "$(dirname "$DOCKER_CONFIG")"
-  printf '{"fixture":"unchanged"}\n' > "$DOCKER_CONFIG"
-  chmod 600 "$DOCKER_CONFIG"
-  before="$(config_hash)"
-  run_bootstrap --test-fail-at after-subkey
+@test "a nested encrypted entry without .gpg-id fails without making a key" {
+  mkdir -p "$PASSWORD_STORE/docker-credential-helpers/cmVnaXN0cnk" "$DOCKER_DIR"
+  printf fixture >"$PASSWORD_STORE/docker-credential-helpers/cmVnaXN0cnk/user.gpg"
+  printf '{}\n' >"$DOCKER_CONFIG"
+  before="$(hash_of "$DOCKER_CONFIG")"
+  run "$PROGRAM" "${PASS_ARGS[@]}"
   [ "$status" -ne 0 ]
-  [ "$(config_hash)" = "$before" ]
-  [ "$(file_mode "$BOOTSTRAP_MARKER")" = 600 ]
-  [ "$(link_count "$BOOTSTRAP_MARKER")" = 1 ]
-  [ "$(cat "$BOOTSTRAP_MARKER")" = bootstrap-in-progress ]
-  run_bootstrap
-  [ "$status" -ne 0 ]
-  [ "$(config_hash)" = "$before" ]
-  [ -f "$BOOTSTRAP_MARKER" ]
-  [[ "$output" == *"interrupted Docker GPG bootstrap"* ]]
+  [[ "$output" == *"encrypted entries but no .gpg-id"* ]]
+  [ "$(hash_of "$DOCKER_CONFIG")" = "$before" ]
+  [ ! -e "$PASSWORD_STORE/.gpg-id" ]
+  [ -z "$(dedicated_fingerprints)" ]
 }
 
-@test "encrypted store entry without gpg-id and unsafe nested entries fail closed" {
-  mkdir -p "$PASSWORD_STORE/nested" "$(dirname "$DOCKER_CONFIG")"
-  chmod 700 "$PASSWORD_STORE" "$PASSWORD_STORE/nested" "$(dirname "$DOCKER_CONFIG")"
-  printf fixture > "$PASSWORD_STORE/nested/item.gpg"
-  chmod 600 "$PASSWORD_STORE/nested/item.gpg"
-  printf '{}\n' > "$DOCKER_CONFIG"
-  chmod 600 "$DOCKER_CONFIG"
-  before="$(config_hash)"
-  run_bootstrap
-  [ "$status" -ne 0 ]
-  [ "$(config_hash)" = "$before" ]
-  rm "$PASSWORD_STORE/nested/item.gpg"
-  ln -s /dev/null "$PASSWORD_STORE/nested/unsafe"
-  run_bootstrap
-  [ "$status" -ne 0 ]
-  [ "$(config_hash)" = "$before" ]
-}
-
-@test "multiple and foreign gpg-id recipients fail with config unchanged" {
-  run_bootstrap
-  [ "$status" -eq 0 ]
-  printf '{"fixture":"unchanged"}\n' > "$DOCKER_CONFIG"
-  chmod 600 "$DOCKER_CONFIG"
-  before="$(config_hash)"
-  printf 'first\nsecond\n' > "$PASSWORD_STORE/.gpg-id"
-  chmod 600 "$PASSWORD_STORE/.gpg-id"
-  run_bootstrap
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"exactly one logical recipient"* ]]
-  [ "$(config_hash)" = "$before" ]
-  # A single well-formed fingerprint that is not the dedicated key must not resolve.
-  printf '%s\n' FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF > "$PASSWORD_STORE/.gpg-id"
-  run_bootstrap
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"does not resolve to the dedicated usable key"* ]]
-  [ "$(config_hash)" = "$before" ]
-}
-
-@test "unsafe parent leaf symlink mode hardlink and special file are rejected" {
-  chmod 0777 "$XDG_DATA"
-  run_bootstrap
-  [ "$status" -ne 0 ]
-  chmod 0700 "$XDG_DATA"
-  rm -rf "$HOME_DIR/.local"
-  mkdir -m 700 "$ROOT/data-target"
-  ln -s "$ROOT/data-target" "$HOME_DIR/.local"
-  run_bootstrap
-  [ "$status" -ne 0 ]
-  rm "$HOME_DIR/.local"
-  mkdir -p "$XDG_DATA"
-  chmod 700 "$HOME_DIR/.local" "$XDG_DATA"
-  mkdir -m 700 "$GNUPG_HOME"
-  ln -s "$GNUPG_HOME" "$PASSWORD_STORE"
-  run_bootstrap
-  [ "$status" -ne 0 ]
-  rm "$PASSWORD_STORE"
-  mkdir -m 700 "$PASSWORD_STORE"
-  printf fixture > "$PASSWORD_STORE/item"
-  chmod 600 "$PASSWORD_STORE/item"
-  ln "$PASSWORD_STORE/item" "$PASSWORD_STORE/second"
-  run_bootstrap
-  [ "$status" -ne 0 ]
-  rm "$PASSWORD_STORE/item" "$PASSWORD_STORE/second"
-  mkfifo "$PASSWORD_STORE/fifo"
-  run_bootstrap
-  [ "$status" -ne 0 ]
-  [ ! -e "$DOCKER_CONFIG" ]
-}
-
-@test "a failure between temporary write and rename keeps config and leaves no temporary file" {
-  mkdir -m 700 "$(dirname "$DOCKER_CONFIG")"
-  printf '{"fixture":"unchanged"}\n' > "$DOCKER_CONFIG"
-  chmod 600 "$DOCKER_CONFIG"
-  before="$(config_hash)"
-  run_bootstrap --test-fail-at before-replace
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"injected fixture failure"* ]]
-  [ "$(config_hash)" = "$before" ]
-  temporaries=("$(dirname "$DOCKER_CONFIG")"/.config.json.*)
-  [ ! -e "${temporaries[0]}" ]
-}
-
-@test "public-only expired revoked disabled duplicate and malformed key states fail closed" {
-  # The Linux build puts its own gnupg ahead of PATH, so the gpg stub below never runs there and
-  # real gpg bootstraps a fresh key. The key-state parsing is platform-independent Python, which
-  # the Darwin job (no bundled gnupg) checks.
-  if grep -q -- '-gnupg-[^/]*/bin' "$PROGRAM"; then
-    skip "this build bundles gnupg ahead of the gpg fixture"
-  fi
-  cat > "$FIXTURE_BIN/gpg" <<'SH'
-#!/bin/sh
-set -eu
-primary_validity=u
-primary_expiry=
-sub_validity=u
-sub_count=1
-case "$GPG_CASE" in
-  expired) primary_expiry=1 ;;
-  revoked) primary_validity=r ;;
-  disabled) sub_validity=d ;;
-  missing-subkey) sub_count=0 ;;
-  multiple-subkeys) sub_count=2 ;;
-  public-only | duplicate | valid) ;;
-  *) exit 2 ;;
-esac
-emit_key() {
-  kind=$1
-  subkind=$2
-  printf '%s:%s:255:22:PRIMARY:1:%s::u:::cC:::::ed25519:::0:\n' \
-    "$kind" "$primary_validity" "$primary_expiry"
-  printf 'fpr:::::::::AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:\n'
-  printf 'uid:u::::1::HASH::Home Manager Docker Credentials <docker-credentials@localhost>::::::::::0:\n'
-  i=1
-  while [ "$i" -le "$sub_count" ]; do
-    printf '%s:%s:255:18:SUB%s:1::::::e:::::cv25519::\n' "$subkind" "$sub_validity" "$i"
-    printf 'fpr:::::::::BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB%s:\n' "$i"
-    i=$((i + 1))
-  done
-}
-case " $* " in
-  *' --encrypt '* | *' --decrypt '*)
-    # Round-trip the payload so passwordless verification succeeds and only key state decides.
-    cat
-    ;;
-  *' --list-secret-keys '*)
-    if [ "$GPG_CASE" != public-only ]; then
-      emit_key sec ssb
-    fi
-    ;;
-  *' --list-keys '*)
-    emit_key pub sub
-    if [ "$GPG_CASE" = duplicate ]; then
-      emit_key pub sub
-    fi
-    ;;
-esac
-SH
-  chmod 700 "$FIXTURE_BIN/gpg"
-  mkdir -p "$(dirname "$DOCKER_CONFIG")"
-  chmod 700 "$(dirname "$DOCKER_CONFIG")"
-  printf '{"fixture":"unchanged"}\n' > "$DOCKER_CONFIG"
-  chmod 600 "$DOCKER_CONFIG"
-  before="$(config_hash)"
-  for expectation in \
-    'public-only:secret state is incomplete' \
-    'expired:identity has an invalid structure' \
-    'revoked:identity has an invalid structure' \
-    'disabled:identity has an invalid structure' \
-    'duplicate:identity is ambiguous' \
-    'missing-subkey:identity has an invalid structure' \
-    'multiple-subkeys:identity has an invalid structure'; do
-    GPG_CASE="${expectation%%:*}"
-    export GPG_CASE
-    run_bootstrap
+@test "a .gpg-id naming an unusable key fails and is never re-initialised" {
+  mkdir -p "$DOCKER_DIR" "$PASSWORD_STORE"
+  printf '{}\n' >"$DOCKER_CONFIG"
+  before="$(hash_of "$DOCKER_CONFIG")"
+  other="$(generate_key "$ROOT/other-gnupg" 'Public only <public-only@localhost>' never)"
+  mkdir -p "$GNUPG_HOME"
+  chmod 700 "$GNUPG_HOME"
+  GNUPGHOME="$ROOT/other-gnupg" gpg --batch --export "$other" |
+    GNUPGHOME="$GNUPG_HOME" gpg --batch --import 2>/dev/null
+  expired="$(generate_key "$GNUPG_HOME" 'Expired <expired@localhost>' 1d \
+    --faked-system-time 20200101T000000)"
+  for recipient in "$other" "$expired"; do
+    printf '%s\n' "$recipient" >"$PASSWORD_STORE/.gpg-id"
+    run "$PROGRAM" "${PASS_ARGS[@]}"
     [ "$status" -ne 0 ]
-    [[ "$output" == *"dedicated Docker GPG ${expectation#*:}"* ]]
-    [ "$(config_hash)" = "$before" ]
+    [[ "$output" == *"pass store key $recipient cannot"* ]]
+    [ "$(cat "$PASSWORD_STORE/.gpg-id")" = "$recipient" ]
+    [ "$(hash_of "$DOCKER_CONFIG")" = "$before" ]
+    [ -z "$(dedicated_fingerprints)" ]
   done
-  # Control: the same stub with a well-formed key bootstraps, so the cases above fail on key state.
-  GPG_CASE=valid
-  export GPG_CASE
-  run_bootstrap
-  if [ "$status" -ne 0 ]; then
-    echo "$output" >&2
-    return 1
-  fi
+  # A disabled key still round-trips under --trust-model always, but pass cannot encrypt to it.
+  disabled="$(generate_key "$GNUPG_HOME" "$DEDICATED_UID" never)"
+  printf 'disable\nsave\n' | GNUPGHOME="$GNUPG_HOME" gpg --batch --command-fd 0 \
+    --edit-key "$disabled" >/dev/null 2>&1
+  printf '%s\n' "$disabled" >"$PASSWORD_STORE/.gpg-id"
+  run "$PROGRAM" "${PASS_ARGS[@]}"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"pass store key $disabled cannot encrypt"* ]]
+  [ "$(cat "$PASSWORD_STORE/.gpg-id")" = "$disabled" ]
+  [ "$(hash_of "$DOCKER_CONFIG")" = "$before" ]
+  [ "$(dedicated_fingerprints)" = "$disabled" ]
+}
+
+@test "a failed rename keeps the original config and leaves no temporary file" {
+  mkdir -p "$DOCKER_DIR"
+  printf '{"fixture":"unchanged"}\n' >"$DOCKER_CONFIG"
+  before="$(hash_of "$DOCKER_CONFIG")"
+  run_patched '
+import errno
+def refuse(*_):
+    raise OSError(errno.ENOSPC, "No space left on device")
+module.os.replace = refuse
+' "${HELPER_ARGS[@]}"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"cannot write Docker config: No space left on device"* ]]
+  [ "$(hash_of "$DOCKER_CONFIG")" = "$before" ]
+  [ "$(ls -A "$DOCKER_DIR")" = config.json ]
+}
+
+@test "a bootstrap interrupted after key generation recovers on the next run" {
+  require_pass
+  run_patched '
+def interrupted(_):
+    raise SystemExit("interrupted before pass init")
+module.init_pass_store = interrupted
+' "${PASS_ARGS[@]}"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"interrupted before pass init"* ]]
+  fingerprint="$(dedicated_fingerprints)"
+  [ -n "$fingerprint" ]
+  [ ! -e "$PASSWORD_STORE/.gpg-id" ]
+  [ ! -e "$DOCKER_CONFIG" ]
+  # The two-step bootstrap this replaced left a marker that blocked every later run.
+  marker="$GNUPG_HOME/.home-manager-docker-bootstrap-in-progress"
+  printf 'bootstrap-in-progress\n' >"$marker"
+  run "$PROGRAM" "${PASS_ARGS[@]}"
+  assert_success
+  [ "$(dedicated_fingerprints)" = "$fingerprint" ]
+  [ "$(cat "$PASSWORD_STORE/.gpg-id")" = "$fingerprint" ]
+  [ ! -e "$marker" ]
   jq -e '.credsStore == "pass"' "$DOCKER_CONFIG" >/dev/null
 }
 
-@test "unsafe bootstrap marker symlink and hardlink fail closed" {
-  mkdir -m 700 "$GNUPG_HOME"
-  mkdir -p "$(dirname "$DOCKER_CONFIG")"
-  chmod 700 "$(dirname "$DOCKER_CONFIG")"
-  printf '{"fixture":"unchanged"}\n' > "$DOCKER_CONFIG"
-  chmod 600 "$DOCKER_CONFIG"
-  before="$(config_hash)"
-  ln -s /dev/null "$BOOTSTRAP_MARKER"
-  run_bootstrap
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"managed file cannot be opened safely"* ]]
-  [ "$(config_hash)" = "$before" ]
-  rm "$BOOTSTRAP_MARKER"
-  printf 'bootstrap-in-progress\n' > "$BOOTSTRAP_MARKER"
-  chmod 600 "$BOOTSTRAP_MARKER"
-  ln "$BOOTSTRAP_MARKER" "$GNUPG_HOME/marker-hardlink"
-  run_bootstrap
-  [ "$status" -ne 0 ]
-  # open_regular must reject the second link itself, not merely report an interrupted bootstrap.
-  [[ "$output" == *"managed file has unsafe type, owner, or link count"* ]]
-  [ "$(config_hash)" = "$before" ]
-}
-
-@test "bootstrap marker replacement is detected before unlink and remains blocking" {
-  mkdir -p "$(dirname "$DOCKER_CONFIG")"
-  chmod 700 "$(dirname "$DOCKER_CONFIG")"
-  printf '{"fixture":"unchanged"}\n' > "$DOCKER_CONFIG"
-  chmod 600 "$DOCKER_CONFIG"
-  before="$(config_hash)"
-  "$PROGRAM" \
-    --home "$HOME_DIR" \
-    --xdg-config "$XDG_CONFIG" \
-    --xdg-data "$XDG_DATA" \
-    --docker-config "$DOCKER_CONFIG" \
-    --lock "$LOCK" \
-    --gnupg-home "$GNUPG_HOME" \
-    --password-store "$PASSWORD_STORE" \
-    --store pass --linux --test-delay-before-marker-remove \
-    > "$ROOT/marker-race.log" 2>&1 &
-  pid=$!
-  attempts=0
-  until [ -f "$PASSWORD_STORE/.gpg-id" ] && [ -f "$BOOTSTRAP_MARKER" ]; do
-    attempts=$((attempts + 1))
-    [ "$attempts" -lt 200 ] || break
-    sleep 0.01
-  done
-  [ -f "$PASSWORD_STORE/.gpg-id" ]
-  [ -f "$BOOTSTRAP_MARKER" ]
-  replacement="$GNUPG_HOME/.replacement-marker"
-  printf 'bootstrap-in-progress\n' > "$replacement"
-  chmod 600 "$replacement"
-  mv -f "$replacement" "$BOOTSTRAP_MARKER"
-  wait "$pid" && false
-  [ "$(config_hash)" = "$before" ]
-  [ -f "$BOOTSTRAP_MARKER" ]
-  grep -q 'bootstrap marker changed before removal' "$ROOT/marker-race.log"
-  run_bootstrap
-  [ "$status" -ne 0 ]
-  [ "$(config_hash)" = "$before" ]
-}
-
-@test "an external source race is detected without overwriting the raced config" {
-  run_bootstrap
-  [ "$status" -eq 0 ]
-  printf '{"fixture":"source"}\n' > "$DOCKER_CONFIG"
-  chmod 600 "$DOCKER_CONFIG"
-  "$PROGRAM" \
-    --home "$HOME_DIR" \
-    --xdg-config "$XDG_CONFIG" \
-    --xdg-data "$XDG_DATA" \
-    --docker-config "$DOCKER_CONFIG" \
-    --lock "$LOCK" \
-    --gnupg-home "$GNUPG_HOME" \
-    --password-store "$PASSWORD_STORE" \
-    --store pass --linux --test-delay-before-replace \
-    > "$ROOT/race.log" 2>&1 &
-  pid=$!
-  sleep 0.1
-  printf '{"fixture":"external-race"}\n' > "$DOCKER_CONFIG"
-  chmod 600 "$DOCKER_CONFIG"
-  raced="$(config_hash)"
-  wait "$pid" && false
-  [ "$(config_hash)" = "$raced" ]
-  grep -q 'Docker config changed before replacement' "$ROOT/race.log"
+@test "symlinked ~/.config, ~/.local and config.json work and the config link stays a link" {
+  mkdir -p "$ROOT/config-target/docker" "$ROOT/local-target" "$ROOT/dotfiles"
+  chmod 775 "$ROOT/config-target" "$ROOT/local-target"
+  ln -s "$ROOT/config-target" "$HOME_DIR/.config"
+  # ~/.local/share does not exist yet either.
+  ln -s "$ROOT/local-target" "$HOME_DIR/.local"
+  target="$ROOT/dotfiles/docker-config.json"
+  printf '{"currentContext":"colima"}\n' >"$target"
+  chmod 644 "$target"
+  ln -s "$target" "$DOCKER_CONFIG"
+  run "$PROGRAM" "${HELPER_ARGS[@]}"
+  assert_success
+  [ "$(readlink "$DOCKER_CONFIG")" = "$target" ]
+  jq -e '.currentContext == "colima" and .credsStore == "osxkeychain"' "$target" >/dev/null
+  [ "$(ls -A "$ROOT/dotfiles")" = docker-config.json ]
+  require_pass
+  printf '{"currentContext":"colima"}\n' >"$target"
+  run "$PROGRAM" "${PASS_ARGS[@]}"
+  assert_success
+  [ "$(readlink "$DOCKER_CONFIG")" = "$target" ]
+  jq -e '.currentContext == "colima" and .credsStore == "pass"' "$target" >/dev/null
+  [ -s "$ROOT/local-target/share/password-store/.gpg-id" ]
 }
