@@ -39,6 +39,8 @@ run = [
 # `mise run ci` mirrors CI: formatting, host eval, rendered mise config schema,
 # offline contracts, then every other Bats suite. Host evaluation and test
 # fixtures follow the current system. `mise run fmt` fixes.
+# Pull requests run only what the change reaches; to do the same locally:
+#   mise run ci:bats -- $(mise run ci:affected)   # an empty selection runs every suite
 [tasks.ci]
 description = "Run formatting, host evaluation, mise schema check, offline Bedrock/Doppler contracts, and all Bats suites"
 run = [

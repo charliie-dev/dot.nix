@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# ci-covers: modules/secrets/sops.nix
 
 load "../lib/home-config"
 

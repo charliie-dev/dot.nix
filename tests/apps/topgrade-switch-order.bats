@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# ci-covers: conf.d/topgrade/* modules/apps/topgrade.nix modules/runtime/topgrade.nix modules/apps/nh.nix
 
 load "../lib/home-config"
 

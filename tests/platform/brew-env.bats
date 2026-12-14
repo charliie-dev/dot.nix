@@ -1,4 +1,6 @@
 #!/usr/bin/env bats
+# ci-covers: modules/platform/services/brew-env.nix
+# ci-platforms: darwin
 
 load "../lib/home-config"
 

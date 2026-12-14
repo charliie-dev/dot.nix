@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# ci-covers: conf.d/git-hooks/* modules/runtime/main-pre-push.nix tests/lib/main_pre_push_test.py
 
 # Fixtures for the main-pre-push git hook (conf.d/git-hooks/main_pre_push.py); the cases
 # live in tests/lib/main_pre_push_test.py.
