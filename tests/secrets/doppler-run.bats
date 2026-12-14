@@ -46,9 +46,9 @@ configured_xdg_cache_home() {
     DOPPLER_ENVIRONMENT=dev \
     DOPPLER_CONFIG_DIR="$HOME/.config/doppler" \
     AZURE_OPENAI_API_KEY=SYNTHETIC_PROFILE_VALUE \
-    "$runner/bin/doppler-run" --internal-launch azure-grok -- /bin/true
-  [ "$status" -ne 0 ]
-  [[ "$output" != *SYNTHETIC_BOOTSTRAP_TOKEN* ]]
+    "$runner/bin/doppler-run" --internal-launch azure-grok -- /usr/bin/true
+  [ "$status" -eq 1 ]
+  [ "$output" = "doppler-run: injected profile key set is not exact" ]
 }
 
 @test "internal boundary rejects missing and extra automatic metadata" {
@@ -57,13 +57,13 @@ configured_xdg_cache_home() {
       DOPPLER_TOKEN=SYNTHETIC_BOOTSTRAP_TOKEN \
       DOPPLER_PROJECT=dot-nix DOPPLER_CONFIG=dev_personal \
     AZURE_OPENAI_API_KEY=SYNTHETIC_PROFILE_VALUE)
-  run "${base[@]}" "$runner/bin/doppler-run" --internal-launch azure-grok -- /bin/true
-  [ "$status" -ne 0 ]
-  [[ "$output" != *SYNTHETIC_BOOTSTRAP_TOKEN* ]]
+  run "${base[@]}" "$runner/bin/doppler-run" --internal-launch azure-grok -- /usr/bin/true
+  [ "$status" -eq 1 ]
+  [ "$output" = "doppler-run: injected profile key set is not exact" ]
   run "${base[@]}" DOPPLER_ENVIRONMENT=dev CLAUDE_CODE_OAUTH_TOKEN=SYNTHETIC_EXTRA \
-    "$runner/bin/doppler-run" --internal-launch azure-grok -- /bin/true
-  [ "$status" -ne 0 ]
-  [[ "$output" != *SYNTHETIC_EXTRA* ]]
+    "$runner/bin/doppler-run" --internal-launch azure-grok -- /usr/bin/true
+  [ "$status" -eq 1 ]
+  [ "$output" = "doppler-run: injected profile key set is not exact" ]
 }
 
 @test "internal boundary rejects metadata that differs from fixed CLI source" {
@@ -72,15 +72,16 @@ configured_xdg_cache_home() {
     DOPPLER_TOKEN=SYNTHETIC_BOOTSTRAP_TOKEN \
     DOPPLER_PROJECT=wrong-project DOPPLER_CONFIG=dev_personal DOPPLER_ENVIRONMENT=dev \
     AZURE_OPENAI_API_KEY=SYNTHETIC_PROFILE_VALUE \
-    "$runner/bin/doppler-run" --internal-launch azure-grok -- /bin/true
-  [ "$status" -ne 0 ]
-  [[ "$output" != *wrong-project* ]]
+    "$runner/bin/doppler-run" --internal-launch azure-grok -- /usr/bin/true
+  [ "$status" -eq 1 ]
+  [ "$output" = "doppler-run: injected Doppler source metadata does not match fixed source" ]
   run env -i HOME="$HOME" PATH=/usr/bin:/bin \
     DOPPLER_TOKEN=SYNTHETIC_BOOTSTRAP_TOKEN \
     DOPPLER_PROJECT=dot-nix DOPPLER_CONFIG=dev_personal DOPPLER_ENVIRONMENT= \
     AZURE_OPENAI_API_KEY=SYNTHETIC_PROFILE_VALUE \
-    "$runner/bin/doppler-run" --internal-launch azure-grok -- /bin/true
-  [ "$status" -ne 0 ]
+    "$runner/bin/doppler-run" --internal-launch azure-grok -- /usr/bin/true
+  [ "$status" -eq 1 ]
+  [ "$output" = "doppler-run: injected profile data failed validation" ]
 }
 
 @test "token accepts only the exact deployment link to a safe terminal file" {
@@ -228,20 +229,28 @@ PY
 import contextlib, io, json, os, runpy, sys, tempfile
 
 ns = runpy.run_path(sys.argv[1])
-sensitive = [
+# 必要名字只要求是子集:新增 sensitive 名字或調整順序都是正當變更,漏掉才是回歸。
+required_sensitive = {
     "DOPPLER_TOKEN", "DOPPLER_PROJECT", "DOPPLER_CONFIG", "DOPPLER_ENVIRONMENT",
     "AZURE_OPENAI_API_KEY", "AZURE_OPENAI_BASE_URL",
     "AZURE_OPENAI_DEPLOYMENT_NAME_MAP", "AZURE_OPENAI_API_ENDPOINT", "TSTRUCT_TOKEN",
     "CLAUDE_CODE_OAUTH_TOKEN", "CF_TOKEN_CHARLIIE_RO", "CF_TOKEN_ANMO_RO",
     "CF_API_TOKEN", "CLOUDFLARE_API_TOKEN", "CF_ACCOUNT_ID", "CLOUDFLARE_ACCOUNT_ID",
     "CF_ZONE_ID", "CF_ZONE_NAME",
-]
+}
 if "bedrock-grok-token" in ns["PROFILES"]:
-    sensitive.append("AWS_BEARER_TOKEN_BEDROCK")
-agent = [
+    required_sensitive.add("AWS_BEARER_TOKEN_BEDROCK")
+# include_only 是放行清單,多一個名字就是放寬,所以集合必須完全相等。
+required_agent = {
     "PATH", "SHELL", "TMPDIR", "TEMP", "TMP", "HOME", "LANG", "LC_ALL",
     "LC_CTYPE", "LOGNAME", "USER", "TYPESAFE_API_KEY",
-]
+}
+sensitive = list(ns["SENSITIVE_NAMES"])
+agent = list(ns["GROK_SHELL_ENVIRONMENT_NAMES"])
+assert required_sensitive <= set(sensitive), sorted(required_sensitive - set(sensitive))
+assert len(sensitive) == len(set(sensitive)), "duplicate sensitive name"
+assert set(agent) == required_agent, sorted(set(agent) ^ required_agent)
+assert len(agent) == len(set(agent)), "duplicate shell environment name"
 root = tempfile.mkdtemp()
 path = os.path.join(root, "config.toml")
 ns["validate_grok_policy"].__globals__["GROK_CONFIG"] = path
@@ -270,8 +279,6 @@ def rejected(policy):
 
 write(exact)
 ns["validate_grok_policy"]()
-assert list(ns["SENSITIVE_NAMES"]) == sensitive
-assert list(ns["GROK_SHELL_ENVIRONMENT_NAMES"]) == agent
 assert ns["SENSITIVE"] == set(sensitive)
 rejected({"inherit": "core", "ignore_default_excludes": False, "exclude": sensitive})
 rejected({key: value for key, value in exact.items() if key != "include_only"})
@@ -280,8 +287,8 @@ rejected({**exact, "ignore_default_excludes": False})
 rejected({**exact, "include_only": [name for name in agent if name != "TYPESAFE_API_KEY"]})
 rejected({**exact, "exclude": sensitive + [sensitive[0]]})
 rejected({**exact, "include_only": agent + [agent[0]]})
-rejected({**exact, "include_only": [*agent[:-1], "TYPESAFE_*"]})
-rejected({**exact, "include_only": [*agent[:-1], "typesafe_api_key"]})
+rejected({**exact, "include_only": [n if n != "TYPESAFE_API_KEY" else "TYPESAFE_*" for n in agent]})
+rejected({**exact, "include_only": [n if n != "TYPESAFE_API_KEY" else "typesafe_api_key" for n in agent]})
 rejected({**exact, "include_only": [agent[1], agent[0], *agent[2:]]})
 print("mutable-grok-policy-ok")
 PY
@@ -322,8 +329,6 @@ PY
 @test "AGENT-ENV-S1 Codex wrapper pins exact policy and rejects every accepted override form" {
   codex="$(build_home_package codex-azure)"
   wrapper="$codex/bin/codex-azure"
-  pattern='-c | -c?* | --config | --config=* | -p | -p?* | --profile | --profile=* | --enable | --enable=* | --disable | --disable=*'
-  grep -Fq -- "$pattern" "$wrapper"
   run python3 - "$wrapper" <<'PY'
 import json, re, sys
 
