@@ -28,7 +28,7 @@ def fail(message):
 
 def is_secret_field(key, value):
     folded = key.casefold()
-    named = folded == "auth" or folded.endswith("token")
+    named = folded in ("auth", "password") or folded.endswith("token")
     return named and value not in (None, "")
 
 
@@ -72,7 +72,7 @@ def load_config(path, store, helpers):
         fail("Docker auths has an invalid type")
     # Registry names are keys of auths and may look like tokens; only the fields beneath count.
     if any(has_inline_credentials(entry) for entry in auths.values()):
-        fail("inline Docker credentials (auth, *token) are not allowed")
+        fail("inline Docker credentials (auth, password, *token) are not allowed")
     if current_store not in (None, "", store):
         fail("Docker config has a conflicting credsStore")
     for registry, helper in helpers.items():

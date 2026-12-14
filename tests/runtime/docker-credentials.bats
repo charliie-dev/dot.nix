@@ -183,13 +183,14 @@ generate_key() {
   [ "$(cat "$PASSWORD_STORE/.gpg-id")" = "$fingerprint" ]
 }
 
-@test "inline auth and token fields are refused before GPG work; token-like registry names are accepted" {
+@test "inline credentials are refused before GPG work; token-like registry names are accepted" {
   mkdir -p "$DOCKER_DIR"
   cases=(
+    '{"auths":{"registry.invalid":{"username":"u","password":"SENTINEL_PRIVATE"}}}' # betterleaks:allow
     '{"auths":{"registry.invalid":{"auth":"SENTINEL_PRIVATE"}}}'
     '{"credsStore":"pass","auths":{"registry.invalid":{"identityToken":"SENTINEL_PRIVATE"}}}'
     '{"auths":{"registry.invalid":{"nested":[{"RefreshTOKEN":"SENTINEL_PRIVATE"}]}}}'
-    '{"auths":{"/access-token":{"identityToken":"SENTINEL_PRIVATE"}}}'
+    '{"auths":{"/access-token":{"Password":"SENTINEL_PRIVATE"}}}' # betterleaks:allow
     '{"auths":{"registry.invalid":"SENTINEL_PRIVATE"}}'
   )
   for document in "${cases[@]}"; do
