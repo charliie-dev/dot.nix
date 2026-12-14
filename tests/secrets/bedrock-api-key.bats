@@ -165,13 +165,13 @@ assert ("AWS_BEARER_TOKEN_BEDROCK" in ns["SENSITIVE"]) == enabled
 if enabled:
     base = {"DOPPLER_TOKEN": "SYNTHETIC_BOOTSTRAP", "DOPPLER_PROJECT": "dot-nix", "DOPPLER_CONFIG": "dev_personal", "DOPPLER_ENVIRONMENT": "dev", "AWS_BEARER_TOKEN_BEDROCK": "SYNTHETIC_KEY"}
     for profile in profiles:
-        argv = ns["bootstrap_argv"](profile, ["/bin/true"])
+        argv = ns["fetch_argv"](profile)
         assert "--no-fallback" in argv
         assert argv.count("--only-secrets") == 1
         assert argv[argv.index("--only-secrets") + 1] == "AWS_BEARER_TOKEN_BEDROCK"
         captured = []
         with patch.dict(os.environ, base, clear=True), patch.object(os, "execvpe", side_effect=lambda binary, args, env: captured.append(env)):
-            ns["launch"](profile, ["/bin/true"])
+            ns["launch"](profile, ["/bin/true"], base)
         assert set(captured[0]) == {"AWS_BEARER_TOKEN_BEDROCK", "DOPPLER_CONFIG_DIR"}
         assert captured[0]["AWS_BEARER_TOKEN_BEDROCK"] == "SYNTHETIC_KEY"
         for value in (None, "", "key\n"):
@@ -181,7 +181,7 @@ if enabled:
                 invalid["AWS_BEARER_TOKEN_BEDROCK"] = value
             with patch.dict(os.environ, invalid, clear=True), contextlib.redirect_stderr(io.StringIO()):
                 try:
-                    ns["launch"](profile, ["/bin/true"])
+                    ns["launch"](profile, ["/bin/true"], invalid)
                 except SystemExit:
                     continue
                 raise AssertionError("invalid key accepted")
