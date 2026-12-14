@@ -18,8 +18,11 @@ setup_file() {
   mkdir -p "$GIT_GUARD_DIR"
   cat > "$GIT_GUARD_DIR/git" <<'EOF'
 #!/bin/sh
+# Allow only antidote's local pin reads: `--get antidote.pin` (<2.4) and the single
+# `--get-regexp ^antidote\.(pin|tag)$` call that replaced it in antidote 2.4.0.
 if [ "$#" -eq 5 ] && [ "$1" = -C ] && [ "$3" = config ] \
-  && [ "$4" = --get ] && [ "$5" = antidote.pin ] \
+  && { { [ "$4" = --get ] && [ "$5" = antidote.pin ]; } \
+    || { [ "$4" = --get-regexp ] && [ "$5" = '^antidote\.(pin|tag)$' ]; }; } \
   && [ -n "$ANTIDOTE_TEST_GIT_ROOT" ]; then
   case "$2" in
     "$ANTIDOTE_TEST_GIT_ROOT"/*)
@@ -152,7 +155,10 @@ assert_no_network_git() {
   local unexpected
 
   [ -f "$log" ] || return 0
-  unexpected=$(grep -Ev '^allowed-read:-C .+ config --get antidote\.pin$' "$log" || true)
+  unexpected=$(grep -Ev \
+    -e '^allowed-read:-C .+ config --get antidote\.pin$' \
+    -e '^allowed-read:-C .+ config --get-regexp \^antidote\\\.\(pin\|tag\)\$$' \
+    "$log" || true)
   [ -z "$unexpected" ]
 }
 
