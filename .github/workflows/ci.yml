@@ -38,4 +38,4 @@ jobs:
       - name: Run evaluation-free Bats suites
         run: >-
           nix shell --inputs-from . nixpkgs#bats
-          -c bats --formatter tap tests/apps/main-pre-push.bats tests/secrets/activation.bats
+          -c bats --formatter tap tests/apps/main-pre-push.bats

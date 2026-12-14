@@ -498,6 +498,38 @@ lib.mkMerge [
         ${activationArgs} \
         --authorized ${lib.escapeShellArg authorizedKeys}
     '';
+    # Decryption finishes before authorized keys are written, and dockerCredentials
+    # (modules/runtime/docker.nix) runs after both. The HM DAG silently drops a dependency on a
+    # node that does not exist, so a renamed node reorders activation without any error. Check
+    # the resulting order instead: a precedes b in every topological order exactly when making
+    # a also wait for b closes a cycle. A missing node fails the check as well.
+    assertions =
+      let
+        dag = config.home.activation;
+        precedes =
+          a: b:
+          dag ? ${a}
+          && dag ? ${b}
+          && lib.hm.dag.topoSort (
+            dag
+            // {
+              ${a} = dag.${a} // {
+                after = dag.${a}.after ++ [ b ];
+              };
+            }
+          )
+          ? cycle;
+        chain = [
+          "writeBoundary"
+          "sops-nix-sync"
+          "authorizedKeys"
+          "dockerCredentials"
+        ];
+      in
+      map (pair: {
+        assertion = precedes pair.fst pair.snd;
+        message = "home.activation.${pair.fst} must run before home.activation.${pair.snd}";
+      }) (lib.zipLists (lib.init chain) (lib.tail chain));
   }
   (lib.mkIf sopsEnabled {
     sops = {
