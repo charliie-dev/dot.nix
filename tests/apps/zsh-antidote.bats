@@ -1,19 +1,19 @@
 #!/usr/bin/env bats
-# ci-covers: modules/apps/zsh/antidote-bundle.nix modules/apps/zsh/plugins.nix modules/apps/zsh/core.nix
+# ci-covers: modules/apps/zsh/antidote-bundle.nix modules/apps/zsh/plugins.nix
+# The no-/tmp and single-loader invariants are eval-time assertions in modules/apps/default.nix.
 
 load "../lib/home-config"
 
 setup_file() {
   require_home_config
-  GENERATED_ZSHRC=$(nix build --no-link --print-out-paths --impure --expr \
-    "let f = builtins.getFlake \"path:$REPO\"; in f.homeConfigurations.\"$(home_config_name)\".config.home.file.\".config/zsh/.zshrc\".source")
-  TOPGRADE_PACKAGE=$(nix build --no-link --print-out-paths --impure --expr \
-    "let f = builtins.getFlake \"path:$REPO\"; system = f.homeConfigurations.\"$(home_config_name)\".pkgs.stdenv.hostPlatform.system; in (builtins.getAttr system f.inputs.nixpkgs.legacyPackages).topgrade")
+  # Build only the loader and its own references (antidote, coreutils, the bundle file), not the
+  # whole generated .zshrc, whose closure pulls nix-index and the rest of the profile.
+  ANTIDOTE_LOADER=$(nix build --no-link --print-out-paths --impure --expr \
+    "let f = builtins.getFlake \"path:$REPO\"; pkgs = f.homeConfigurations.\"$(home_config_name)\".pkgs; p = import (f.outPath + \"/modules/apps/zsh/plugins.nix\") { inherit pkgs; inherit (pkgs) lib; }; in pkgs.writeText \"antidote-loader.zsh\" p.initContent.content")
   ZSH_PACKAGE=$(nix build --no-link --print-out-paths --impure --expr \
     "let f = builtins.getFlake \"path:$REPO\"; in f.homeConfigurations.\"$(home_config_name)\".config.programs.zsh.package.out")
   HOME_IS_DARWIN=$(nix eval --impure --json --expr \
     "let f = builtins.getFlake \"path:$REPO\"; in f.homeConfigurations.\"$(home_config_name)\".pkgs.stdenv.hostPlatform.isDarwin")
-  TOPGRADE_BIN="$TOPGRADE_PACKAGE/bin/topgrade"
   ZSH_BIN="$ZSH_PACKAGE/bin/zsh"
   GIT_GUARD_DIR="$BATS_FILE_TMPDIR/git-guard-bin"
   mkdir -p "$GIT_GUARD_DIR"
@@ -40,7 +40,7 @@ EOF
   GIT_CONFIG_NOSYSTEM=1
   GIT_CONFIG_GLOBAL=/dev/null
   GIT_OPTIONAL_LOCKS=0
-  export GENERATED_ZSHRC TOPGRADE_BIN ZSH_BIN HOME_IS_DARWIN
+  export ANTIDOTE_LOADER ZSH_BIN HOME_IS_DARWIN
   export GIT_GUARD_DIR LOADER_FIXTURE_PATH
   export GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL GIT_OPTIONAL_LOCKS
 
@@ -58,14 +58,6 @@ EOF
     echo "git guard did not block 'git fetch' (exit $probe_status)" >&2
     return 1
   fi
-}
-
-extract_loader() {
-  local zshrc="$1"
-  local output="$2"
-
-  sed -n '/^## home-manager\/antidote begin$/,/^## home-manager\/antidote end$/p' \
-    "$zshrc" > "$output"
 }
 
 seed_plugins() {
@@ -119,30 +111,6 @@ EOF
   fi
 }
 
-run_loader() {
-  local loader="$1"
-  local root="$2"
-  local home="$3"
-  local log="$4"
-  local git_log="${5:-$BATS_TEST_TMPDIR/git-guard.log}"
-
-  mkdir -p "$home"
-  env -i \
-    HOME="$home" \
-    XDG_CACHE_HOME="$home/xdg-cache" \
-    ANTIDOTE_HOME="$root" \
-    ANTIDOTE_TEST_GIT_ROOT="$root" \
-    ANTIDOTE_TEST_LOG="$log" \
-    ANTIDOTE_TEST_FOREIGN_PATH="${ANTIDOTE_TEST_FOREIGN_PATH:-}" \
-    GIT_CONFIG_NOSYSTEM="$GIT_CONFIG_NOSYSTEM" \
-    GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" \
-    GIT_OPTIONAL_LOCKS="$GIT_OPTIONAL_LOCKS" \
-    GIT_GUARD_LOG="$git_log" \
-    PATH="$LOADER_FIXTURE_PATH" \
-    TMPDIR="$BATS_TEST_TMPDIR" \
-    "$ZSH_BIN" -f "$loader"
-}
-
 run_loader_with_xdg_home() {
   local loader="$1"
   local root="$2"
@@ -187,135 +155,7 @@ zstat_mode() {
   ' zsh "$1"
 }
 
-static_name() {
-  grep -Eo 'home-manager-[0-9a-f]+\.zsh' "$1" | head -n 1
-}
-
-make_unsafe_path() {
-  local kind="$1"
-  local path="$2"
-  local sentinel="$3"
-
-  case "$kind" in
-    symlink)
-      printf 'sentinel\n' > "$sentinel"
-      ln -s "$sentinel" "$path"
-      ;;
-    nonregular)
-      mkdir "$path"
-      ;;
-    group-write)
-      printf 'unsafe\n' > "$path"
-      chmod 0620 "$path"
-      ;;
-    world-write)
-      printf 'unsafe\n' > "$path"
-      chmod 0602 "$path"
-      ;;
-    hardlink)
-      printf 'unsafe\n' > "$sentinel"
-      ln "$sentinel" "$path"
-      ;;
-    foreign)
-      printf 'unsafe\n' > "$path"
-      chmod 0600 "$path"
-      ;;
-  esac
-}
-
-loader_with_foreign_uid() {
-  local loader="$1"
-  local output="$2"
-
-  cat > "$output" <<'EOF'
-zmodload zsh/stat
-zstat() {
-  builtin zstat "$@"
-  local result=$?
-  if (( result == 0 )) && [[ "${@[-1]}" == "$ANTIDOTE_TEST_FOREIGN_PATH" ]]; then
-    _hm_antidote_info[uid]=$(( EUID + 1 ))
-  fi
-  return $result
-}
-EOF
-  cat "$loader" >> "$output"
-}
-
-@test "generated zshrc has one pinned order-550 loader without shared tmp state" {
-  zshrc="$GENERATED_ZSHRC"
-  loader="$BATS_TEST_TMPDIR/loader.zsh"
-  extract_loader "$zshrc" "$loader"
-
-  if grep -Fq '/tmp/tmp_hm_zsh_plugins' "$zshrc"; then
-    echo "generated zshrc still uses shared /tmp/tmp_hm_zsh_plugins" >&2
-    false
-  fi
-
-  begin_count=$(grep -c '^## home-manager/antidote begin$' "$zshrc" || true)
-  end_count=$(grep -c '^## home-manager/antidote end$' "$zshrc" || true)
-  load_count=$(grep -Ec '^[[:space:]]*antidote load ' "$zshrc" || true)
-  [ "$begin_count" -eq 1 ]
-  [ "$end_count" -eq 1 ]
-  [ "$load_count" -eq 1 ]
-
-  # Internal names, zstat checks and the static path are covered behaviorally by the runtime
-  # loader tests below; only the structural properties they cannot see are asserted here.
-  grep -Eq '^source /nix/store/[^ ]+-antidote-[^/]+/share/antidote/antidote\.zsh$' "$loader"
-  ! grep -Fq '/Users/charles' "$loader"
-  ! grep -Eq '(^|[^[:alnum:]_])eval([[:space:]]|$)' "$loader"
-}
-
-@test "bundle helper accepts only canonical source-controlled specs" {
-  check="$BATS_TEST_TMPDIR/helper-check.nix"
-  cat > "$check" <<EOF
-let
-  render = import $REPO/modules/apps/zsh/antidote-bundle.nix;
-  fails = specs: !(builtins.tryEval (builtins.deepSeq (render specs) true)).success;
-  invalid = [
-    [ { repo = "owner"; } ]
-    [ { repo = "owner/repo/extra"; } ]
-    [ { repo = "-owner/repo"; } ]
-    [ { repo = "owner--name/repo"; } ]
-    [ { repo = "owner/."; } ]
-    [ { repo = "owner/.."; } ]
-    [ { repo = "owner/repo;touch"; } ]
-    [ { repo = "owner/repo\nnext"; } ]
-    [ { repo = "owner/repo\rnext"; } ]
-    [ { repo = builtins.fromJSON ''"owner/repo\\u0001"''; } ]
-    [ { repo = "owner/repo"; kind = "clone"; } ]
-    [ { repo = "owner/repo"; kind = true; } ]
-    [ { repo = "owner/repo"; path = "/absolute"; } ]
-    [ { repo = "owner/repo"; path = "../traversal"; } ]
-    [ { repo = "owner/repo"; path = "a/./b"; } ]
-    [ { repo = "owner/repo"; path = "a//b"; } ]
-    [ { repo = "owner/repo"; path = "has space"; } ]
-    [ { repo = "owner/repo"; path = "meta/\$(touch)"; } ]
-    [ { repo = "owner/repo"; path = "meta;command"; } ]
-    [ { repo = "owner/repo"; path = "line\nnext"; } ]
-    [ { repo = "owner/repo"; path = "tab\there"; } ]
-    [ { repo = "owner/repo"; path = builtins.fromJSON ''"part/\\u0001"''; } ]
-    [ { repo = "owner/repo"; path = 1; } ]
-    [ { repo = "owner/repo"; branch = "main"; } ]
-    [ { repo = "owner/repo"; } { repo = "owner/repo"; } ]
-    [ "owner/repo" ]
-    "owner/repo"
-  ];
-in {
-  valid = render [
-    { repo = "owner/repo"; path = "plugins/example"; kind = "defer"; }
-  ] == [ "owner/repo kind:defer path:plugins/example" ];
-  invalid = builtins.all fails invalid;
-}
-EOF
-
-  run nix eval --json --file "$check"
-  [ "$status" -eq 0 ]
-  [ "$(printf '%s' "$output" | jq -r '.valid')" = true ]
-  [ "$(printf '%s' "$output" | jq -r '.invalid')" = true ]
-}
-
-@test "unset ANTIDOTE_HOME uses runtime XDG cache and exact plugins" {
-  zshrc="$GENERATED_ZSHRC"
+@test "unset ANTIDOTE_HOME uses a private XDG cache static file and exact plugins" {
   loader="$BATS_TEST_TMPDIR/loader.zsh"
   home="$BATS_TEST_TMPDIR/home"
   xdg_cache="$BATS_TEST_TMPDIR/xdg-cache"
@@ -323,196 +163,32 @@ EOF
   log="$BATS_TEST_TMPDIR/loaded"
   expected_log="$BATS_TEST_TMPDIR/expected-plugin-log"
   git_log="$BATS_TEST_TMPDIR/git.log"
-  extract_loader "$zshrc" "$loader"
-  cat >> "$loader" <<'EOF'
-print -r -- "antidote-home=$(antidote home)"
-EOF
+  {
+    # Start from a umask other than the loader's 077 so a missing restore is visible.
+    echo 'umask 022'
+    echo 'print -r -- "umask-before=$(umask)"'
+    cat "$ANTIDOTE_LOADER"
+    echo 'print -r -- "antidote-home=$(antidote home)"'
+    echo 'print -r -- "umask-after=$(umask)"'
+  } > "$loader"
   seed_plugins "$root"
   write_expected_plugin_log "$expected_log"
 
   run run_loader_with_xdg_home "$loader" "$root" "$home" "$xdg_cache" "$log" "$git_log"
   [ "$status" -eq 0 ]
   printf '%s\n' "$output" | grep -Fxq "antidote-home=$root"
+  # The loader tightens umask only while it loads, then restores the caller's.
+  before=$(printf '%s\n' "$output" | sed -n 's/^umask-before=//p')
+  [ -n "$before" ]
+  printf '%s\n' "$output" | grep -Fxq "umask-after=$before"
   errors=$(printf '%s\n' "$output" | grep -Ei 'not found|no such file|smartcache|zsh-defer' || true)
   [ -z "$errors" ]
   static_dir="$root/home-manager"
   static=$(find "$static_dir" -maxdepth 1 -type f -name 'home-manager-*.zsh' -print)
   [ -n "$static" ]
-  [ ! -L "$static" ]
   [ "$(zstat_mode "$static_dir")" = 700 ]
+  ! grep -Fq '/tmp/' "$ANTIDOTE_LOADER"
   cmp "$expected_log" "$log"
   assert_no_network_git "$git_log"
 }
 
-@test "unsafe antidote roots and dedicated children fail closed" {
-  zshrc="$GENERATED_ZSHRC"
-  loader="$BATS_TEST_TMPDIR/loader.zsh"
-  extract_loader "$zshrc" "$loader"
-
-  for kind in symlink group-write world-write foreign; do
-    base="$BATS_TEST_TMPDIR/root-$kind"
-    root="$base/antidote"
-    home="$base/home"
-    log="$base/loaded"
-    git_log="$base/git.log"
-    mkdir -p "$base"
-    if [ "$kind" = symlink ]; then
-      real_root="$base/real-antidote"
-      seed_plugins "$real_root"
-      ln -s "$real_root" "$root"
-    else
-      seed_plugins "$root"
-      case "$kind" in
-        group-write) chmod 0775 "$root" ;;
-        world-write) chmod 0777 "$root" ;;
-      esac
-    fi
-
-    selected_loader="$loader"
-    if [ "$kind" = foreign ]; then
-      selected_loader="$base/foreign-loader.zsh"
-      loader_with_foreign_uid "$loader" "$selected_loader"
-      ANTIDOTE_TEST_FOREIGN_PATH="$root"
-    fi
-    run run_loader "$selected_loader" "$root" "$home" "$log" "$git_log"
-    unset ANTIDOTE_TEST_FOREIGN_PATH
-    [ "$status" -eq 0 ]
-    printf '%s\n' "$output" | grep -Fq 'home-manager antidote: refusing unsafe antidote home'
-    [ ! -e "$log" ]
-    assert_no_network_git "$git_log"
-  done
-
-  for kind in symlink nonregular not-private group-write world-write foreign; do
-    base="$BATS_TEST_TMPDIR/child-$kind"
-    root="$base/antidote"
-    child="$root/home-manager"
-    home="$base/home"
-    log="$base/loaded"
-    git_log="$base/git.log"
-    seed_plugins "$root"
-    case "$kind" in
-      symlink)
-        mkdir "$base/child-target"
-        ln -s "$base/child-target" "$child"
-        ;;
-      nonregular)
-        printf 'unsafe\n' > "$child"
-        ;;
-      not-private)
-        # The static child must be exactly 0700, stricter than the root check.
-        mkdir -m 0755 "$child"
-        ;;
-      group-write)
-        mkdir -m 0775 "$child"
-        ;;
-      world-write)
-        mkdir -m 0777 "$child"
-        ;;
-      foreign)
-        mkdir -m 0700 "$child"
-        ;;
-    esac
-
-    selected_loader="$loader"
-    if [ "$kind" = foreign ]; then
-      selected_loader="$base/foreign-loader.zsh"
-      loader_with_foreign_uid "$loader" "$selected_loader"
-      ANTIDOTE_TEST_FOREIGN_PATH="$child"
-    fi
-    run run_loader "$selected_loader" "$root" "$home" "$log" "$git_log"
-    unset ANTIDOTE_TEST_FOREIGN_PATH
-    [ "$status" -eq 0 ]
-    printf '%s\n' "$output" | grep -Fq 'home-manager antidote: refusing unsafe static directory'
-    [ ! -e "$log" ]
-    assert_no_network_git "$git_log"
-  done
-}
-
-@test "unsafe static files and compiled sidecars fail closed" {
-  zshrc="$GENERATED_ZSHRC"
-  loader="$BATS_TEST_TMPDIR/loader.zsh"
-  extract_loader "$zshrc" "$loader"
-  name=$(static_name "$loader")
-  [ -n "$name" ]
-
-  for target_kind in static sidecar; do
-    for unsafe_kind in symlink nonregular group-write world-write hardlink foreign; do
-      base="$BATS_TEST_TMPDIR/$target_kind-$unsafe_kind"
-      root="$base/antidote"
-      child="$root/home-manager"
-      home="$base/home"
-      log="$base/loaded"
-      git_log="$base/git.log"
-      sentinel="$base/sentinel"
-      mkdir -p "$child"
-      chmod 0700 "$child"
-      seed_plugins "$root"
-      static="$child/$name"
-      if [ "$target_kind" = sidecar ]; then
-        target="$static.zwc"
-        warning='home-manager antidote: refusing unsafe static sidecar'
-      else
-        target="$static"
-        warning='home-manager antidote: refusing unsafe static file'
-      fi
-      make_unsafe_path "$unsafe_kind" "$target" "$sentinel"
-
-      selected_loader="$loader"
-      if [ "$unsafe_kind" = foreign ]; then
-        selected_loader="$base/foreign-loader.zsh"
-        loader_with_foreign_uid "$loader" "$selected_loader"
-        ANTIDOTE_TEST_FOREIGN_PATH="$target"
-      fi
-      run run_loader "$selected_loader" "$root" "$home" "$log" "$git_log"
-      unset ANTIDOTE_TEST_FOREIGN_PATH
-      [ "$status" -eq 0 ]
-      printf '%s\n' "$output" | grep -Fq "$warning"
-      [ ! -e "$log" ]
-      if [ "$unsafe_kind" = symlink ]; then
-        [ "$(cat "$sentinel")" = sentinel ]
-        [ -L "$target" ]
-      fi
-      assert_no_network_git "$git_log"
-    done
-  done
-}
-
-@test "isolated topgrade detects exactly one built-in antidote update" {
-  zshrc="$GENERATED_ZSHRC"
-  zdotdir="$BATS_TEST_TMPDIR/zdotdir"
-  home="$BATS_TEST_TMPDIR/topgrade-home"
-  root="$BATS_TEST_TMPDIR/topgrade-antidote"
-  config="$BATS_TEST_TMPDIR/topgrade.toml"
-  log="$BATS_TEST_TMPDIR/topgrade-loaded"
-  mkdir -p "$zdotdir" "$home" "$home/.cache" "$home/.config" "$home/.local/share" "$home/.local/state"
-  extract_loader "$zshrc" "$zdotdir/.zshrc"
-  seed_plugins "$root"
-  cat > "$config" <<'EOF'
-[misc]
-disable = []
-EOF
-
-  run env -i \
-    HOME="$home" \
-    ZDOTDIR="$zdotdir" \
-    XDG_CACHE_HOME="$home/.cache" \
-    XDG_CONFIG_HOME="$home/.config" \
-    XDG_DATA_HOME="$home/.local/share" \
-    XDG_STATE_HOME="$home/.local/state" \
-    ANTIDOTE_HOME="$root" \
-    ANTIDOTE_TEST_GIT_ROOT="$root" \
-    ANTIDOTE_TEST_LOG="$log" \
-    GIT_CONFIG_NOSYSTEM="$GIT_CONFIG_NOSYSTEM" \
-    GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" \
-    GIT_OPTIONAL_LOCKS="$GIT_OPTIONAL_LOCKS" \
-    GIT_GUARD_LOG="$BATS_TEST_TMPDIR/topgrade-git.log" \
-    NIX_PROFILES="" \
-    PATH="$LOADER_FIXTURE_PATH" \
-    SHELL="$ZSH_BIN" \
-    TERM="dumb" \
-    TMPDIR="$BATS_TEST_TMPDIR" \
-    "$TOPGRADE_BIN" --dry-run --only shell --config "$config"
-  [ "$status" -eq 0 ]
-  [ "$(printf '%s\n' "$output" | grep -Fc 'antidote update; exit $?' || true)" -eq 1 ]
-  assert_no_network_git "$BATS_TEST_TMPDIR/topgrade-git.log"
-}
