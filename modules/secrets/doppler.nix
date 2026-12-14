@@ -335,13 +335,33 @@ let
         -c 'shell_environment_policy.inherit="all"' \
         -c 'shell_environment_policy.include_only=${builtins.toJSON agentShellEnvironmentNames}' \
         -c 'shell_environment_policy.ignore_default_excludes=false' \
-        -c 'shell_environment_policy.exclude=["AZURE_OPENAI_API_KEY"]' \
+        -c 'shell_environment_policy.exclude=${builtins.toJSON profiles.azure-codex}' \
         "$@"
     '';
   };
 in
 lib.mkMerge [
   {
+    # 這些清單的關係在 eval 時檢查;homeConfigurations 的 activationPackage 會失敗。
+    assertions = [
+      {
+        assertion = lib.intersectLists sensitiveNames grokShellEnvironmentNames == [ ];
+        message = "doppler-run: Grok include_only must not pass a sensitive name";
+      }
+      {
+        assertion = lib.all (name: lib.elem name sensitiveNames) (
+          lib.concatLists (lib.attrValues profiles)
+        );
+        message = "doppler-run: every injected profile secret must be on the sensitive list";
+      }
+      {
+        assertion = lib.all (names: lib.unique names == names) [
+          sensitiveNames
+          grokShellEnvironmentNames
+        ];
+        message = "doppler-run: Grok shell policy lists must not repeat a name";
+      }
+    ];
     home.activation.dopplerLegacyCleanup = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
             legacy=${lib.escapeShellArg "${dopplerDir}/env"}
             if [ -e "$legacy" ] || [ -L "$legacy" ]; then
