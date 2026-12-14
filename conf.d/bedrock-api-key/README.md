@@ -24,6 +24,45 @@ Grok launcher 與驗收器會在 client 啟動前額外移除
   再開始秘密操作。這不授權 agent 代辦認證。
 - 本機使用者、client、設定、plugins/hooks/MCP、proxy/TLS 都在信任範圍內。
   此方案沒有每請求的目的地綁定保證。無到期日的 key 依賴主動撤銷。
+- Overlay 不設定 `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`（會強制 permission mode 為
+  `default`），bearer 會進入 Bash、hooks、MCP-stdio 與 LSP 子程序；使用者已接受。
+  因此 repo 自帶的設定是否在 trust 後執行，直接決定 bearer 是否交給 repo 的程式。
+
+### `cc` 的 workspace trust 規則
+
+`cc` 會預先寫入 `$PWD` 的 `hasTrustDialogAccepted`，原因是 bypass mode 隱藏 trust
+dialog，而未信任的 workspace 會被 Claude Code 靜默停用 statusline 與 hooks。
+只有目錄不帶專案設定時才預寫：`$PWD/.claude/settings.json`、
+`$PWD/.claude/settings.local.json`，以及 `$PWD` 與每一層上層目錄的 `.mcp.json`
+任一存在（含 dangling symlink）且 `$PWD` 尚未信任時，`cc` 不寫 trust，只印一行原因，
+交給 Claude 自己的 trust dialog。範圍依 2.1.346 的離線實驗：以 `-p` 在
+git repo 子目錄啟動時，只有子目錄的 `.claude/settings.json` hooks 執行，git toplevel
+的沒有；`.mcp.json` 則子目錄與 toplevel 兩份都被啟動。普通的 `claude` 不寫 trust。
+
+### Settings overlay 與 managed settings
+
+`--settings` overlay 的優先序高於 user、project、local settings，低於 managed settings。
+Overlay 以空字串中和 provider 開關、靜態 AWS credentials、`AWS_PROFILE`、
+`AWS_ENDPOINT_URL`、`AWS_ENDPOINT_URL_BEDROCK`、`AWS_ENDPOINT_URL_BEDROCK_RUNTIME`、
+各 base URL 與 API key／token，並把頂層 `apiKeyHelper`、`awsAuthRefresh`、
+`awsCredentialExport` 設為空字串。2.1.346 離線實驗（假 bearer、本機 listener、
+死 proxy，未連 AWS）：user settings 的三個 helper 在有 bearer 時仍會執行；overlay
+的空字串讓三者都不執行，且 overlay 通過 schema（overlay 內的 base URL 確實生效）。
+同一實驗中 user settings 的 `AWS_ENDPOINT_URL*` 本來就沒有改變任何請求的目的地，
+所以這些 endpoint 的空字串中和只是預防，無法觀察到行為差異；`AWS_PROFILE` 的空值
+在空 AWS config 下同樣無法觀察。Nix eval 時的 assertion 要求這些鍵為空值，且 overlay
+沒有任何 `*BEARER*` 鍵、credential 形式的鍵只能是空值。
+
+Managed settings 會蓋過 overlay，launcher 因此只讀固定的 managed 位置：
+`/Library/Application Support/ClaudeCode/managed-settings.json`、同目錄
+`managed-settings.d/*.json`，以及 `/Library/Managed Preferences/<user>/` 與
+`/Library/Managed Preferences/` 下的 `com.anthropic.claudecode.plist`。任一來源定義
+`env`、名稱含 URL 或 proxy 的鍵，或 auth helper 時，launcher 在 exec 前停止
+（`managed-settings`），避免日後 MDM 推送的公司 gateway 默默收到個人 bearer。
+無法讀取或格式不明確的 managed 來源同樣停止。User／project／local settings 不再掃描，
+由 overlay 處理；launcher 也不再於 bootstrap 前後比對設定雜湊（client 在 exec 後才讀
+設定，雙重檢查關不掉這段時間差，且一般的 `.claude.json` 改寫會使它拒絕啟動），
+也不再稽核 runtime 路徑是否位於 `/nix/store`（實際 client 由 Homebrew Caskroom 解析）。
 
 AWS user／policy／boundary 與手動部署步驟位於
 `/Users/charles/Work/aws/infra/README.md`。部署前仍須完成該文件的 CloudFormation
@@ -76,16 +115,17 @@ stage=$(mktemp -d "${TMPDIR:-/tmp}/bedrock-stage.XXXXXX")
 `stage` 與 `publish` 會把 `model.bedrock-grok.reasoning_summary` 設為 `"none"`，
 讓 Grok 省略 Bedrock 拒絕的 `reasoning.summary` 請求欄位。受控 Grok launcher 與
 驗收器在啟動前要求這個值；缺少或不同值會停止。舊設定仍可供檢視、staging 與遷移。
-正式 Grok config 保持原樣直到使用者執行 `publish`。Claude preflight 會讀取真實設定，
-stdout 僅包含白名單 metadata。
+正式 Grok config 保持原樣直到使用者執行 `publish`。Claude preflight 只讀取 managed
+settings 位置，stdout 僅包含白名單 metadata。
 遇到衝突先處理指定來源，再重新檢查；保持其他 provider 的秘密與設定分開管理。
 
 Claude launcher 允許一般 client 升級，不再要求每個版本的來源審查或 SHA-256 白名單。
 它依 runtime 的 `claude_binary` 與 `PATH` 解析現存、可執行的一般檔案，不讀取或雜湊
 binary，也不執行 `--version`；preflight 不再回報 `client_version`。
-Bootstrap 前後仍比對設定內容雜湊與解析後的執行檔路徑；同一路徑的 binary 內容變更
-不會被這項檢查阻擋。Client 及其升級來源仍須可信任；新版的原生認證與 scrub 行為
-不由 launcher 保證，本文末尾的來源核對僅為歷史紀錄，不是目前的版本准入條件。
+Client 及其升級來源仍須可信任；新版的原生認證與子程序環境行為不由 launcher 保證，
+本文末尾的來源核對僅為歷史紀錄，不是目前的版本准入條件。
+區域、四個 model pins 與 overlay env 只在 `runtime.nix` 定義一次；Nix 同時寫出
+overlay 與 `runtime.json`，`claude.py` 從 `runtime.json` 讀取，不另存一份。
 共用 Sonnet pin 為 `global.anthropic.claude-sonnet-5-5`；官方要求 Claude Code
 2.1.284 以上才能使用 Sonnet 5.5，此為相容性資訊，launcher 不強制版本下限。
 Grok 的 `bedrock-sonnet-5` 維持 Sonnet 5，IAM 模板同時保留兩個 Sonnet 版本。
@@ -93,14 +133,19 @@ Claude Haiku pin 與 Grok `bedrock-haiku-5.5` 共用 `global.anthropic.claude-ha
 Claude 顯示名稱為 `Bedrock Claude Haiku 5.5`。官方要求 Claude Code 2.1.293 以上，
 版本下限仍僅作相容性資訊。Opus 預設、Sonnet fallback 與所有既有 effort 選值不變。
 `enableSecrets` 控制程式部署；Linux 的 Claude 執行仍會被既有平台檢查拒絕，須另做相容性審查。
-它支援 standalone CLI 與既有普通 linked worktree；建立新 worktree、remote／host-managed
-session、SDK stream-input 等會改變有效來源的入口會停止，須另做相容性審查。
+它支援 standalone CLI；`--settings`、`--worktree`、remote／host-managed session、
+SDK stream-input 等會改變有效來源的參數會停止，須另做相容性審查。
 GUI／IDE 只有採同樣受支援的 standalone 呼叫方式時才能使用此 launcher。
 
 `--client-data-url` 與 `CLAUDE_CODE_CLIENT_DATA_URL` 會指定額外的簽章設定來源，
-launcher 在 preflight 階段拒絕這些入口。管理端的 `deniedModels` 與
-`availableModelsMatch` 也會停止啟動，避免模型限制改變已核對的選擇結果；須由管理者
-協調既有政策與固定模型。這兩個欄位在一般 user／project settings 中依原生語意忽略。
+launcher 在 preflight 階段拒絕這些入口。
+
+Shell 的 `claude` 函式依 `CLAUDE_CODE_USE_BEDROCK` 分流。值先去掉 ASCII 空白再判斷：
+`1`／`true`／`yes`／`on`（不分大小寫）走 `claude-bedrock`；空值或 `0`／`false`／
+`no`／`off` 走一般 `claude`；其他值（含 NBSP、BOM 等非 ASCII 空白）印出錯誤並拒絕
+啟動。Claude Code 以 JavaScript `trim()` 判斷，會把 `" true"`、`"yes "` 及前後帶
+NBSP／BOM 的值讀成 true；若 zsh 把它當 false，`claude` 會繞過 launcher、以環境中的
+AWS credentials 直連 Bedrock，所以無法分類的值一律拒絕。
 
 `ANTHROPIC_BEDROCK_SERVICE_TIER` 可由 shell 或 Claude settings 設定，支援
 `default`、`priority`、`flex`、`reserved`；空值依 client 預設處理。
@@ -128,20 +173,22 @@ doppler --config-dir "$HOME/.doppler" configure flags disable analytics
 "$key_admin" upload
 ```
 
-按提示確認來源、排他寫入窗口、歷史回復來源、此次單 key 覆寫與 key 無到期日；
-完整 key 經隱藏輸入及 stdin 傳給 Doppler。請貼入 key 原值；JSON envelope、陣列與
-帶 JSON 引號的值會被拒絕，避免被 Grok 當成 provider 協定資料。完成後清除一次性剪貼簿。
+工具只詢問 Doppler 認證方式（`LOGIN` 或 `TOKEN`）與完整 key；兩者都經隱藏輸入，
+key 只經 stdin 傳給 Doppler 與 Bedrock 檢查，不進 argv。請貼入 key 原值；JSON
+envelope、陣列與帶 JSON 引號的值會被拒絕，避免被 Grok 當成 provider 協定資料。
+完成後清除一次性剪貼簿。
 
-上傳結果可能為已提交、未提交或未知。非零退出、斷線或 timeout 可能發生於遠端已寫入之後。
-未知時保留 A／B 的有效狀態，停止切換；使用下列只輸出去敏結果的確認工具核對：
+流程：讀取目前值（回報 `previous_present`）；若已等於候選值，回報 `already_current`
+且不寫入。否則先以候選 key 對固定的 `https://bedrock.ap-northeast-1.amazonaws.com`
+發一次 `ListInferenceProfiles`（`maxResults=1`，三份 IAM policy 都以 `Resource: "*"`
+授權，不產生模型費用），使用 Nix 固定的 curl 與 CA bundle、不讀 `~/.curlrc`、不走
+proxy，bearer header 由 stdin 傳入。HTTP 401／403 回報 `candidate_rejected`，其他結果
+回報 `candidate_unverified`，兩者都不寫入。通過後寫入，再讀回比對；CLI 失敗但讀回相符
+時仍算已提交，讀回不符時為 `unknown`。
 
-```sh
-"$key_admin" confirm
-```
-
-提供候選 A 或 B，以及**該次寫入事件 ID**。工具只讀取最近 20 筆 bounded history；
-無法定位、值／事件不一致、後續變更或權限不足時會停止。
-`may_revoke_keys` 始終為 false；這份結果不能證明所有 client 已完成遷移。
+非零退出、斷線或 timeout 後，重新執行同一個 `upload` 並提供同一個 key 即是確認：
+回報 `already_current` 表示先前的寫入已生效。`may_revoke_keys` 始終為 false；
+這份結果不能證明所有 client 已完成遷移。
 
 ## 3. 使用者真實驗收
 
@@ -272,15 +319,9 @@ Key 無到期日；需要輪替時先確認 A 的回復來源，再建立 B。
 發布 B 可能影響 Grok 下一次 refresh；Claude 在重啟後取得 B。
 由使用者安排存檔／重啟、確認每個目標程序已使用 B，才依 AWS 文件停用 A。
 
-B 有問題且 A 仍有效時，使用者從正確的單 key history 取得 A，核對 B 的寫入事件後執行：
-
-```sh
-"$key_admin" restore
-```
-
-它只 set `AWS_BEARER_TOKEN_BEDROCK`，保留其他 secrets。
-排他寫入窗口是操作前提；前後比對沒有提供 API 未支援的 compare-and-swap。
-未知結果、無法確認的並行編輯或 history 問題都會停止。
+B 有問題且 A 仍有效時，使用者自行取得 A，再以 A 執行一次 `"$key_admin" upload`；
+A 同樣須通過 Bedrock 檢查才會寫入。它只 set `AWS_BEARER_TOKEN_BEDROCK`，保留其他
+secrets。寫入者只有使用者本人；工具不做 compare-and-swap，也不讀 config history。
 
 本機回復到舊 generation 前，先停用所有已配置的 Bedrock aliases，還原對應的舊 policy 清單：
 
