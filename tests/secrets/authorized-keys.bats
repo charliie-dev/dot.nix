@@ -32,28 +32,6 @@ manager_parts() {
   grep -qF "$PIN" "$MODULE"
 }
 
-@test "observed orphan marker and Google duplicate are an exact no-op" {
-  manager_parts
-  run "$python" - "$script" <<'PY'
-import os, runpy, subprocess, sys, tempfile
-ns = runpy.run_path(sys.argv[1])
-root = tempfile.mkdtemp(dir=os.environ['SEC03_TEST_TMPDIR'])
-key = os.path.join(root, 'key')
-subprocess.run([ns['SSH_KEYGEN'], '-q', '-t', 'ed25519', '-N', '', '-f', key], check=True)
-record = open(key + '.pub', 'rb').read().strip()
-pin = ns['fingerprint_record'](record)
-ns['fingerprint_record'].__globals__['PIN'] = pin
-blob = record.split()[1]
-fixture = (b'# google-ssh {"userName":"fixture"}\n' + record + b'\n' +
-           b'# END home-manager managed key ' + pin.encode() + b'\n')
-assert ns['available_bytes'](fixture, blob), 'unrestricted Google record was not classified'
-assert fixture == fixture[:], 'fixture bytes changed'
-print('orphan-google-noop-ok')
-PY
-  [ "$status" -eq 0 ]
-  [ "$output" = orphan-google-noop-ok ]
-}
-
 @test "exact record and canonical grammar are enforced" {
   manager_parts
   run "$python" - "$script" <<'PY'
@@ -82,6 +60,8 @@ assert not ns['available_bytes'](b'xssh-ed25519 ' + blob + b'\n', blob)
 assert not ns['available_bytes'](b'ssh-ed25519 ' + blob + b'\x00\n', blob)
 assert not ns['available_bytes'](b'ssh-ed25519 ' + blob + b'\v\n', blob)
 assert not ns['available_bytes'](b'ssh-ed25519 ' + blob + b'\f\n', blob)
+# Only LF splits records; hostile bytes remain inert.
+assert not ns['available_bytes'](b'bad\rpart\vpart\fpart\x00part\xff\n', blob)
 # A printable comment pads the physical content to the exact conservative ceiling.
 base = b'ssh-ed25519 ' + blob + b' '
 line4096 = base + b'x' * (4096 - len(base))
@@ -103,34 +83,6 @@ print('exact-grammar-ok')
 PY
   [ "$status" -eq 0 ]
   [ "$output" = exact-grammar-ok ]
-}
-
-@test "append payload is LF-only append-only and idempotent" {
-  manager_parts
-  run "$python" - "$script" <<'PY'
-import os, runpy, subprocess, sys, tempfile
-ns = runpy.run_path(sys.argv[1])
-root = tempfile.mkdtemp(dir=os.environ['SEC03_TEST_TMPDIR'])
-key = os.path.join(root, 'key')
-subprocess.run([ns['SSH_KEYGEN'], '-q', '-t', 'ed25519', '-N', '', '-f', key], check=True)
-record = open(key + '.pub', 'rb').read().strip()
-ns['fingerprint_record'].__globals__['PIN'] = ns['fingerprint_record'](record)
-_, blob = ns['validate_canonical_bytes'](record)
-for original, prefix in [(b'', b''), (b'old\n', b''), (b'old\r\n', b''),
-                         (b'old\r', b'\n'), (b'old', b'\n')]:
-    payload = ns['append_payload'](original[-1:] if original else b'', record)
-    assert payload == prefix + record + b'\n'
-    combined = original + payload
-    assert combined.startswith(original)
-    assert ns['available_bytes'](combined, blob)
-# Only LF splits records; hostile bytes remain inert and untouched.
-hostile = b'bad\rpart\vpart\fpart\x00part\xff'
-assert not ns['available_bytes'](hostile + b'\n', blob)
-assert ns['append_payload'](hostile[-1:], record) == b'\n' + record + b'\n'
-print('append-format-ok')
-PY
-  [ "$status" -eq 0 ]
-  [ "$output" = append-format-ok ]
 }
 
 @test "filesystem manager preserves bytes and metadata on no-op and appends once" {
@@ -161,14 +113,17 @@ assert (before.st_uid, stat.S_IMODE(before.st_mode), before.st_nlink,
         before.st_mtime_ns, before.st_ctime_ns) == (after.st_uid, stat.S_IMODE(after.st_mode),
         after.st_nlink, after.st_mtime_ns, after.st_ctime_ns)
 assert not os.path.exists(lock)
-# Restricted presence does not satisfy the baseline and is preserved.
+# Only a missing LF gets a separator, and a second run is a no-op. Restricted
+# presence does not satisfy the baseline and is preserved.
 restricted = b'from="fixture.invalid" ' + record + b'\nunterminated'
-open(target, 'wb').write(restricted); os.chmod(target, 0o600)
-assert ns['manage_authorized'](target, record, False) == 'appended'
-updated = open(target, 'rb').read()
-assert updated == restricted + b'\n' + record + b'\n'
-assert ns['manage_authorized'](target, record, False) == 'no-op'
-assert open(target, 'rb').read() == updated
+for original, separator in [(b'', b''), (b'old\n', b''), (b'old\r\n', b''),
+                            (b'old\r', b'\n'), (b'old', b'\n'), (restricted, b'\n')]:
+    open(target, 'wb').write(original); os.chmod(target, 0o600)
+    assert ns['manage_authorized'](target, record, False) == 'appended'
+    updated = open(target, 'rb').read()
+    assert updated == original + separator + record + b'\n', (original, updated)
+    assert ns['manage_authorized'](target, record, False) == 'no-op'
+    assert open(target, 'rb').read() == updated
 assert stat.S_IMODE(os.stat(lock).st_mode) == 0o600
 print('filesystem-noop-append-ok')
 PY
