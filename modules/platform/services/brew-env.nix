@@ -27,7 +27,7 @@ let
   dopplerGuiConfigDir = "${config.xdg.cacheHome}/doppler-gui";
   # A named script rather than an inline `/bin/sh -c` body, so the process keeps
   # the agent's name instead of turning back into "sh" after exec.
-  setenv = pkgs.writeShellScript "brew-env" ''
+  setenvText = ''
     /bin/launchctl setenv CLAUDE_CONFIG_DIR "${env.CLAUDE_CONFIG_DIR}"
     /bin/launchctl setenv CODEX_HOME "${env.CODEX_HOME}"
     /bin/launchctl setenv COPILOT_HOME "${env.COPILOT_HOME}"
@@ -41,22 +41,15 @@ let
     /bin/launchctl setenv TF_CLI_CONFIG_FILE "${env.TF_CLI_CONFIG_FILE}"
     # brew 版 doppler CLI,作用面見檔案開頭的例外說明。不用 shell 端的值是因為
     # 那個目錄的 / scope 帶 login token,設進 gui domain 等於把整個專案的憑證
-    # 發給每個 GUI 啟動的行程(還會進 crash report、subprocess env dump)。
-    # mkdir -p 對已存在的路徑直接成功返回,不驗型別也不改 mode,連「指向
-    # ~/.config/doppler 的 symlink」都照樣放行,那正好是這裡要避開的目錄。
-    # 先移掉非目錄的佔位,確認是自己擁有的實體目錄才 setenv;驗不過就不設,
-    # doppler 會落回 ~/.doppler,家目錄髒但不會交出憑證。
+    # 發給每個 GUI 啟動的行程。
+    # Claude Code 的 sandbox 允許寫 ~/.cache,所以 sandbox 裡的 agent 可以把這裡
+    # 換成指向 ~/.config/doppler 的 symlink,或放一份改 api-host 的 .doppler.yaml。
+    # mkdir -p 兩者都會放行,所以先移掉 symlink、再清掉 config 才 setenv。
+    # 建不出目錄就不設,doppler 落回 ~/.doppler。
     dopplerGui=${lib.escapeShellArg dopplerGuiConfigDir}
-    if [ -L "$dopplerGui" ] || { [ -e "$dopplerGui" ] && [ ! -d "$dopplerGui" ]; }; then
-      /bin/rm -f "$dopplerGui"
-    fi
-    /bin/mkdir -p "$dopplerGui" && /bin/chmod 700 "$dopplerGui"
-    # 型別與擁有者驗過了,內容沒有。目錄先前被放進一份 .doppler.yaml 的話,
-    # mkdir -p 會直接放行、chmod 700 也不動內容,等於替它蓋章;之後任何讀到
-    # 這個目錄的 doppler 都會採信裡面的 api-host 與 verify-tls,而那次呼叫的
-    # argv 不受這個 repo 控制。對齊 doppler-run 的 reset_run_config_file()。
-    /bin/rm -f "$dopplerGui/.doppler.yaml"
-    if [ -d "$dopplerGui" ] && [ ! -L "$dopplerGui" ] && [ -O "$dopplerGui" ]; then
+    [ -L "$dopplerGui" ] && /bin/rm -f "$dopplerGui"
+    if /bin/mkdir -p "$dopplerGui" && /bin/chmod 700 "$dopplerGui"; then
+      /bin/rm -f "$dopplerGui/.doppler.yaml"
       /bin/launchctl setenv DOPPLER_CONFIG_DIR "$dopplerGui"
     fi
     /bin/launchctl setenv GROK_TELEMETRY_ENABLED "${env.GROK_TELEMETRY_ENABLED}"
@@ -70,8 +63,17 @@ let
     /bin/launchctl setenv HOMEBREW_NO_ANALYTICS "${env.HOMEBREW_NO_ANALYTICS}"
     /bin/launchctl setenv HOMEBREW_NO_ENV_HINTS "${env.HOMEBREW_NO_ENV_HINTS}"
   '';
+  setenv = pkgs.writeShellScript "brew-env" setenvText;
+  shellDopplerConfigDir = env.DOPPLER_CONFIG_DIR or "${config.xdg.configHome}/doppler";
 in
 lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
+  assertions = [
+    {
+      assertion = !lib.hasInfix shellDopplerConfigDir setenvText;
+      message = "brew-env must not publish the shell Doppler config dir (${shellDopplerConfigDir}) to the gui domain; it holds the login token";
+    }
+  ];
+
   launchd.agents.brew-env = {
     enable = true;
     # Show up as "brew-env" instead of "sh" in Login Items & Extensions. The agent

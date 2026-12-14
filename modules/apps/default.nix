@@ -84,20 +84,29 @@ in
     ./wget.nix
   ];
 
-  # zsh/plugins.nix replaces upstream programs.zsh.antidote, whose static file lives at a shared,
-  # predictable /tmp path. Fail evaluation if upstream comes back or the loader is duplicated.
   assertions =
     let
       initContent = config.programs.zsh.initContent;
       loaderCount = builtins.length (lib.splitString "## home-manager/antidote begin" initContent) - 1;
     in
     [
+      # zsh/plugins.nix replaces upstream programs.zsh.antidote, whose static file lives at a
+      # shared, predictable /tmp path. Fail evaluation if upstream comes back or the loader is
+      # duplicated.
       {
         assertion =
           !config.programs.zsh.antidote.enable
           && !lib.hasInfix "/tmp/tmp_hm_zsh_plugins" initContent
           && loaderCount == 1;
         message = "zsh must load antidote only through modules/apps/zsh/plugins.nix (no upstream programs.zsh.antidote, no /tmp static file); found ${toString loaderCount} loader block(s)";
+      }
+      # git.nix rewrites private Go modules to SSH. A rewrite must stay scoped to one GitHub
+      # organization with a trailing slash, or it captures public repos and sibling org names.
+      {
+        assertion = lib.all (
+          rewrite: builtins.match "https://github\\.com/[A-Za-z0-9-]+/" rewrite.insteadOf != null
+        ) (builtins.attrValues (config.programs.git.settings.url or { }));
+        message = "programs.git.settings.url insteadOf must be https://github.com/<org>/ with a trailing slash";
       }
     ];
 

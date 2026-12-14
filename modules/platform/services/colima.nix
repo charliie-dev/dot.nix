@@ -41,23 +41,12 @@ lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
       # services.colima only forwards DOCKER_CONFIG when programs.docker-cli is
       # enabled. Use the mutable XDG config managed by modules/runtime/docker.nix.
       EnvironmentVariables.DOCKER_CONFIG = "${config.xdg.configHome}/docker";
-      # Lima leaves vz.pid/ha.pid behind when the host agent dies on shutdown. After
-      # a reboot the PID can be reused by an unrelated process. Lima then refuses
-      # to start ("vz driver is running but host agent is not"). Before starting,
-      # drop pid files whose process is not limactl. mkForce replaces upstream's
-      # ProgramArguments, so the exec line mirrors its `colima start` flags; Lima
-      # names the default profile's instance "colima".
+      # Before starting, drop stale Lima pid files (see colima-stale-pids.sh; kept in its
+      # own file so its test runs without colima's closure). mkForce replaces upstream's
+      # ProgramArguments, so the exec line mirrors its `colima start` flags.
       ProgramArguments = lib.mkForce [
         "${pkgs.writeShellScript "colima-default-start" ''
-          for pidfile in "''${LIMA_HOME:-$COLIMA_HOME/_lima}"/colima/{vz,ha}.pid; do
-            [ -f "$pidfile" ] || continue
-            comm=$(/bin/ps -p "$(<"$pidfile")" -o comm= 2>/dev/null)
-            case "$comm" in
-              # nixpkgs runs it as .limactl-wrapped
-              *limactl*) ;;
-              *) echo "removing stale $pidfile (pid owner: ''${comm:-none})"; rm -f "$pidfile" ;;
-            esac
-          done
+          ${builtins.readFile ./colima-stale-pids.sh}
           exec ${lib.getExe config.services.colima.package} start default -f \
             --activate=${lib.boolToString profile.isActive} \
             --save-config=${lib.boolToString (profile.settings == { })}
