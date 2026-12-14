@@ -19,53 +19,103 @@ let
   );
   emptyConfig = pkgs.writeText "bedrock-empty-aws-config" "";
   emptyCredentials = pkgs.writeText "bedrock-empty-aws-credentials" "";
-  claudeOverlay = pkgs.writeText "claude-bedrock-settings.json" (
-    builtins.toJSON {
-      model = "opus";
-      fallbackModel = [ "sonnet" ];
-      env = {
-        CLAUDE_CODE_USE_BEDROCK = "1";
-        CLAUDE_CODE_USE_VERTEX = "";
-        CLAUDE_CODE_USE_FOUNDRY = "";
-        CLAUDE_CODE_USE_MANTLE = "";
-        CLAUDE_CODE_USE_ANTHROPIC_AWS = "";
-        CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD = "";
-        CLAUDE_CODE_USE_GATEWAY = "";
-        AWS_REGION = "ap-northeast-1";
-        AWS_DEFAULT_REGION = "ap-northeast-1";
-        AWS_CONFIG_FILE = toString emptyConfig;
-        AWS_SHARED_CREDENTIALS_FILE = toString emptyCredentials;
-        AWS_EC2_METADATA_DISABLED = "true";
-        AWS_ACCESS_KEY_ID = "";
-        AWS_SECRET_ACCESS_KEY = "";
-        AWS_SESSION_TOKEN = "";
-        AWS_SECURITY_TOKEN = "";
-        ANTHROPIC_DEFAULT_FABLE_MODEL = "global.anthropic.claude-fable-5-2";
-        ANTHROPIC_DEFAULT_OPUS_MODEL = "global.anthropic.claude-opus-5-5";
-        ANTHROPIC_DEFAULT_SONNET_MODEL = "global.anthropic.claude-sonnet-5-5";
-        ANTHROPIC_DEFAULT_HAIKU_MODEL = "global.anthropic.claude-haiku-5-5";
-        ANTHROPIC_DEFAULT_FABLE_MODEL_NAME = "Bedrock Claude Fable 5.2";
-        ANTHROPIC_DEFAULT_OPUS_MODEL_NAME = "Bedrock Claude Opus 5.5";
-        ANTHROPIC_DEFAULT_SONNET_MODEL_NAME = "Bedrock Claude Sonnet 5.5";
-        ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME = "Bedrock Claude Haiku 5.5";
-        ANTHROPIC_BASE_URL = "";
-        ANTHROPIC_BEDROCK_BASE_URL = "";
-        ANTHROPIC_FOUNDRY_BASE_URL = "";
-        ANTHROPIC_FOUNDRY_RESOURCE = "";
-        ANTHROPIC_VERTEX_BASE_URL = "";
-        ANTHROPIC_VERTEX_PROJECT_ID = "";
-        CLOUD_ML_REGION = "";
-        ANTHROPIC_FOUNDRY_API_KEY = "";
-        ANTHROPIC_FOUNDRY_AUTH_TOKEN = "";
-        ANTHROPIC_API_KEY = "";
-        ANTHROPIC_AUTH_TOKEN = "";
-        ANTHROPIC_AWS_API_KEY = "";
-        ANTHROPIC_CUSTOM_HEADERS = "";
-        CLAUDE_CODE_OAUTH_TOKEN = "";
-        GOOGLE_APPLICATION_CREDENTIALS = "";
-      };
-    }
-  );
+  # Single source for the Claude overlay: claude.py reads region, pins and the
+  # whole env from runtime.json instead of keeping its own copy.
+  region = "ap-northeast-1";
+  modelPins = {
+    FABLE = "global.anthropic.claude-fable-5-2";
+    OPUS = "global.anthropic.claude-opus-5-5";
+    SONNET = "global.anthropic.claude-sonnet-5-5";
+    HAIKU = "global.anthropic.claude-haiku-5-5";
+  };
+  modelNames = {
+    FABLE = "Bedrock Claude Fable 5.2";
+    OPUS = "Bedrock Claude Opus 5.5";
+    SONNET = "Bedrock Claude Sonnet 5.5";
+    HAIKU = "Bedrock Claude Haiku 5.5";
+  };
+  # --settings outranks user, project and local settings, so an empty value here
+  # neutralises the same key from any of them (managed settings still win; claude.py
+  # stops when a managed source sets env, a URL, a proxy or an auth helper). Checked
+  # on 2.1.346: empty helpers are accepted by the settings schema and keep a user
+  # awsAuthRefresh / awsCredentialExport / apiKeyHelper from running.
+  neutralisedEnv = [
+    "CLAUDE_CODE_USE_VERTEX"
+    "CLAUDE_CODE_USE_FOUNDRY"
+    "CLAUDE_CODE_USE_MANTLE"
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS"
+    "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD"
+    "CLAUDE_CODE_USE_GATEWAY"
+    "AWS_ACCESS_KEY_ID"
+    "AWS_SECRET_ACCESS_KEY"
+    "AWS_SESSION_TOKEN"
+    "AWS_SECURITY_TOKEN"
+    "AWS_PROFILE"
+    "AWS_ENDPOINT_URL"
+    "AWS_ENDPOINT_URL_BEDROCK"
+    "AWS_ENDPOINT_URL_BEDROCK_RUNTIME"
+    "ANTHROPIC_BASE_URL"
+    "ANTHROPIC_BEDROCK_BASE_URL"
+    "ANTHROPIC_FOUNDRY_BASE_URL"
+    "ANTHROPIC_FOUNDRY_RESOURCE"
+    "ANTHROPIC_VERTEX_BASE_URL"
+    "ANTHROPIC_VERTEX_PROJECT_ID"
+    "CLOUD_ML_REGION"
+    "ANTHROPIC_FOUNDRY_API_KEY"
+    "ANTHROPIC_FOUNDRY_AUTH_TOKEN"
+    "ANTHROPIC_API_KEY"
+    "ANTHROPIC_AUTH_TOKEN"
+    "ANTHROPIC_AWS_API_KEY"
+    "ANTHROPIC_CUSTOM_HEADERS"
+    "CLAUDE_CODE_OAUTH_TOKEN"
+    "GOOGLE_APPLICATION_CREDENTIALS"
+  ];
+  authHelpers = [
+    "apiKeyHelper"
+    "awsAuthRefresh"
+    "awsCredentialExport"
+  ];
+  claudeEnv = {
+    CLAUDE_CODE_USE_BEDROCK = "1";
+    AWS_REGION = region;
+    AWS_DEFAULT_REGION = region;
+    AWS_CONFIG_FILE = toString emptyConfig;
+    AWS_SHARED_CREDENTIALS_FILE = toString emptyCredentials;
+    AWS_EC2_METADATA_DISABLED = "true";
+  }
+  // lib.mapAttrs' (name: lib.nameValuePair "ANTHROPIC_DEFAULT_${name}_MODEL") modelPins
+  // lib.mapAttrs' (name: lib.nameValuePair "ANTHROPIC_DEFAULT_${name}_MODEL_NAME") modelNames
+  // lib.genAttrs neutralisedEnv (_: "");
+  claudeSettings = {
+    model = "opus";
+    fallbackModel = [ "sonnet" ];
+    env = claudeEnv;
+  }
+  // lib.genAttrs authHelpers (_: "");
+  # The bearer only ever arrives through the launcher's process env; a settings
+  # entry, even an empty one, would override it.
+  credentialLike = name: builtins.match ".*(BEARER|TOKEN|SECRET|API_KEY|ACCESS_KEY).*" name != null;
+  overlayChecks =
+    lib.assertMsg (lib.all (name: claudeEnv.${name} or null == "") [
+      "AWS_PROFILE"
+      "AWS_ENDPOINT_URL"
+      "AWS_ENDPOINT_URL_BEDROCK"
+      "AWS_ENDPOINT_URL_BEDROCK_RUNTIME"
+      "ANTHROPIC_BASE_URL"
+      "ANTHROPIC_BEDROCK_BASE_URL"
+    ]) "bedrock overlay: endpoint and profile keys must be neutralised with empty values"
+    && lib.assertMsg (lib.all (name: claudeSettings.${name} or null == "") [
+      "apiKeyHelper"
+      "awsAuthRefresh"
+      "awsCredentialExport"
+    ]) "bedrock overlay: auth helpers must be neutralised with empty values"
+    && lib.assertMsg (lib.all (name: builtins.match ".*BEARER.*" name == null) (
+      lib.attrNames claudeEnv
+    )) "bedrock overlay: no bearer entry, not even an empty one"
+    && lib.assertMsg (lib.all (name: !(credentialLike name) || claudeEnv.${name} == "") (
+      lib.attrNames claudeEnv
+    )) "bedrock overlay: credential-like entries must be empty";
+  claudeOverlay = pkgs.writeText "claude-bedrock-settings.json" (builtins.toJSON claudeSettings);
   runtimeData = {
     home = config.home.homeDirectory;
     grok_home = "${config.xdg.configHome}/grok";
@@ -79,6 +129,8 @@ let
     grok_binary = "grok";
     claude_binary = "claude";
     claude_overlay = toString claudeOverlay;
+    claude_env = claudeEnv;
+    model_pins = modelPins;
     empty_aws_config = toString emptyConfig;
     empty_aws_credentials = toString emptyCredentials;
     false_binary = "/usr/bin/false";
@@ -108,6 +160,11 @@ let
         doppler_config
         api_host
         ;
+      # Candidate check before a write: one ListInferenceProfiles call, which every
+      # Bedrock policy grants on Resource "*", over pinned curl and CA bundle.
+      curl_binary = "${pkgs.curl}/bin/curl";
+      ca_bundle = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+      bedrock_probe_url = "https://bedrock.${region}.amazonaws.com/inference-profiles?maxResults=1";
     }
   );
   keyAdmin = pkgs.writeShellApplication {
@@ -167,6 +224,7 @@ let
     '';
   };
 in
+assert overlayChecks;
 {
   packages = [
     keyHelper

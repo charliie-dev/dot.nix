@@ -1,6 +1,12 @@
-"""USER-RUN Claude preflight and launch; importing this module reads no settings."""
+"""USER-RUN Claude preflight and launch; importing this module reads no settings.
 
-import hashlib
+Region, model pins and the overlay env come from runtime.json, which Nix writes from
+the same values as the --settings overlay (runtime.nix), so there is no second copy
+here to drift. The overlay neutralises routing, profile, endpoint and auth-helper keys
+from user, project and local settings; only managed settings outrank it, so those are
+the one settings source this launcher reads.
+"""
+
 import json
 import os
 import plistlib
@@ -19,47 +25,18 @@ SERVICE_TIERS = frozenset({"", "default", "priority", "flex", "reserved"})
 MAX_KEY_BYTES = 65536
 MAX_SETTINGS_BYTES = 8 * 1024 * 1024
 BOOTSTRAP_TIMEOUT = 20.0
-STORE_ROOT = Path("/nix/store")
 SCRIPT_PATH = Path(__file__).resolve()
-MODEL_PINS = {
-    "FABLE": "global.anthropic.claude-fable-5-2",
-    "OPUS": "global.anthropic.claude-opus-5-5",
-    "SONNET": "global.anthropic.claude-sonnet-5-5",
-    "HAIKU": "global.anthropic.claude-haiku-5-5",
-}
-FIXED_ENV = {
-    "CLAUDE_CODE_USE_BEDROCK": "1",
-    "AWS_REGION": "ap-northeast-1",
-    "AWS_DEFAULT_REGION": "ap-northeast-1",
-    **{f"ANTHROPIC_DEFAULT_{name}_MODEL": value for name, value in MODEL_PINS.items()},
-}
-NEUTRALIZABLE = {
-    "ANTHROPIC_API_KEY",
-    "ANTHROPIC_AUTH_TOKEN",
-    "ANTHROPIC_AWS_API_KEY",
-    "GOOGLE_APPLICATION_CREDENTIALS",
-    "ANTHROPIC_VERTEX_PROJECT_ID",
-    "CLOUD_ML_REGION",
-    "AWS_ACCESS_KEY_ID",
-    "AWS_SECRET_ACCESS_KEY",
-    "AWS_SESSION_TOKEN",
-    "AWS_SECURITY_TOKEN",
-    "ANTHROPIC_BASE_URL",
-    "ANTHROPIC_BEDROCK_BASE_URL",
-    "ANTHROPIC_CUSTOM_HEADERS",
-    "ANTHROPIC_FOUNDRY_API_KEY",
-    "ANTHROPIC_FOUNDRY_AUTH_TOKEN",
-    "ANTHROPIC_FOUNDRY_BASE_URL",
-    "ANTHROPIC_FOUNDRY_RESOURCE",
-    "ANTHROPIC_VERTEX_BASE_URL",
-    "CLAUDE_CODE_OAUTH_TOKEN",
-    "CLAUDE_CODE_USE_VERTEX",
-    "CLAUDE_CODE_USE_FOUNDRY",
-    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
-    "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
-    "CLAUDE_CODE_USE_MANTLE",
-    "CLAUDE_CODE_USE_GATEWAY",
-}
+PIN_NAMES = frozenset({"FABLE", "OPUS", "SONNET", "HAIKU"})
+RUNTIME_PATHS = (
+    "python",
+    "doppler_run",
+    "process_control",
+    "claude_overlay",
+    "claude_home",
+)
+MANAGED_DIR = Path("/Library/Application Support/ClaudeCode")
+MANAGED_PREFERENCES = Path("/Library/Managed Preferences")
+MANAGED_PLIST = "com.anthropic.claudecode.plist"
 AUTH_HELPERS = {
     "apiKeyHelper",
     "awsAuthRefresh",
@@ -160,12 +137,6 @@ STARTUP_ENV = {
     "GIT_DISCOVERY_ACROSS_FILESYSTEM",
 }
 STARTUP_PREFIXES = ("PYTHON", "DYLD_", "LD_", "BASH_FUNC_", "GIT_CONFIG_", "BUN_ENV_")
-EMPTY_AWS_KEYS = {
-    "AWS_ACCESS_KEY_ID",
-    "AWS_SECRET_ACCESS_KEY",
-    "AWS_SESSION_TOKEN",
-    "AWS_SECURITY_TOKEN",
-}
 CONFIG_FLAGS = {
     "--client-data-url",
     "--settings",
@@ -237,25 +208,20 @@ BOOTSTRAP_ENV = {
 } | TRANSPORT_ENV
 ERRORS = {
     "arguments": "caller settings, host/source overrides, or unsupported model arguments are not allowed",
-    "runtime": "rebuild the Home Manager launcher with its public store runtime and artifacts",
+    "runtime": "rebuild the Home Manager launcher; runtime.json is missing fields the launcher needs",
     "unsupported-client": "the configured Claude executable must resolve to an existing executable regular file",
     "unsupported-platform": "this launcher is reviewed for standalone macOS; use an approved entry on other platforms",
-    "settings-unreadable": "repair the indicated settings source's readability, regular-file type, or size, then retry",
-    "settings-format": "repair the indicated settings source as an unambiguous JSON object or JSON-compatible plist",
-    "persisted-bearer": "USER-RUN: remove the bearer key from the indicated settings env, including empty entries; keep it only in Doppler",
-    "skip-auth": "USER-RUN: unset Bedrock skip-auth, including empty entries, in the indicated source",
-    "auth-helper": "USER-RUN: remove credential helpers from the indicated source before using API-key-only mode",
+    "settings-unreadable": "the indicated managed settings source is unreadable, not a regular file, or too large",
+    "settings-format": "the indicated managed settings source is not an unambiguous JSON object or plist",
+    "managed-settings": "managed settings outrank the Bedrock overlay and set env, a URL, a proxy, or an auth helper; the personal bearer would follow them, so ask the administrator or use another provider",
+    "skip-auth": "USER-RUN: unset Bedrock skip-auth, including empty entries, in the shell environment",
+    "auth-helper": "USER-RUN: remove credential helpers from the shell environment",
     "host-source": "a host or dynamic managed source cannot be evaluated here; use its approved launcher, or have the administrator supply a reviewed static policy; do not bypass enforced policy",
-    "routing-conflict": "USER-RUN: reconcile provider, endpoint, credential-source, or environment overrides in the indicated source with the Bedrock overlay",
-    "model-conflict": "USER-RUN: reconcile model overrides in the indicated source with the pinned Bedrock models and Sonnet fallback",
     "service-tier": "USER-RUN: set ANTHROPIC_BEDROCK_SERVICE_TIER to default, priority, flex, reserved, or empty",
-    "overlay": "rebuild the nonsecret Bedrock overlay with the required pins, neutralizers, and display names",
-    "project-layout": "use the canonical checkout with ordinary .git metadata, or review this repository layout before enabling the launcher",
-    "settings-changed": "settings or the resolved client path changed during bootstrap; review the change and restart",
     "bootstrap-start": "Doppler bootstrap could not start; USER-RUN: check the fixed Home Manager runner",
     "bootstrap-failed": "Doppler bootstrap failed; USER-RUN: check the fixed profile and existing authentication in a separate shell",
     "bootstrap-timeout": "Doppler bootstrap timed out; no credential fallback was attempted",
-    "bootstrap-cleanup": "bootstrap cleanup encountered an error; USER-RUN: inspect owned child processes before retrying",
+    "bootstrap-cleanup": "a bootstrap descendant kept its pipes open after the group was killed; USER-RUN: inspect owned child processes before retrying",
     "bootstrap-output": "Doppler bootstrap returned unexpected output; no output was forwarded",
     "invalid-key": "Doppler did not deliver one bounded, nonempty printable bearer value",
     "emitter-boundary": "the fixed emitter received an unexpected credential environment",
@@ -272,28 +238,10 @@ class LaunchError(Exception):
         super().__init__(code)
 
 
-@dataclass(frozen=True)
-class Source:
-    label: str
-    path: Path
-    managed: bool = False
-    plist: bool = False
-
-
-@dataclass(frozen=True)
-class Layout:
-    cwd: Path
-    home: Path
-    managed_dir: Path
-    plists: tuple[Source, ...]
-    root: Path = Path("/")
-
-
 @dataclass
 class Prepared:
     binary: Path
     environment: dict[str, str]
-    snapshot: tuple[tuple[str, str], ...]
     report: dict[str, Any]
 
 
@@ -321,28 +269,22 @@ def invalid_constant(_value: str) -> NoReturn:
     raise ValueError
 
 
-def read_descriptor(fd: int, limit: int, source: str) -> bytes:
-    with os.fdopen(fd, "rb") as handle:
-        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+def read_optional(path: Path, source: str) -> bytes | None:
+    try:
+        # O_NONBLOCK: a FIFO in place of a settings file must not hang the launch.
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                fail("settings-unreadable", source)
+            data = handle.read(MAX_SETTINGS_BYTES + 1)
+    except FileNotFoundError:
+        if path.is_symlink():
             fail("settings-unreadable", source)
-        data = handle.read(limit + 1)
-    if len(data) > limit:
+        return None
+    except OSError:
+        fail("settings-unreadable", source)
+    if len(data) > MAX_SETTINGS_BYTES:
         fail("settings-unreadable", source)
     return data
-
-
-def read_bytes(
-    path: Path, source: str, optional: bool = False, limit: int = MAX_SETTINGS_BYTES
-) -> bytes | None:
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-        return read_descriptor(fd, limit, source)
-    except FileNotFoundError:
-        if optional and not path.is_symlink():
-            return None
-    except OSError:
-        pass
-    fail("settings-unreadable", source)
 
 
 def document(data: bytes, source: str, plist: bool = False) -> dict[str, Any]:
@@ -356,127 +298,79 @@ def document(data: bytes, source: str, plist: bool = False) -> dict[str, Any]:
                 parse_constant=invalid_constant,
             )
         )
-        # plutil rejects plist data/date values instead of turning them into settings.
-        json.dumps(value, allow_nan=False)
-    except (
-        ValueError,
-        TypeError,
-        UnicodeError,
-        OverflowError,
-        plistlib.InvalidFileException,
-    ):
+    except (ValueError, UnicodeError, plistlib.InvalidFileException):
         fail("settings-format", source)
     if not isinstance(value, dict):
         fail("settings-format", source)
     return value
 
 
-def store_file(value: Any, executable: bool = False) -> Path:
-    if not isinstance(value, str) or not value or "\x00" in value:
-        fail("runtime")
-    path = Path(value)
-    if (
-        not path.is_absolute()
-        or not path.is_relative_to(STORE_ROOT)
-        or ".." in path.parts
-    ):
-        fail("runtime")
-    try:
-        resolved = path.resolve(strict=True)
-        info = resolved.stat() if executable else path.lstat()
-    except OSError:
-        fail("runtime")
-    if not resolved.is_relative_to(STORE_ROOT):
-        fail("runtime")
-    if not stat.S_ISREG(info.st_mode) or (executable and not os.access(path, os.X_OK)):
-        fail("runtime")
-    return path
+def string_map(value: Any) -> bool:
+    return isinstance(value, dict) and all(
+        isinstance(k, str) and isinstance(v, str) for k, v in value.items()
+    )
 
 
 def load_runtime(path: str) -> dict[str, Any]:
-    location = store_file(path)
-    data = read_bytes(location, "runtime")
-    if data is None:
+    try:
+        runtime = document(read_optional(Path(path), "runtime") or b"", "runtime")
+    except LaunchError:
         fail("runtime")
-    runtime = document(data, "runtime")
-    for name in ("python", "doppler_run"):
-        store_file(runtime.get(name), executable=True)
-    for name in (
-        "claude_overlay",
-        "empty_aws_config",
-        "empty_aws_credentials",
-        "process_control",
-    ):
-        store_file(runtime.get(name))
-    home = runtime.get("claude_home")
-    if (
-        not isinstance(home, str)
-        or not home
-        or "\x00" in home
-        or not Path(home).is_absolute()
-    ):
+    for name in RUNTIME_PATHS:
+        value = runtime.get(name)
+        if not isinstance(value, str) or not value.startswith("/") or "\x00" in value:
+            fail("runtime")
+    env, pins = runtime.get("claude_env"), runtime.get("model_pins")
+    if not string_map(env) or KEY_NAME in env or "AWS_REGION" not in env:
         fail("runtime")
-    binary = runtime.get("claude_binary", "claude")
+    if not string_map(pins) or set(pins) != PIN_NAMES:
+        fail("runtime")
+    binary = runtime.setdefault("claude_binary", "claude")
     if not isinstance(binary, str) or not binary or "\x00" in binary:
         fail("runtime")
-    runtime["claude_binary"] = binary
     return runtime
 
 
-def fixed_environment(runtime: dict[str, Any]) -> dict[str, str]:
-    return {
-        **FIXED_ENV,
-        "CLAUDE_CONFIG_DIR": runtime["claude_home"],
-        "AWS_CONFIG_FILE": runtime["empty_aws_config"],
-        "AWS_SHARED_CREDENTIALS_FILE": runtime["empty_aws_credentials"],
-        "AWS_EC2_METADATA_DISABLED": "true",
-    }
+def account() -> tuple[str, Path]:
+    if sys.platform != "darwin":
+        fail("unsupported-platform")
+    user = pwd.getpwuid(os.getuid())
+    return user.pw_name, Path(user.pw_dir)
 
 
-def settings_env(doc: dict[str, Any], source: str) -> dict[str, str]:
-    env = doc.get("env", {})
-    if not isinstance(env, dict) or any(
-        not isinstance(k, str) or not isinstance(v, str) for k, v in env.items()
-    ):
-        fail("settings-format", source)
-    return env
-
-
-def validate_overlay(runtime: dict[str, Any]) -> dict[str, str]:
-    for name in ("empty_aws_config", "empty_aws_credentials"):
-        if read_bytes(store_file(runtime[name]), "runtime", limit=0) != b"":
-            fail("runtime")
-    raw = read_bytes(store_file(runtime["claude_overlay"]), "overlay")
-    overlay = document(raw if raw is not None else b"", "overlay")
-    if (
-        set(overlay) != {"env", "model", "fallbackModel"}
-        or overlay["model"] != "opus"
-        or overlay["fallbackModel"] != ["sonnet"]
-    ):
-        fail("overlay", "overlay")
-    env = settings_env(overlay, "overlay")
-    if any(env.get(key) != value for key, value in FIXED_ENV.items()):
-        fail("overlay", "overlay")
-    for key in (
-        "CLAUDE_CODE_USE_VERTEX",
-        "CLAUDE_CODE_USE_FOUNDRY",
-        "ANTHROPIC_FOUNDRY_API_KEY",
-    ):
-        if env.get(key) != "":
-            fail("overlay", "overlay")
-    names = {f"ANTHROPIC_DEFAULT_{name}_MODEL_NAME" for name in MODEL_PINS}
-    if any(not env.get(key) or "bedrock" not in env[key].casefold() for key in names):
-        fail("overlay", "overlay")
-    expected = fixed_environment(runtime)
-    for key, value in env.items():
-        valid = (
-            key in names
-            or (key in expected and value == expected[key])
-            or (key in NEUTRALIZABLE and value == "")
+def managed_sources(user: str) -> list[tuple[Path, bool]]:
+    try:
+        dropins = sorted(
+            path
+            for path in (MANAGED_DIR / "managed-settings.d").iterdir()
+            if path.suffix == ".json" and not path.name.startswith(".")
         )
-        if not valid:
-            fail("overlay", "overlay")
-    return env
+    except FileNotFoundError:
+        dropins = []
+    except OSError:
+        fail("settings-unreadable", "managed-dropin")
+    return [
+        (MANAGED_DIR / "managed-settings.json", False),
+        *((path, False) for path in dropins),
+        (MANAGED_PREFERENCES / user / MANAGED_PLIST, True),
+        (MANAGED_PREFERENCES / MANAGED_PLIST, True),
+    ]
+
+
+def check_managed(user: str) -> list[str]:
+    # Managed settings outrank --settings, so a future MDM-pushed gateway, proxy or
+    # helper would silently receive the personal bearer; stop instead.
+    checked = []
+    for path, plist in managed_sources(user):
+        raw = read_optional(path, path.name)
+        if raw is None:
+            continue
+        doc = document(raw, path.name, plist)
+        routed = any("url" in key.lower() or "proxy" in key.lower() for key in doc)
+        if doc.get("env") or routed or AUTH_HELPERS.intersection(doc):
+            fail("managed-settings", path.name)
+        checked.append(path.name)
+    return checked
 
 
 def is_host_env(key: str) -> bool:
@@ -501,7 +395,7 @@ def validate_ambient(env: dict[str, str]) -> None:
 
 
 def sanitize_environment(
-    env: dict[str, str], runtime: dict[str, Any], overlay: dict[str, str], home: Path
+    env: dict[str, str], runtime: dict[str, Any], home: Path
 ) -> dict[str, str]:
     remove = (
         STARTUP_ENV
@@ -520,174 +414,10 @@ def sanitize_environment(
     if SERVICE_TIER_KEY in env:
         validate_service_tier(env[SERVICE_TIER_KEY], "environment")
         clean[SERVICE_TIER_KEY] = env[SERVICE_TIER_KEY]
-    clean.update(overlay)
-    clean.update(fixed_environment(runtime))
+    clean.update(runtime["claude_env"])
+    clean["CLAUDE_CONFIG_DIR"] = runtime["claude_home"]
     clean["HOME"] = str(home)
     return clean
-
-
-def validate_env_entry(
-    key: str, value: str, overlay: dict[str, str], fixed: dict[str, str], source: Source
-) -> None:
-    upper = key.upper()
-    if upper == KEY_NAME:
-        fail("persisted-bearer", source.label)
-    if upper in SKIP_AUTH:
-        fail("skip-auth", source.label)
-    if is_host_env(upper):
-        fail("host-source", source.label)
-    if upper in FORBIDDEN_MODELS:
-        fail("model-conflict", source.label)
-    if key in AUTH_HELPERS:
-        fail("auth-helper", source.label)
-    if key == SERVICE_TIER_KEY:
-        validate_service_tier(value, source.label)
-        return
-    expected = {**overlay, **fixed}
-    if key in expected and (
-        not source.managed and key in overlay or value == expected[key]
-    ):
-        return
-    if key in EMPTY_AWS_KEYS and value == "":
-        return
-    routing = upper.startswith(
-        AUTH_PREFIXES + STARTUP_PREFIXES
-    ) or upper in OTHER_AUTH | STARTUP_ENV | set(expected)
-    if routing or upper == "CLAUDE_CONFIG_DIR":
-        fail("routing-conflict", source.label)
-
-
-def validate_settings(
-    doc: dict[str, Any], source: Source, overlay: dict[str, str], fixed: dict[str, str]
-) -> None:
-    if AUTH_HELPERS.intersection(doc):
-        fail("auth-helper", source.label)
-    dynamic = {
-        "policyHelper",
-        "policyHelpers",
-        "forceRemoteSettingsRefresh",
-        "forceLoginMethod",
-        "forceLoginOrgUUID",
-        "forceLoginGatewayUrl",
-    }
-    if dynamic.intersection(doc):
-        fail("host-source", source.label)
-    if source.managed and {"availableModelsMatch", "deniedModels"}.intersection(doc):
-        fail("model-conflict", source.label)
-    if {
-        "modelOverrides",
-        "modelPicker",
-        "availableModels",
-        "enforceAvailableModels",
-    }.intersection(doc):
-        fail("model-conflict", source.label)
-    if source.managed and any(
-        key in doc and doc[key] != value
-        for key, value in {"model": "opus", "fallbackModel": ["sonnet"]}.items()
-    ):
-        fail("model-conflict", source.label)
-    for key, value in settings_env(doc, source.label).items():
-        validate_env_entry(key, value, overlay, fixed, source)
-
-
-def host_layout() -> Layout:
-    if sys.platform != "darwin":
-        fail("unsupported-platform")
-    user = pwd.getpwuid(os.getuid())
-    base = Path("/Library/Managed Preferences")
-    name = "com.anthropic.claudecode.plist"
-    return Layout(
-        Path.cwd().resolve(),
-        Path(user.pw_dir),
-        Path("/Library/Application Support/ClaudeCode"),
-        (
-            Source("managed-plist-user", base / user.pw_name / name, True, True),
-            Source("managed-plist-device", base / name, True, True),
-        ),
-    )
-
-
-def ancestors(path: Path, root: Path) -> list[Path]:
-    resolved = path.resolve()
-    if not resolved.is_relative_to(root):
-        fail("project-layout", "project")
-    return [
-        resolved,
-        *[parent for parent in resolved.parents if parent.is_relative_to(root)],
-    ]
-
-
-def git_common_root(directory: Path) -> Path | None:
-    marker = directory / ".git"
-    if marker.is_dir() or not os.path.lexists(marker):
-        return None
-    raw = read_bytes(marker, "project", limit=4096)
-    try:
-        text = (raw or b"").decode("utf-8").strip()
-        if not text.startswith("gitdir: ") or "\n" in text:
-            fail("project-layout", "project")
-        gitdir = (directory / text[8:]).resolve()
-        common = read_bytes(gitdir / "commondir", "project", optional=True, limit=4096)
-        target = (
-            (gitdir / common.decode("utf-8").strip()).resolve()
-            if common is not None
-            else gitdir
-        )
-    except (UnicodeError, ValueError):
-        fail("project-layout", "project")
-    if target.name != ".git":
-        fail("project-layout", "project")
-    return target.parent
-
-
-def project_sources(layout: Layout) -> list[Source]:
-    directories = ancestors(layout.cwd, layout.root)
-    extra: list[Path] = []
-    for directory in directories:
-        common = git_common_root(directory)
-        if common is not None:
-            extra.extend(ancestors(common, layout.root))
-    result: list[Source] = []
-    for directory in dict.fromkeys(directories + extra):
-        result.extend(
-            (
-                Source("project", directory / ".claude/settings.json"),
-                Source("local", directory / ".claude/settings.local.json"),
-            )
-        )
-    return result
-
-
-def managed_dropins(directory: Path) -> list[Source]:
-    try:
-        entries = sorted(directory.iterdir())
-    except FileNotFoundError:
-        if directory.is_symlink():
-            fail("settings-unreadable", "managed-dropin")
-        return []
-    except OSError:
-        fail("settings-unreadable", "managed-dropin")
-    if len(entries) > 512:
-        fail("settings-unreadable", "managed-dropin")
-    return [
-        Source("managed-dropin", path, True)
-        for path in entries
-        if path.name.endswith(".json") and not path.name.startswith(".")
-    ]
-
-
-def discover_sources(runtime: dict[str, Any], layout: Layout) -> list[Source]:
-    home = Path(runtime["claude_home"])
-    return [
-        Source("user", home / "settings.json"),
-        Source("legacy-global", home / ".config.json"),
-        Source("legacy-global", home / ".claude.json"),
-        *project_sources(layout),
-        *layout.plists,
-        Source("managed-json", layout.managed_dir / "managed-settings.json", True),
-        *managed_dropins(layout.managed_dir / "managed-settings.d"),
-        Source("server-managed", home / "remote-settings.json", True),
-    ]
 
 
 def resolve_client(runtime: dict[str, Any], env: dict[str, str]) -> Path:
@@ -705,7 +435,9 @@ def resolve_client(runtime: dict[str, Any], env: dict[str, str]) -> Path:
     return path
 
 
-def validate_arguments(arguments: list[str]) -> tuple[str, list[str]]:
+def validate_arguments(
+    arguments: list[str], pins: dict[str, str]
+) -> tuple[str, list[str]]:
     model = "opus"
     fallback = ["sonnet"]
     seen: set[str] = set()
@@ -718,7 +450,7 @@ def validate_arguments(arguments: list[str]) -> tuple[str, list[str]]:
         "opus[1m]",
         "sonnet",
         "haiku",
-        *MODEL_PINS.values(),
+        *pins.values(),
     }
     index = 0
     while index < len(arguments):
@@ -738,7 +470,7 @@ def validate_arguments(arguments: list[str]) -> tuple[str, list[str]]:
             if separator
             else (arguments[index + 1] if index + 1 < len(arguments) else "")
         )
-        permitted = allowed if flag == "--model" else {"sonnet", MODEL_PINS["SONNET"]}
+        permitted = allowed if flag == "--model" else {"sonnet", pins["SONNET"]}
         if flag in seen or value not in permitted:
             fail("arguments", "arguments")
         seen.add(flag)
@@ -749,43 +481,26 @@ def validate_arguments(arguments: list[str]) -> tuple[str, list[str]]:
 
 
 def preflight(
-    runtime: dict[str, Any],
-    arguments: list[str],
-    ambient: dict[str, str],
-    layout: Layout,
+    runtime: dict[str, Any], arguments: list[str], ambient: dict[str, str]
 ) -> Prepared:
-    model, fallback = validate_arguments(arguments)
+    model, fallback = validate_arguments(arguments, runtime["model_pins"])
     validate_ambient(ambient)
-    overlay = validate_overlay(runtime)
-    clean = sanitize_environment(ambient, runtime, overlay, layout.home)
+    user, home = account()
+    checked = check_managed(user)
+    clean = sanitize_environment(ambient, runtime, home)
     binary = resolve_client(runtime, clean)
-    snapshot = [("client", str(binary))]
-    labels: list[str] = []
-    for source in discover_sources(runtime, layout):
-        raw = read_bytes(source.path, source.label, optional=True)
-        if raw is None:
-            continue
-        validate_settings(
-            document(raw, source.label, source.plist),
-            source,
-            overlay,
-            fixed_environment(runtime),
-        )
-        snapshot.append((str(source.path), hashlib.sha256(raw).hexdigest()))
-        labels.append(source.label)
     report = {
         "status": "ok",
-        "checked_sources": sorted(set(labels)),
-        "persisted_bearer_present": False,
-        "credential_helpers_present": False,
-        "region": FIXED_ENV["AWS_REGION"],
+        "managed_sources": checked,
+        "auth_helpers": "neutralised-by-overlay",
+        "region": runtime["claude_env"]["AWS_REGION"],
         "model": model,
         "fallbackModel": fallback,
-        "model_pins": MODEL_PINS,
+        "model_pins": runtime["model_pins"],
         "scope": "trusted-host-startup-check-not-request-binding",
         "proxy_tls_requires_user_trust": True,
     }
-    return Prepared(binary, clean, tuple(snapshot), report)
+    return Prepared(binary, clean, report)
 
 
 def validate_key(value: str) -> str:
@@ -854,18 +569,11 @@ def read_key(runtime: dict[str, Any], clean: dict[str, str]) -> str:
         fail("invalid-key")
 
 
-def launch(
-    runtime: dict[str, Any],
-    arguments: list[str],
-    ambient: dict[str, str],
-    layout: Layout,
-) -> None:
-    prepared = preflight(runtime, arguments, ambient, layout)
+def launch(runtime: dict[str, Any], arguments: list[str], ambient: dict[str, str]):
+    # Claude reads its settings after exec, so a second check here could not close
+    # that window; the overlay and the managed-settings stop are what hold.
+    prepared = preflight(runtime, arguments, ambient)
     key = read_key(runtime, prepared.environment)
-    checked = preflight(runtime, arguments, ambient, layout)
-    if prepared.snapshot != checked.snapshot:
-        fail("settings-changed")
-    final = prepared.environment | {KEY_NAME: key}
     command = [
         str(prepared.binary),
         "--settings",
@@ -873,7 +581,7 @@ def launch(
         *arguments,
     ]
     try:
-        os.execve(prepared.binary, command, final)
+        os.execve(prepared.binary, command, prepared.environment | {KEY_NAME: key})
     except OSError:
         fail("client-exec")
 
@@ -887,16 +595,11 @@ def main(arguments: list[str] | None = None) -> int:
         if not args or args[0].startswith("-"):
             fail("arguments", "arguments")
         runtime = load_runtime(args[0])
-        layout = host_layout()
         if args[1:] == ["--bedrock-preflight"]:
-            print(
-                json.dumps(
-                    preflight(runtime, [], dict(os.environ), layout).report,
-                    sort_keys=True,
-                )
-            )
+            report = preflight(runtime, [], dict(os.environ)).report
+            print(json.dumps(report, sort_keys=True))
             return 0
-        launch(runtime, args[1:], dict(os.environ), layout)
+        launch(runtime, args[1:], dict(os.environ))
         return 0
     except LaunchError as error:
         print(
