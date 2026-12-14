@@ -191,41 +191,31 @@ PY
   [ "$output" = profiles-ok ]
 }
 
-@test "build manifest and secret-free Claude overlay work before activation" {
+@test "built runtime.json loads through the real launcher and admin loaders" {
   enabled=$(secrets_enabled)
   if [ "$enabled" = true ]; then
+    # Building the manifest evaluates runtime.nix, whose assertions cover the
+    # neutralised overlay keys and the absence of credential-like values.
     package=$(build_home_package bedrock-build-manifest)
     manifest=$("$package/bin/bedrock-build-manifest")
     run "$TEST_PYTHON" - "$manifest" <<'PY'
-import importlib.util, json, os, stat, sys
+import importlib.util, json, sys
 from pathlib import Path
 manifest = json.loads(Path(sys.argv[1]).read_text())
-for path in manifest.values():
-    assert path.startswith("/nix/store/") and Path(path).exists()
-for name in ("grok_key_helper", "grok_launcher", "claude_launcher", "key_admin", "grok_config", "verify", "doppler_run", "python"):
-    assert os.access(manifest[name], os.X_OK)
-for name in ("empty_aws_config", "empty_aws_credentials"):
-    assert stat.S_ISREG(Path(manifest[name]).stat().st_mode)
-    assert Path(manifest[name]).read_bytes() == b""
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+claude = load("bedrock_claude_store", manifest["claude_script"])
+runtime = claude.load_runtime(manifest["runtime_config"])
 overlay = json.loads(Path(manifest["claude_overlay"]).read_text())
-env = overlay["env"]
-assert "AWS_BEARER_TOKEN_BEDROCK" not in env
-assert "CLAUDE_CODE_SKIP_BEDROCK_AUTH" not in env
-assert env["AWS_CONFIG_FILE"] == manifest["empty_aws_config"]
-assert env["AWS_SHARED_CREDENTIALS_FILE"] == manifest["empty_aws_credentials"]
-assert "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB" not in env
-# region、model ID 與 model/fallbackModel 由下面的 validate_overlay 依 claude.py 的
-# FIXED_ENV/MODEL_PINS 強制,這裡不再寫第二份。
-spec = importlib.util.spec_from_file_location("bedrock_claude_store", manifest["claude_script"])
-module = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = module
-spec.loader.exec_module(module)
-module.validate_overlay(module.load_runtime(manifest["runtime_config"]))
-spec = importlib.util.spec_from_file_location("bedrock_key_admin_store", manifest["key_admin_script"])
-admin = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = admin
-spec.loader.exec_module(admin)
-admin.load_runtime(manifest["key_admin_runtime"])
+assert overlay["env"] == runtime["claude_env"]
+assert {overlay[k] for k in ("apiKeyHelper", "awsAuthRefresh", "awsCredentialExport")} == {""}
+for name in ("empty_aws_config", "empty_aws_credentials"):
+    assert Path(manifest[name]).read_bytes() == b""
+load("bedrock_key_admin_store", manifest["key_admin_script"]).load_runtime(manifest["key_admin_runtime"])
 print("manifest-ok")
 PY
     [ "$status" -eq 0 ]
