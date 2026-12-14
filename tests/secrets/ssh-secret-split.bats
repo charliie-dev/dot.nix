@@ -32,7 +32,7 @@ setup_file() {
           signingKey = cfg.programs.git.signing.key or null;
           allowedSigners = cfg.programs.git.settings.gpg.ssh.allowedSignersFile or null;
           zshHostPreview = builtins.length (builtins.split \"host_configuration\" cfg.programs.zsh.initContent) > 1;
-          authorizedEnabled = builtins.length (builtins.split \"--enabled\" activation.authorizedKeys.data) > 1;
+          authorizedEnabled = builtins.length (builtins.split \"manage-authorized-keys\" activation.authorizedKeys.data) > 1;
           sopsSyncActive = activation.sops-nix-sync.data != \"\";
           sopsService = cfg.systemd.user.services ? sops-nix;
           sopsAgent = cfg.launchd.agents ? sops-nix-sync;
