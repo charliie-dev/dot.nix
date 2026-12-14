@@ -63,10 +63,14 @@ in
       PASSWORD_STORE_DIR = passwordStoreDir;
     };
 
-    activation.dockerCredentials = lib.hm.dag.entryAfter [ "authorizedKeys" ] ''
-      if [ -z "''${DRY_RUN_CMD:-}" ]; then
-        ${bootstrapProgram}/bin/home-manager-docker-credentials ${lib.escapeShellArgs managerArgs}
-      fi
-    '';
+    # Late, so that a refusal here (inline credentials, a conflicting helper, an unusable pass
+    # key) does not also hold back the package profile or the onFilesChange hooks.
+    activation.dockerCredentials =
+      lib.hm.dag.entryAfter [ "authorizedKeys" "installPackages" "onFilesChange" ]
+        ''
+          if [ -z "''${DRY_RUN_CMD:-}" ]; then
+            ${bootstrapProgram}/bin/home-manager-docker-credentials ${lib.escapeShellArgs managerArgs}
+          fi
+        '';
   };
 }
