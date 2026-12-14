@@ -1,14 +1,18 @@
 { lib }:
-_final: prev:
+final: prev:
 let
+  # From final, not prev: nixpkgs applies its stdenv overrides after user overlays, so prev.coreutils
+  # (also gawk, gnutar, gzip) is a rebuild against the final stdenv that the binary cache does not
+  # carry. final.* is the bootstrap-stage build the cache has. Building them took ~15 minutes on a
+  # cold macOS runner.
   runtimeInputs = [
-    prev.coreutils
-    prev.curl
-    prev.gawk
-    prev.gnutar
-    prev.gzip
-    prev.jq
-    prev.util-linux
+    final.coreutils
+    final.curl
+    final.gawk
+    final.gnutar
+    final.gzip
+    final.jq
+    final.util-linux
   ];
 
   mkRuntimeStub =
