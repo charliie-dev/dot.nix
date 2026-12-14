@@ -28,26 +28,11 @@ configured_xdg_cache_home() {
     DOPPLER_PROJECT=dot-nix \
     DOPPLER_CONFIG=dev_personal \
     DOPPLER_ENVIRONMENT=dev \
-    AZURE_OPENAI_API_KEY=SYNTHETIC_PROFILE_VALUE \
-    "$runner/bin/doppler-run" --internal-launch azure-grok -- /bin/sh -c \
-    'test "$AZURE_OPENAI_API_KEY" = SYNTHETIC_PROFILE_VALUE && test -z "${DOPPLER_TOKEN+x}" && test "$DOPPLER_CONFIG_DIR" = "'"$isolated"'" && test -z "${DOPPLER_PROJECT+x}" && test -z "${DOPPLER_CONFIG+x}" && test -z "${DOPPLER_ENVIRONMENT+x}"'
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]
-}
-
-@test "target environment carries no caller-supplied DOPPLER_ override" {
-  runner="$(build_home_package doppler-run)"
-  isolated="$(configured_xdg_cache_home)/doppler-run"
-  run env -i HOME="$HOME" PATH=/usr/bin:/bin \
-    DOPPLER_TOKEN=SYNTHETIC_BOOTSTRAP_TOKEN \
-    DOPPLER_PROJECT=dot-nix \
-    DOPPLER_CONFIG=dev_personal \
-    DOPPLER_ENVIRONMENT=dev \
     DOPPLER_API_HOST=http://127.0.0.1:1 \
     DOPPLER_NO_VERIFY_TLS=true \
     AZURE_OPENAI_API_KEY=SYNTHETIC_PROFILE_VALUE \
     "$runner/bin/doppler-run" --internal-launch azure-grok -- /bin/sh -c \
-    'test -z "${DOPPLER_API_HOST+x}" && test -z "${DOPPLER_NO_VERIFY_TLS+x}" && test "$DOPPLER_CONFIG_DIR" = "'"$isolated"'"'
+    'test "$AZURE_OPENAI_API_KEY" = SYNTHETIC_PROFILE_VALUE && test -z "${DOPPLER_TOKEN+x}" && test "$DOPPLER_CONFIG_DIR" = "'"$isolated"'" && test -z "${DOPPLER_PROJECT+x}" && test -z "${DOPPLER_CONFIG+x}" && test -z "${DOPPLER_ENVIRONMENT+x}" && test -z "${DOPPLER_API_HOST+x}" && test -z "${DOPPLER_NO_VERIFY_TLS+x}"'
   [ "$status" -eq 0 ]
   [ -z "$output" ]
 }
