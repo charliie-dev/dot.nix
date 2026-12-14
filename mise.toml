@@ -34,7 +34,7 @@ run = [
 ]
 
 # ==============================================================================
-#  CI — run the same gates as .github/workflows/ci.yml before pushing
+#  CI — run the same gates as .github/workflows/ci.yml and full.yml before pushing
 # ==============================================================================
 # `mise run ci` mirrors CI: formatting, host eval, rendered mise config schema,
 # offline contracts, then every other Bats suite. Host evaluation and test
