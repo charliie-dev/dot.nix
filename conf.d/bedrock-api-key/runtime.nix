@@ -104,9 +104,11 @@ let
       "ANTHROPIC_BASE_URL"
       "ANTHROPIC_BEDROCK_BASE_URL"
     ]) "bedrock overlay: endpoint and profile keys must be neutralised with empty values"
-    && lib.assertMsg (lib.all (
-      name: claudeSettings.${name} or null == ""
-    ) authHelpers) "bedrock overlay: auth helpers must be neutralised with empty values"
+    && lib.assertMsg (lib.all (name: claudeSettings.${name} or null == "") [
+      "apiKeyHelper"
+      "awsAuthRefresh"
+      "awsCredentialExport"
+    ]) "bedrock overlay: auth helpers must be neutralised with empty values"
     && lib.assertMsg (lib.all (name: builtins.match ".*BEARER.*" name == null) (
       lib.attrNames claudeEnv
     )) "bedrock overlay: no bearer entry, not even an empty one"
