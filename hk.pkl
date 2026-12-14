@@ -31,7 +31,7 @@ hooks {
       ["conventional-commit"] = Builtins.check_conventional_commit
     }
   }
-  // ci:bedrock-api-key is left to CI: its offline contracts take minutes.
+  // ci:bedrock-api-key runs only in `mise run ci`: its offline contracts take minutes.
   ["pre-push"] {
     steps {
       ["ci-eval"] {

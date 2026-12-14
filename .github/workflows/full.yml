@@ -117,7 +117,7 @@ jobs:
           fi
           exit "$failed"
 
-  bedrock-contracts:
+  bats:
     strategy:
       fail-fast: false
       matrix:
@@ -152,16 +152,9 @@ jobs:
             extra-substituters = https://catppuccin.cachix.org
             extra-trusted-public-keys = catppuccin.cachix.org-1:noG/4HkbhJb+lUAdKrph6LaozJvAeEEZj4N732IysmU=
 
-      - name: Run offline Bedrock and Doppler contracts
-        env:
-          HM_CONFIG: ${{ matrix.host }}
-        run: >-
-          nix shell --inputs-from . nixpkgs#mise nixpkgs#python3 nixpkgs#jq nixpkgs#zsh
-          -c mise run ci:bedrock-api-key
-
-      # Everything else under tests/: hook gates, pr-review scripts, rendered config. Before this
-      # step only the two suites above ran anywhere automatically.
-      - name: Run all other Bats suites
+      # Every suite under tests/ except the Bedrock and Doppler contracts, which run only in
+      # `mise run ci` (ci:bedrock-api-key).
+      - name: Run Bats suites
         env:
           HM_CONFIG: ${{ matrix.host }}
         run: >-
