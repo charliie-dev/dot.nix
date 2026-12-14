@@ -158,6 +158,11 @@ let
         doppler_config
         api_host
         ;
+      # Candidate check before a write: one ListInferenceProfiles call, which every
+      # Bedrock policy grants on Resource "*", over pinned curl and CA bundle.
+      curl_binary = "${pkgs.curl}/bin/curl";
+      ca_bundle = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+      bedrock_probe_url = "https://bedrock.${region}.amazonaws.com/inference-profiles?maxResults=1";
     }
   );
   keyAdmin = pkgs.writeShellApplication {
