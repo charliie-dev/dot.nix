@@ -113,17 +113,6 @@ lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
       config = {
         # launchd inherits a minimal PATH; nh shells out to `nix --version`.
         EnvironmentVariables.PATH = "/nix/var/nix/profiles/default/bin:${config.home.profileDirectory}/bin";
-        # Upstream HM passes extraArgs as one list element, which HM then shell-quotes
-        # into a single token and clap errors out. mkForce (listOf merges by
-        # concatenation, so a plain definition would append) with the args split.
-        ProgramArguments = lib.mkForce (
-          [
-            "${pkgs.nh}/bin/nh"
-            "clean"
-            "user"
-          ]
-          ++ lib.splitString " " config.programs.nh.clean.extraArgs
-        );
       };
     };
   }
