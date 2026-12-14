@@ -112,25 +112,33 @@
       (( ''${#anames} )) && _wanted aliases expl 'shell-alias' compadd -ld adisp -a anames
     '';
 
+    # Three states: 0 truthy, 1 falsy, 2 unrecognised (with a message). Claude Code
+    # trims with JavaScript trim(), which also strips NBSP, BOM and other Unicode
+    # spaces; zsh trims ASCII whitespace only, and anything it cannot classify is
+    # refused rather than read as false, which would let `claude` fall through to
+    # plain `command claude` with ambient AWS credentials while Claude Code itself
+    # still reads the value as true.
     _cct_enabled = ''
       setopt localoptions extendedglob
-      local value="''${1:-}"
-      # UTF-8 byte escapes match JavaScript trim() even in the C locale.
-      local edge_space=$'(\t|\n|\v|\f|\r| |\xc2\xa0|\xe1\x9a\x80|\xe2\x80\x80|\xe2\x80\x81|\xe2\x80\x82|\xe2\x80\x83|\xe2\x80\x84|\xe2\x80\x85|\xe2\x80\x86|\xe2\x80\x87|\xe2\x80\x88|\xe2\x80\x89|\xe2\x80\x8a|\xe2\x80\xa8|\xe2\x80\xa9|\xe2\x80\xaf|\xe2\x81\x9f|\xe3\x80\x80|\xef\xbb\xbf)#'
-      value="''${value##''${~edge_space}}"
-      value="''${value%%''${~edge_space}}"
+      local value="''${1:-}" space=$' \t\n\v\f\r'
+      value="''${value##[$space]##}"
+      value="''${value%%[$space]##}"
       case "''${value:l}" in
         1|true|yes|on) return 0 ;;
-        *) return 1 ;;
+        ""|0|false|no|off) return 1 ;;
+        *)
+          print -u2 -- "claude: ''${2:-value} is neither 1/true/yes/on nor empty/0/false/no/off; unset or fix it"
+          return 2
+          ;;
       esac
     '';
 
     _cct_current = ''
-      if _cct_enabled "''${CLAUDE_CODE_USE_VERTEX:-}"; then
+      if _cct_enabled "''${CLAUDE_CODE_USE_VERTEX:-}" CLAUDE_CODE_USE_VERTEX; then
         echo "vertex"
-      elif _cct_enabled "''${CLAUDE_CODE_USE_BEDROCK:-}"; then
+      elif _cct_enabled "''${CLAUDE_CODE_USE_BEDROCK:-}" CLAUDE_CODE_USE_BEDROCK; then
         echo "bedrock"
-      elif _cct_enabled "''${CLAUDE_CODE_USE_FOUNDRY:-}"; then
+      elif _cct_enabled "''${CLAUDE_CODE_USE_FOUNDRY:-}" CLAUDE_CODE_USE_FOUNDRY; then
         echo "azure"
       else
         echo "team"
@@ -190,10 +198,15 @@
     # positional prompt.
     claude = ''
       ${lib.optionalString enableSecrets ''
-        if _cct_enabled "''${CLAUDE_CODE_USE_BEDROCK:-}"; then
-          command claude-bedrock --allowedTools=Grep,Glob "$@"
-          return $?
-        fi
+        local bedrock=0
+        _cct_enabled "''${CLAUDE_CODE_USE_BEDROCK:-}" CLAUDE_CODE_USE_BEDROCK || bedrock=$?
+        case $bedrock in
+          0)
+            command claude-bedrock --allowedTools=Grep,Glob "$@"
+            return $?
+            ;;
+          2) return 2 ;;
+        esac
       ''}
       command claude --allowedTools=Grep,Glob "$@"
     '';
@@ -201,14 +214,31 @@
     # skipDangerousModePermissionPrompt suppresses the workspace-trust dialog,
     # and Claude Code silently disables statusline + hooks in untrusted
     # workspaces (anthropics/claude-code#34608). Mark $PWD trusted up front —
-    # the same write the dialog would have made.
+    # the same write the dialog would have made — but only when the folder brings
+    # no project config: trust lets a repo's hooks, env and MCP servers run with
+    # the Bedrock bearer in their env. Claude Code 2.1.346 reads
+    # .claude/settings{,.local}.json from the launch folder only (not the git
+    # toplevel) and .mcp.json from the launch folder and every ancestor.
     cc = ''
       local cfg="''${CLAUDE_CONFIG_DIR:-$HOME/.config/claude}/.claude.json"
+      local dir=$PWD found= candidate
+      for candidate in "$PWD/.claude/settings.json" "$PWD/.claude/settings.local.json"; do
+        [[ -e "$candidate" || -L "$candidate" ]] && { found=$candidate; break; }
+      done
+      while [[ -z "$found" ]]; do
+        [[ -e "$dir/.mcp.json" || -L "$dir/.mcp.json" ]] && found="$dir/.mcp.json"
+        [[ "$dir" == / ]] && break
+        dir=''${dir:h}
+      done
       if [[ -f "$cfg" ]] && ! jq -e --arg p "$PWD" \
           '.projects[$p].hasTrustDialogAccepted == true' "$cfg" >/dev/null 2>&1; then
-        jq --arg p "$PWD" \
-          '.projects[$p] = ((.projects[$p] // {}) + {hasTrustDialogAccepted: true})' \
-          "$cfg" > "$cfg.tmp" && command mv "$cfg.tmp" "$cfg" || command rm -f "$cfg.tmp"
+        if [[ -n "$found" ]]; then
+          print -u2 -- "cc: not pre-trusting $PWD because $found exists; answer Claude's trust dialog"
+        else
+          jq --arg p "$PWD" \
+            '.projects[$p] = ((.projects[$p] // {}) + {hasTrustDialogAccepted: true})' \
+            "$cfg" > "$cfg.tmp" && command mv "$cfg.tmp" "$cfg" || command rm -f "$cfg.tmp"
+        fi
       fi
       claude "$@"
     '';

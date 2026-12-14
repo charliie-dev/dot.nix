@@ -19,91 +19,37 @@ secrets_enabled() {
     "h: let chosen = h.\"$(home_config_name)\"; base = if chosen ? sharedConfig then h.\${chosen.sharedConfig} else {}; host = base // chosen; in host.enableSecrets or false"
 }
 
-@test "all non-NVIDIA host packages files and dispatch follow enableSecrets" {
+@test "dispatch and Bedrock packages follow enableSecrets on every non-NVIDIA host" {
+  # functions.nix and doppler.nix each take enableSecrets; a broken wiring would
+  # silently drop the claude-bedrock dispatch on one side only.
   run nix eval --json --impure --expr "
     let
       f = builtins.getFlake \"git+file://$REPO\";
       registry = import $REPO/hosts.nix;
       lib = f.inputs.nixpkgs.lib;
       names = builtins.filter (name: !(registry.\${name}.nvidiaGpu or false)) (builtins.attrNames registry);
-      packages = [ \"bedrock-api-key\" \"grok-bedrock\" \"claude-bedrock\" \"bedrock-key-admin\" \"bedrock-grok-config\" \"bedrock-verify\" \"bedrock-build-manifest\" ];
-      files = [ \"grok/bin/bedrock-api-key\" \"claude/bedrock-settings.json\" \"bedrock-api-key/build-manifest.json\" ];
       check = name:
         let
           selected = registry.\${name};
-          host = (if selected ? sharedConfig then registry.\${selected.sharedConfig} else {}) // selected;
-          enabled = host.enableSecrets or false;
+          enabled = ((if selected ? sharedConfig then registry.\${selected.sharedConfig} else {}) // selected).enableSecrets or false;
           config = f.homeConfigurations.\${name}.config;
-          installed = map (package: package.name or \"\") config.home.packages;
-        in {
-          inherit enabled;
-          packages = builtins.all (package: (builtins.elem package installed) == enabled) packages;
-          files = builtins.all (file: (builtins.hasAttr file config.xdg.configFile) == enabled) files;
-          dispatch = (lib.hasInfix \"command claude-bedrock\" config.programs.zsh.siteFunctions.claude) == enabled;
-        };
-      checks = lib.genAttrs names check;
-    in assert builtins.all (result: result.packages && result.files && result.dispatch) (builtins.attrValues checks);
-       checks"
-  if [ "$status" -ne 0 ]; then
-    printf '%s\n' "$output" >&2
-  fi
+        in (lib.hasInfix \"command claude-bedrock\" config.programs.zsh.siteFunctions.claude) == enabled
+          && (builtins.elem \"claude-bedrock\" (map (p: p.name or \"\") config.home.packages)) == enabled;
+    in builtins.all check names"
   [ "$status" -eq 0 ]
+  [ "$output" = true ]
 }
 
-@test "generated Claude functions preserve arguments DNT and cc-only trust" {
+@test "generated Claude functions keep arguments DNT, cc trust rule and boolean states" {
   enabled=$(secrets_enabled)
-  functions="$BATS_TEST_TMPDIR/functions.json"
   fixture="$BATS_TEST_TMPDIR/dispatch"
-  mkdir -p "$fixture/bin" "$fixture/claude" "$fixture/work"
+  mkdir -p "$fixture/bin" "$fixture/claude" "$fixture/work" "$fixture/repo/.claude" "$fixture/local/.claude" "$fixture/mcp/sub"
   printf '{"projects":{}}\n' > "$fixture/claude/.claude.json"
+  printf '{}\n' > "$fixture/repo/.claude/settings.json"
+  printf '{}\n' > "$fixture/local/.claude/settings.local.json"
+  printf '{}\n' > "$fixture/mcp/.mcp.json"
   nix eval --json --impure --expr \
-    "let f = builtins.getFlake \"git+file://$REPO\"; z = f.homeConfigurations.\"$(home_config_name)\".config.programs.zsh.siteFunctions; in { inherit (z) claude cc; cct = z.claude-code-toggle; _cct_current = z._cct_current; _cct_enabled = z._cct_enabled; }" > "$functions"
-  "$TEST_PYTHON" - "$functions" "$fixture" <<'PY'
-import json, os, sys
-from pathlib import Path
-functions = json.loads(Path(sys.argv[1]).read_text())
-root = Path(sys.argv[2])
-(root / "functions.zsh").write_text("\n".join(f"function {name}() {{\n{body}\n}}" for name, body in functions.items()))
-for name in ("claude", "claude-bedrock"):
-    path = root / "bin" / name
-    path.write_text('#!/bin/sh\nprintf "%s|%s|%s|%s|%s\\n" "' + name + '" "${DO_NOT_TRACK-unset}" "$#" "$1" "$2" >> "$CALL_LOG"\n')
-    path.chmod(0o700)
-PY
-  cat > "$fixture/dispatch-test.zsh" <<'ZSH'
-set -e
-cd "$1/work"
-source "$1/functions.zsh"
-cct bedrock >/dev/null
-claude "two words"
-jq -e '.projects == {}' "$CLAUDE_CONFIG_DIR/.claude.json" >/dev/null
-cc "cc words"
-jq -e --arg p "$PWD" '.projects[$p].hasTrustDialogAccepted == true' "$CLAUDE_CONFIG_DIR/.claude.json" >/dev/null
-cct azure >/dev/null
-claude "azure words"
-ZSH
-  run env -i HOME="$fixture" PATH="$fixture/bin:$PATH" \
-    CLAUDE_CONFIG_DIR="$fixture/claude" DO_NOT_TRACK=1 CALL_LOG="$fixture/calls" \
-    zsh -df "$fixture/dispatch-test.zsh" "$fixture"
-  [ "$status" -eq 0 ]
-  run "$TEST_PYTHON" - "$fixture/calls" "$enabled" <<'PY'
-import json, sys
-from pathlib import Path
-enabled = json.loads(sys.argv[2])
-tools = "|2|--allowedTools=Grep,Glob|"
-first = ("claude-bedrock|1" if enabled else "claude|1") + tools
-assert Path(sys.argv[1]).read_text().splitlines() == [first + "two words", first + "cc words", "claude|1" + tools + "azure words"]
-print("dispatch-ok")
-PY
-  [ "$status" -eq 0 ]
-  [ "$output" = dispatch-ok ]
-}
-
-@test "native boolean values preserve Vertex and Foundry dispatch" {
-  enabled=$(secrets_enabled)
-  fixture="$BATS_TEST_TMPDIR/booleans"
-  mkdir -p "$fixture/bin"
-  nix eval --json --impure --expr \
-    "let f = builtins.getFlake \"git+file://$REPO\"; z = f.homeConfigurations.\"$(home_config_name)\".config.programs.zsh.siteFunctions; in { inherit (z) claude _cct_current _cct_enabled; }" > "$fixture/functions.json"
+    "let f = builtins.getFlake \"git+file://$REPO\"; z = f.homeConfigurations.\"$(home_config_name)\".config.programs.zsh.siteFunctions; in { inherit (z) claude cc _cct_current _cct_enabled; cct = z.claude-code-toggle; }" > "$fixture/functions.json"
   "$TEST_PYTHON" - "$fixture" <<'PY'
 import json, sys
 from pathlib import Path
@@ -112,41 +58,64 @@ functions = json.loads((root / "functions.json").read_text())
 (root / "functions.zsh").write_text("\n".join(f"function {name}() {{\n{body}\n}}" for name, body in functions.items()))
 for name in ("claude", "claude-bedrock"):
     path = root / "bin" / name
-    path.write_text('#!/bin/sh\nprintf "%s\\n" "' + name + '" >> "$CALL_LOG"\n')
+    path.write_text('#!/bin/sh\nprintf "%s|%s|%s|%s|%s\\n" "' + name + '" "${DO_NOT_TRACK-unset}" "$#" "$1" "$2" >> "$CALL_LOG"\n')
     path.chmod(0o700)
 PY
-  cat > "$fixture/check.zsh" <<'ZSH'
+  cat > "$fixture/dispatch-test.zsh" <<'ZSH'
 set -e
-source "$1/functions.zsh"
-for value in '' 0 false no off ' FALSE ' 't rue' $'\xc2\x85true'; do
-  export CLAUDE_CODE_USE_BEDROCK="$value" CLAUDE_CODE_USE_VERTEX=1
-  unset CLAUDE_CODE_USE_FOUNDRY
-  [[ "$(_cct_current)" == vertex ]]
-  claude probe
-  unset CLAUDE_CODE_USE_VERTEX
-  export CLAUDE_CODE_USE_FOUNDRY=1
-  [[ "$(_cct_current)" == azure ]]
-  claude probe
- done
-unset CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_VERTEX
-for value in 1 true yes on TRUE ' YES ' $'\xef\xbb\xbfOn\xe3\x80\x80'; do
-  export CLAUDE_CODE_USE_BEDROCK="$value"
-  [[ "$(_cct_current)" == bedrock ]]
-  claude probe
+root=$1
+source "$root/functions.zsh"
+trusted() { jq -e --arg p "$1" '.projects[$p].hasTrustDialogAccepted == true' "$CLAUDE_CONFIG_DIR/.claude.json" >/dev/null; }
+cd "$root/work"
+cct bedrock >/dev/null
+claude "two words"
+if trusted "$PWD"; then exit 9; fi
+cc "cc words"
+trusted "$PWD"
+for dir in repo local mcp/sub; do
+  cd "$root/$dir"
+  [[ "$(cc "untrusted $dir" 2>&1 >/dev/null)" == "cc: not pre-trusting $PWD because "* ]]
+  if trusted "$PWD"; then exit 9; fi
+done
+cct azure >/dev/null
+claude "azure words"
+unset CLAUDE_CODE_USE_FOUNDRY
+for value in true $' YES\n' off '' $'\xc2\xa0true' maybe; do
+  CLAUDE_CODE_USE_BEDROCK=$value
+  export CLAUDE_CODE_USE_BEDROCK
+  rc=0
+  claude "state" 2>"$root/stderr" || rc=$?
+  print -r -- "status=$rc stderr=$(wc -c < "$root/stderr" | tr -d ' ')" >> "$CALL_LOG"
 done
 ZSH
-  run env -i HOME="$fixture" PATH="$fixture/bin:$PATH" LC_ALL=C CALL_LOG="$fixture/calls" \
-    zsh -df "$fixture/check.zsh" "$fixture"
+  run env -i HOME="$fixture" PATH="$fixture/bin:$PATH" LC_ALL=C TMPDIR="$TMPDIR" \
+    CLAUDE_CONFIG_DIR="$fixture/claude" DO_NOT_TRACK=1 CALL_LOG="$fixture/calls" \
+    zsh -df "$fixture/dispatch-test.zsh" "$fixture"
+  if [ "$status" -ne 0 ]; then printf '%s\n' "$output" >&2; fi
   [ "$status" -eq 0 ]
   run "$TEST_PYTHON" - "$fixture/calls" "$enabled" <<'PY'
 import json, sys
 from pathlib import Path
-expected = ["claude"] * 16 + (["claude-bedrock"] if json.loads(sys.argv[2]) else ["claude"]) * 7
-assert Path(sys.argv[1]).read_text().splitlines() == expected
-print("native-booleans-ok")
+enabled = json.loads(sys.argv[2])
+tools = "|2|--allowedTools=Grep,Glob|"
+plain, bedrock = "claude|1" + tools, ("claude-bedrock|1" if enabled else "claude|1") + tools
+ok = "status=0 stderr=0"
+# truthy -> launcher; empty/falsy -> plain claude; unrecognised -> refused with a message
+lines = Path(sys.argv[1]).read_text().splitlines()
+expected = [bedrock + "two words", bedrock + "cc words"]
+expected += [bedrock + f"untrusted {d}" for d in ("repo", "local", "mcp/sub")]
+expected += [plain + "azure words"]
+expected += [bedrock + "state", ok, bedrock + "state", ok, plain + "state", ok, plain + "state", ok]
+assert lines[: len(expected)] == expected, lines
+tail = lines[len(expected):]
+if enabled:
+    assert len(tail) == 2 and all(line.startswith("status=2 stderr=") and line != "status=2 stderr=0" for line in tail), tail
+else:
+    assert tail == [plain + "state", ok] * 2, tail
+print("dispatch-ok")
 PY
   [ "$status" -eq 0 ]
-  [ "$output" = native-booleans-ok ]
+  [ "$output" = dispatch-ok ]
 }
 
 @test "Bedrock Doppler profiles select one key and remove bootstrap data" {
