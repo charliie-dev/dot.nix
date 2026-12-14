@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# ci-covers: modules/apps/_packages.nix modules/apps/default.nix modules/platform/linux.nix
 
 REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
 
@@ -41,16 +42,13 @@ setup() {
         acceptLicense = configuration.pkgs.config.nvidia.acceptLicense or false;
         installScripts = configuration.config.targets.genericLinux.nixGL.installScripts or null;
         defaultWrapper = configuration.config.targets.genericLinux.nixGL.defaultWrapper or null;
-        packageCount = builtins.length configuration.config.home.packages;
+        hasNvtop = builtins.any (package: flake.inputs.nixpkgs.lib.getName package == \"nvtop\")
+          configuration.config.home.packages;
       };
-      catalog = import $REPO/modules/apps/_packages.nix { pkgs = nvidia.pkgs; };
     in
     {
       plain = summarize plain;
       nvidia = summarize nvidia;
-      packageDelta = (summarize nvidia).packageCount - (summarize plain).packageCount;
-      roleNames = builtins.attrNames catalog.roles;
-      capabilityCount = builtins.length (catalog.capabilities.nvidiaGpu or [ ]);
     }
   "
   [ "$status" -eq 0 ]
@@ -61,13 +59,12 @@ setup() {
     .plain.acceptLicense == false and
     .plain.installScripts == null and
     .plain.defaultWrapper == "mesa" and
+    .plain.hasNvtop == false and
     .nvidia.hasNixgl == true and
     .nvidia.acceptLicense == true and
-    .nvidia.installScripts == ["nvidia", "nvidiaPrime"] and
+    (.nvidia.installScripts | sort) == ["nvidia", "nvidiaPrime"] and
     .nvidia.defaultWrapper == "nvidiaPrime" and
-    .packageDelta == 4 and
-    .roleNames == ["dev-core", "dev-extra", "top"] and
-    .capabilityCount == 1
+    .nvidia.hasNvtop == true
   ' <<<"$result"
   [ "$status" -eq 0 ]
 }

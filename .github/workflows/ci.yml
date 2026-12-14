@@ -33,9 +33,107 @@ jobs:
       - name: Run flake checks
         run: nix build .#checks.x86_64-linux.formatting --no-link
 
-      # Only the Bats suites that need no Home Manager evaluation fit the 30s budget of this
-      # workflow. Host evaluation and every other suite run in full.yml.
-      - name: Run evaluation-free Bats suites
-        run: >-
-          nix shell --inputs-from . nixpkgs#bats
-          -c bats --formatter tap tests/apps/main-pre-push.bats tests/secrets/activation.bats
+      # A suite without a ci-covers header, or a glob that no longer matches a file, would make
+      # path-based selection silently skip it.
+      - name: Check Bats suite coverage headers
+        run: python3 -I .mise/tasks/ci/affected --check
+
+  # Pull requests run only the host evaluation and Bats suites their changed paths reach (see
+  # .mise/tasks/ci/affected). full.yml runs everything twice a month.
+  select:
+    if: github.event_name == 'pull_request'
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.affected.outputs.matrix }}
+      eval: ${{ steps.affected.outputs.eval }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select affected suites
+        id: affected
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 -I .mise/tasks/ci/affected --github --base "$BASE_SHA"
+
+  eval-affected:
+    needs: [select]
+    if: needs.select.outputs.eval == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: DeterminateSystems/determinate-nix-action@8d87e8d5e5b8a8309d4281094560f127d9a265f1 # v3
+        with:
+          extra-conf: |
+            extra-substituters = https://catppuccin.cachix.org
+            extra-trusted-public-keys = catppuccin.cachix.org-1:noG/4HkbhJb+lUAdKrph6LaozJvAeEEZj4N732IysmU=
+
+      # Same scripts as `mise run ci:eval` / `ci:mise-schema`: this runner's system only. macOS
+      # hosts are evaluated by the hk pre-push hook and by full.yml.
+      - name: Evaluate this system's homeConfigurations
+        run: nix shell --inputs-from . nixpkgs#jq -c .mise/tasks/ci/eval
+
+      - name: Validate rendered mise config against mise's schema
+        # mise normally provides check-jsonschema (the task's `tools` header); the script runs
+        # without mise here, so take it from nixpkgs.
+        run: nix shell --inputs-from . nixpkgs#jq nixpkgs#check-jsonschema -c .mise/tasks/ci/mise-schema
+
+  bats-affected:
+    needs: [select]
+    if: needs.select.outputs.matrix != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.select.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    env:
+      # betterleaks only serves the hk commit hooks. mise auto-installs it with every task, and its
+      # sigstore verification cannot reach the TUF CDN from macOS runners.
+      MISE_DISABLE_TOOLS: betterleaks
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: DeterminateSystems/determinate-nix-action@8d87e8d5e5b8a8309d4281094560f127d9a265f1 # v3
+        with:
+          extra-conf: |
+            extra-substituters = https://catppuccin.cachix.org
+            extra-trusted-public-keys = catppuccin.cachix.org-1:noG/4HkbhJb+lUAdKrph6LaozJvAeEEZj4N732IysmU=
+
+      - name: Run affected Bats suites
+        env:
+          HM_CONFIG: ${{ matrix.host }}
+          SUITES: ${{ matrix.suites }}
+        run: |
+          read -ra suites <<< "$SUITES"
+          nix shell --inputs-from . nixpkgs#mise nixpkgs#python3 nixpkgs#jq nixpkgs#zsh \
+            nixpkgs#lua5_4 nixpkgs#nodejs nixpkgs#uv nixpkgs#git nixpkgs#gnupg nixpkgs#bashInteractive \
+            -c mise run ci:bats -- "${suites[@]}"

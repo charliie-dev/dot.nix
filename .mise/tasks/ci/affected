@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+# MISE description="Select the Bats suites and host evaluation a change needs, from each suite's ci-covers header"
+# MISE raw=true
+"""Map changed paths to the Bats suites that cover them.
+
+Every suite declares the paths it exercises on a `# ci-covers:` line (shell globs, `*` also
+crosses `/`) and, when it needs a macOS runner, a `# ci-platforms:` line (default: linux). A
+suite runs when it changed itself or a changed path matches one of its globs. Changes to the
+shared inputs in GLOBAL select every suite.
+
+  mise run ci:affected                    # suites affected since origin/main, one per line
+  mise run ci:affected -- --base <ref>
+  mise run ci:affected -- --check         # every suite has a header and every glob matches a file
+  mise run ci:affected -- --github        # write matrix/eval outputs to $GITHUB_OUTPUT
+"""
+
+import argparse
+import fnmatch
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+GLOBAL = (
+    "flake.nix",
+    "flake.lock",
+    "hosts.nix",
+    "tests/lib/home-config.bash",
+    ".mise/tasks/ci/affected",
+    ".mise/tasks/ci/bats",
+    ".github/workflows/ci.yml",
+)
+# Paths that can change what a host evaluates to; anything else (tests, docs, CI) skips eval.
+EVAL = ("*.nix", "flake.lock", "conf.d/*", "modules/*")
+RUNNERS = {
+    "linux": {"runner": "ubuntu-latest", "host": "charles@callisto"},
+    "darwin": {"runner": "macos-latest", "host": "charles@24041-LABNB01"},
+}
+
+
+def header(path, key):
+    for line in path.read_text().splitlines()[:5]:
+        if line.startswith(f"# {key}:"):
+            return line.split(":", 1)[1].split()
+    return None
+
+
+def suites():
+    found = {}
+    for path in sorted(Path("tests").rglob("*.bats")):
+        found[str(path)] = {
+            "covers": header(path, "ci-covers"),
+            "platforms": header(path, "ci-platforms") or ["linux"],
+        }
+    return found
+
+
+def check(found):
+    tracked = subprocess.run(
+        ["git", "ls-files"], check=True, capture_output=True, text=True
+    ).stdout.splitlines()
+    errors = []
+    for name, suite in found.items():
+        if not suite["covers"]:
+            errors.append(f"{name}: missing '# ci-covers:' header")
+            continue
+        for glob in suite["covers"]:
+            if not fnmatch.filter(tracked, glob):
+                errors.append(f"{name}: ci-covers glob matches no tracked file: {glob}")
+        for platform in suite["platforms"]:
+            if platform not in RUNNERS:
+                errors.append(f"{name}: unknown ci-platforms value: {platform}")
+    return errors
+
+
+def changed(base):
+    diff = subprocess.run(
+        ["git", "diff", "--name-only", f"{base}...HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return diff.stdout.splitlines()
+
+
+def matches(path, globs):
+    return any(fnmatch.fnmatchcase(path, glob) for glob in globs)
+
+
+def select(found, paths):
+    if any(path in GLOBAL for path in paths):
+        return list(found)
+    return [
+        name
+        for name, suite in found.items()
+        if name in paths or any(matches(path, suite["covers"] or []) for path in paths)
+    ]
+
+
+def matrix(found, selected):
+    include = []
+    for platform, runner in RUNNERS.items():
+        names = [name for name in selected if platform in found[name]["platforms"]]
+        if names:
+            include.append({**runner, "platform": platform, "suites": " ".join(names)})
+    return include
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--base", default="origin/main")
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--github", action="store_true")
+    args = parser.parse_args()
+
+    found = suites()
+    errors = check(found)
+    if errors:
+        print("\n".join(errors), file=sys.stderr)
+        return 1
+    if args.check:
+        print(f"{len(found)} suites declare valid ci-covers headers")
+        return 0
+
+    paths = changed(args.base)
+    selected = select(found, paths)
+    run_eval = any(matches(path, EVAL) for path in paths)
+    if not args.github:
+        print("\n".join(selected))
+        return 0
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+        out.write(f"matrix={json.dumps(matrix(found, selected))}\n")
+        out.write(f"eval={'true' if run_eval else 'false'}\n")
+    print(
+        f"changed: {len(paths)} paths; suites: {selected or 'none'}; eval: {run_eval}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

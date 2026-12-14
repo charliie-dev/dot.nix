@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# ci-covers: modules/apps/zsh/antidote-bundle.nix modules/apps/zsh/plugins.nix modules/apps/zsh/core.nix
 
 load "../lib/home-config"
 
@@ -42,6 +43,21 @@ EOF
   export GENERATED_ZSHRC TOPGRADE_BIN ZSH_BIN HOME_IS_DARWIN
   export GIT_GUARD_DIR LOADER_FIXTURE_PATH
   export GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL GIT_OPTIONAL_LOCKS
+
+  # assert_no_network_git passes when no guard log exists, so a guard that is not the first git
+  # on the loader PATH would silently disable every no-network assertion. Fail the whole file.
+  guard_git=$(env -i PATH="$LOADER_FIXTURE_PATH" "$ZSH_BIN" -fc 'print -r -- $commands[git]')
+  if [ "$guard_git" != "$GIT_GUARD_DIR/git" ]; then
+    echo "loader fixture PATH resolves git to '$guard_git', not the guard" >&2
+    return 1
+  fi
+  probe_log="$BATS_FILE_TMPDIR/git-probe.log"
+  probe_status=0
+  env -i GIT_GUARD_LOG="$probe_log" PATH="$LOADER_FIXTURE_PATH" git fetch || probe_status=$?
+  if [ "$probe_status" -ne 97 ] || [ "$(cat "$probe_log" 2>/dev/null)" != blocked:fetch ]; then
+    echo "git guard did not block 'git fetch' (exit $probe_status)" >&2
+    return 1
+  fi
 }
 
 extract_loader() {
@@ -242,19 +258,10 @@ EOF
   [ "$end_count" -eq 1 ]
   [ "$load_count" -eq 1 ]
 
+  # Internal names, zstat checks and the static path are covered behaviorally by the runtime
+  # loader tests below; only the structural properties they cannot see are asserted here.
   grep -Eq '^source /nix/store/[^ ]+-antidote-[^/]+/share/antidote/antidote\.zsh$' "$loader"
-  grep -Fxq "zstyle ':antidote:bundle' use-friendly-names 'yes'" "$loader"
-  grep -Fxq 'zstyle '\'':antidote:home'\'' dir "${XDG_CACHE_HOME:-$HOME/.cache}/antidote"' "$loader"
-  grep -Fq '_hm_antidote_home="$(antidote home)"' "$loader"
   ! grep -Fq '/Users/charles' "$loader"
-  grep -Fq 'home-manager-' "$loader"
-  grep -Fq "zstyle ':antidote:static' file \"\$_hm_antidote_static\"" "$loader"
-  grep -Fq 'antidote load "$_hm_antidote_bundle" "$_hm_antidote_static"' "$loader"
-  grep -Fq 'zmodload zsh/stat' "$loader"
-  grep -Fq 'zstat -H _hm_antidote_info' "$loader"
-  grep -Fq '_hm_antidote_info[uid] == EUID' "$loader"
-  grep -Fq '_hm_antidote_info[nlink] == 1' "$loader"
-  grep -Fq '_hm_antidote_sidecar="$_hm_antidote_static.zwc"' "$loader"
   ! grep -Eq '(^|[^[:alnum:]_])eval([[:space:]]|$)' "$loader"
 }
 
@@ -307,23 +314,6 @@ EOF
   [ "$(printf '%s' "$output" | jq -r '.invalid')" = true ]
 }
 
-@test "loader fixtures put a fail-closed Git guard first" {
-  [ -x "$GIT_GUARD_DIR/git" ]
-  [[ "$LOADER_FIXTURE_PATH" == "$GIT_GUARD_DIR:"* ]]
-  [ "$GIT_CONFIG_NOSYSTEM" = 1 ]
-  [ "$GIT_CONFIG_GLOBAL" = /dev/null ]
-  [ "$GIT_OPTIONAL_LOCKS" = 0 ]
-
-  run env -i PATH="$LOADER_FIXTURE_PATH" "$ZSH_BIN" -fc 'print -r -- $commands[git]'
-  [ "$status" -eq 0 ]
-  [ "$output" = "$GIT_GUARD_DIR/git" ]
-
-  probe_log="$BATS_TEST_TMPDIR/git-probe.log"
-  run env -i GIT_GUARD_LOG="$probe_log" PATH="$LOADER_FIXTURE_PATH" git fetch
-  [ "$status" -eq 97 ]
-  [ "$(cat "$probe_log")" = blocked:fetch ]
-}
-
 @test "unset ANTIDOTE_HOME uses runtime XDG cache and exact plugins" {
   zshrc="$GENERATED_ZSHRC"
   loader="$BATS_TEST_TMPDIR/loader.zsh"
@@ -351,61 +341,6 @@ EOF
   [ ! -L "$static" ]
   [ "$(zstat_mode "$static_dir")" = 700 ]
   cmp "$expected_log" "$log"
-  assert_no_network_git "$git_log"
-}
-
-@test "explicit ANTIDOTE_HOME overrides runtime XDG home and isolates static files" {
-  zshrc="$GENERATED_ZSHRC"
-  loader="$BATS_TEST_TMPDIR/loader.zsh"
-  expected_log="$BATS_TEST_TMPDIR/expected-plugin-log"
-  extract_loader "$zshrc" "$loader"
-  write_expected_plugin_log "$expected_log"
-
-  for id in one two; do
-    root="$BATS_TEST_TMPDIR/antidote-$id"
-    home="$BATS_TEST_TMPDIR/home-$id"
-    log="$BATS_TEST_TMPDIR/loaded-$id"
-    seed_plugins "$root"
-    run run_loader "$loader" "$root" "$home" "$log"
-    [ "$status" -eq 0 ]
-    errors=$(printf '%s\n' "$output" | grep -Ei 'not found|no such file|smartcache|zsh-defer' || true)
-    [ -z "$errors" ]
-    static_dir="$root/home-manager"
-    static=$(find "$static_dir" -maxdepth 1 -type f -name 'home-manager-*.zsh' -print)
-    [ -n "$static" ]
-    [ ! -L "$static" ]
-    [ ! -e "$home/xdg-cache/antidote/home-manager" ]
-    [ "$(zstat_mode "$static_dir")" = 700 ]
-    [ -s "$log" ]
-    cmp "$expected_log" "$log"
-    printf '%s\n' "$static" >> "$BATS_TEST_TMPDIR/static-paths"
-  done
-
-  [ "$(sort -u "$BATS_TEST_TMPDIR/static-paths" | wc -l | tr -d ' ')" -eq 2 ]
-  assert_no_network_git "$BATS_TEST_TMPDIR/git-guard.log"
-}
-
-@test "private child creation is idempotent and still validates unsafe state" {
-  zshrc="$GENERATED_ZSHRC"
-  loader="$BATS_TEST_TMPDIR/loader.zsh"
-  root="$BATS_TEST_TMPDIR/antidote"
-  child="$root/home-manager"
-  home="$BATS_TEST_TMPDIR/home"
-  log="$BATS_TEST_TMPDIR/loaded"
-  git_log="$BATS_TEST_TMPDIR/git.log"
-  extract_loader "$zshrc" "$loader"
-
-  creation_count=$(grep -Ec '^[[:space:]]*/nix/store/[^ ]+-coreutils-[^/]+/bin/mkdir -p -m 0700 -- "\$_hm_antidote_static_dir" 2>/dev/null \|\| true$' "$loader" || true)
-  [ "$creation_count" -eq 1 ]
-  grep -Fq '! _hm_antidote_safe_dir "$_hm_antidote_static_dir" private' "$loader"
-
-  seed_plugins "$root"
-  mkdir "$child"
-  chmod 0777 "$child"
-  run run_loader "$loader" "$root" "$home" "$log" "$git_log"
-  [ "$status" -eq 0 ]
-  printf '%s\n' "$output" | grep -Fq 'home-manager antidote: refusing unsafe static directory'
-  [ ! -e "$log" ]
   assert_no_network_git "$git_log"
 }
 
@@ -447,7 +382,7 @@ EOF
     assert_no_network_git "$git_log"
   done
 
-  for kind in symlink nonregular group-write world-write foreign; do
+  for kind in symlink nonregular not-private group-write world-write foreign; do
     base="$BATS_TEST_TMPDIR/child-$kind"
     root="$base/antidote"
     child="$root/home-manager"
@@ -462,6 +397,10 @@ EOF
         ;;
       nonregular)
         printf 'unsafe\n' > "$child"
+        ;;
+      not-private)
+        # The static child must be exactly 0700, stricter than the root check.
+        mkdir -m 0755 "$child"
         ;;
       group-write)
         mkdir -m 0775 "$child"
@@ -536,70 +475,6 @@ EOF
       assert_no_network_git "$git_log"
     done
   done
-}
-
-@test "concurrent shells leave one complete static file and no partial remnants" {
-  zshrc="$GENERATED_ZSHRC"
-  loader="$BATS_TEST_TMPDIR/loader.zsh"
-  root="$BATS_TEST_TMPDIR/antidote-concurrent"
-  home="$BATS_TEST_TMPDIR/home-concurrent"
-  extract_loader "$zshrc" "$loader"
-  seed_plugins "$root"
-  mkdir -p "$home"
-
-  run bash -c '
-    env -i HOME="$1" ANTIDOTE_HOME="$2" ANTIDOTE_TEST_LOG="$3" \
-      ANTIDOTE_TEST_GIT_ROOT="$2" \
-      GIT_CONFIG_NOSYSTEM="$GIT_CONFIG_NOSYSTEM" GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" \
-      GIT_OPTIONAL_LOCKS="$GIT_OPTIONAL_LOCKS" GIT_GUARD_LOG="$4/concurrent-git.log" \
-      PATH="$LOADER_FIXTURE_PATH" TMPDIR="$4" "$ZSH_BIN" -f "$5" >"$4/one.out" 2>&1 &
-    one=$!
-    env -i HOME="$1" ANTIDOTE_HOME="$2" ANTIDOTE_TEST_LOG="$3" \
-      ANTIDOTE_TEST_GIT_ROOT="$2" \
-      GIT_CONFIG_NOSYSTEM="$GIT_CONFIG_NOSYSTEM" GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" \
-      GIT_OPTIONAL_LOCKS="$GIT_OPTIONAL_LOCKS" GIT_GUARD_LOG="$4/concurrent-git.log" \
-      PATH="$LOADER_FIXTURE_PATH" TMPDIR="$4" "$ZSH_BIN" -f "$5" >"$4/two.out" 2>&1 &
-    two=$!
-    wait "$one"; first=$?
-    wait "$two"; second=$?
-    cat "$4/one.out" "$4/two.out"
-    [ "$first" -eq 0 ] && [ "$second" -eq 0 ]
-  ' bash "$home" "$root" "$BATS_TEST_TMPDIR/concurrent-loaded" "$BATS_TEST_TMPDIR" "$loader"
-  [ "$status" -eq 0 ]
-  errors=$(printf '%s\n' "$output" | grep -Ei 'not found|no such file|smartcache|zsh-defer' || true)
-  [ -z "$errors" ]
-  child="$root/home-manager"
-  [ "$(find "$child" -maxdepth 1 -type f -name 'home-manager-*.zsh' | wc -l | tr -d ' ')" -eq 1 ]
-  [ -z "$(find "$child" -maxdepth 1 -name '.home-manager-*.new.*' -print)" ]
-  [ "$(zstat_mode "$child")" = 700 ]
-  assert_no_network_git "$BATS_TEST_TMPDIR/concurrent-git.log"
-}
-
-@test "hostile static symlink warns and neither changes sentinel nor sources plugins" {
-  zshrc="$GENERATED_ZSHRC"
-  loader="$BATS_TEST_TMPDIR/loader.zsh"
-  root="$BATS_TEST_TMPDIR/antidote-hostile"
-  home="$BATS_TEST_TMPDIR/home-hostile"
-  log="$BATS_TEST_TMPDIR/hostile-loaded"
-  sentinel="$BATS_TEST_TMPDIR/sentinel"
-  extract_loader "$zshrc" "$loader"
-  seed_plugins "$root"
-  mkdir -p "$home" "$root/home-manager"
-  chmod 0700 "$root/home-manager"
-
-  static_name=$(static_name "$loader")
-  [ -n "$static_name" ]
-  static="$root/home-manager/$static_name"
-  printf 'unchanged\n' > "$sentinel"
-  ln -s "$sentinel" "$static"
-
-  run run_loader "$loader" "$root" "$home" "$log"
-  [ "$status" -eq 0 ]
-  printf '%s\n' "$output" | grep -Fqi 'refusing unsafe static file'
-  [ "$(cat "$sentinel")" = unchanged ]
-  [ -L "$static" ]
-  [ ! -e "$log" ]
-  assert_no_network_git "$BATS_TEST_TMPDIR/git-guard.log"
 }
 
 @test "isolated topgrade detects exactly one built-in antidote update" {

@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-#MISE description="Run every Bats suite against the platform's host fixture"
+#MISE description="Run the given Bats suites (default: all but Doppler/Bedrock) against the platform's host fixture"
 #MISE raw=true
-# The Doppler and Bedrock suites are left to ci:bedrock-api-key, which also forbids skips there.
-# Platform skips (Darwin-only launchd, no topgrade on PATH) are expected and allowed here.
+# With no arguments every suite runs except Doppler and Bedrock, which are left to
+# ci:bedrock-api-key (it also forbids skips there). With arguments only those suites run, which is
+# how the pull-request workflow runs what ci:affected selected.
+# Platform skips (Darwin-only launchd) are expected and allowed here.
 set -euo pipefail
 
 system=$(nix eval --impure --raw --expr 'builtins.currentSystem')
@@ -26,8 +28,8 @@ trap 'rm -rf -- "$temporary"' EXIT
 temporary=$(cd "$temporary" && pwd -P)
 export TMPDIR="$temporary"
 
-suites=()
-while IFS= read -r suite; do
+suites=("$@")
+[[ $# -gt 0 ]] || while IFS= read -r suite; do
   case "$suite" in
     tests/secrets/doppler-run.bats | tests/secrets/bedrock-api-key.bats) ;;
     *) suites+=("$suite") ;;

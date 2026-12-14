@@ -34,6 +34,9 @@ let
           ''[ ! -x "$target" ]'';
       wrapper = prev.writeShellApplication {
         inherit name runtimeInputs;
+        # Consumers such as the bash startup in modules/apps/mise.nix source these paths; tests
+        # read them from here to check that both sides agree.
+        passthru = { inherit generatedAssets; };
         text = ''
                     install_dir="$HOME/${installDir}"
                     target="$install_dir/${name}"

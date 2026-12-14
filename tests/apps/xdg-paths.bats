@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# ci-covers: modules/apps/bash.nix modules/apps/mise.nix modules/runtime/mise.nix modules/runtime/binary-stubs.nix
 
 load "../lib/home-config"
 
@@ -7,14 +8,25 @@ setup() {
   require_home_config
 }
 
-@test "configured bash startup builds with runtime mise completion" {
-  run --separate-stderr nix build --no-link --print-out-paths --impure --expr \
-    "let f = builtins.getFlake \"path:$REPO\"; in f.homeConfigurations.\"$(home_config_name)\".config.home.file.\".bashrc\".source"
-  [ "$status" -eq 0 ]
-  bashrc="$output"
-  [ -f "$bashrc" ]
+# Evaluates the generated text instead of building .bashrc: the build realises every package the
+# file names, a from-source Determinate Nix closure among them, which took 10 minutes in CI.
+@test "configured bash startup parses and sources the runtime mise completion" {
+  bashrc="$BATS_TEST_TMPDIR/bashrc"
+  # completion is where the mise stub generates its Bash completion, relative to XDG_DATA_HOME.
+  evaluated=$(nix eval --json --impure --expr \
+    "let
+      f = builtins.getFlake \"path:$REPO\";
+      config = f.homeConfigurations.\"$(home_config_name)\".config;
+      assets = config.programs.mise.package.generatedAssets;
+    in {
+      bashrc = config.home.file.\".bashrc\".source.text;
+      completion = (builtins.head (builtins.filter (asset: builtins.elem \"bash\" asset.args) assets)).path;
+    }")
+  jq -j .bashrc <<<"$evaluated" > "$bashrc"
+  completion=$(jq -r .completion <<<"$evaluated")
+  [ -n "$completion" ]
   grep -Fq 'activate bash' "$bashrc"
-  grep -Fq 'bash-completion/completions/mise.bash' "$bashrc"
+  grep -Fq "share}/$completion\"" "$bashrc"
   run env -u BASH_ENV bash --noprofile --norc -n "$bashrc"
   [ "$status" -eq 0 ]
 }

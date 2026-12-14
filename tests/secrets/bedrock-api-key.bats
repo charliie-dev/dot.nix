@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# ci-covers: conf.d/bedrock-api-key/* modules/apps/zsh/functions.nix modules/secrets/doppler.nix tests/lib/bedrock_*.py
 
 load "../lib/home-config"
 
@@ -210,15 +211,11 @@ overlay = json.loads(Path(manifest["claude_overlay"]).read_text())
 env = overlay["env"]
 assert "AWS_BEARER_TOKEN_BEDROCK" not in env
 assert "CLAUDE_CODE_SKIP_BEDROCK_AUTH" not in env
-assert env["AWS_REGION"] == "ap-northeast-1"
 assert env["AWS_CONFIG_FILE"] == manifest["empty_aws_config"]
 assert env["AWS_SHARED_CREDENTIALS_FILE"] == manifest["empty_aws_credentials"]
 assert "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB" not in env
-assert env["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "global.anthropic.claude-opus-5-5"
-assert env["ANTHROPIC_DEFAULT_FABLE_MODEL"] == "global.anthropic.claude-fable-5-2"
-assert env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "global.anthropic.claude-haiku-5-5"
-assert env["ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME"] == "Bedrock Claude Haiku 5.5"
-assert overlay["model"] == "opus" and overlay["fallbackModel"] == ["sonnet"]
+# region、model ID 與 model/fallbackModel 由下面的 validate_overlay 依 claude.py 的
+# FIXED_ENV/MODEL_PINS 強制,這裡不再寫第二份。
 spec = importlib.util.spec_from_file_location("bedrock_claude_store", manifest["claude_script"])
 module = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = module
