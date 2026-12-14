@@ -165,16 +165,6 @@ let
                 fail("decrypted public key does not match the pinned fingerprint")
             return content, match.group(1)
 
-        def available_bytes(data, canonical_blob):
-            records = data.split(b"\n")
-            last = len(records) - 1
-            for index, raw in enumerate(records):
-                terminated = index < last
-                content = raw[:-1] if terminated and raw.endswith(b"\r") else raw
-                if parse_unrestricted(content, canonical_blob):
-                    return True
-            return False
-
         def append_payload(last_byte, canonical):
             separator = b"" if not last_byte or last_byte == b"\n" else b"\n"
             return separator + canonical + b"\n"
