@@ -2,7 +2,7 @@
 #MISE description="Run every Bats suite against the platform's host fixture"
 #MISE raw=true
 # The Doppler and Bedrock suites are left to ci:bedrock-api-key, which also forbids skips there.
-# Platform skips (Darwin-only launchd, no topgrade on PATH) are expected and allowed here.
+# Platform skips (Darwin-only launchd) are expected and allowed here.
 set -euo pipefail
 
 system=$(nix eval --impure --raw --expr 'builtins.currentSystem')
