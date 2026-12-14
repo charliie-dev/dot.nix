@@ -82,9 +82,15 @@ run_darwin_bootstrap() {
     --store osxkeychain
 }
 
-@test "Darwin preserves the working gcloud GAR helper and unrelated Docker settings" {
+@test "Darwin initializes then preserves the gcloud GAR helper and unrelated Docker settings" {
   [ "$(uname -s)" = Darwin ] || skip "Darwin helper policy"
-  mkdir -m 700 "$(dirname "$DOCKER_CONFIG")"
+  run_darwin_bootstrap
+  [ "$status" -eq 0 ]
+  jq -e '.credsStore == "osxkeychain" and .credHelpers["asia-east1-docker.pkg.dev"] == "gcloud"' \
+    "$DOCKER_CONFIG" >/dev/null
+  [ "$(file_mode "$DOCKER_CONFIG")" = 600 ]
+  [ ! -e "$GNUPG_HOME" ]
+  [ ! -e "$PASSWORD_STORE" ]
   printf '%s\n' '{"credsStore":"osxkeychain","credHelpers":{"asia-east1-docker.pkg.dev":"gcloud","registry.invalid":"other"},"currentContext":"colima","auths":{"registry.invalid":{}}}' > "$DOCKER_CONFIG"
   chmod 600 "$DOCKER_CONFIG"
   run_darwin_bootstrap
@@ -103,17 +109,6 @@ run_darwin_bootstrap() {
   run_darwin_bootstrap
   [ "$status" -eq 0 ]
   [ "$(config_hash)" = "$before" ]
-  [ ! -e "$GNUPG_HOME" ]
-  [ ! -e "$PASSWORD_STORE" ]
-}
-
-@test "Darwin initializes the declared gcloud GAR helper" {
-  [ "$(uname -s)" = Darwin ] || skip "Darwin helper policy"
-  run_darwin_bootstrap
-  [ "$status" -eq 0 ]
-  jq -e '.credsStore == "osxkeychain" and .credHelpers["asia-east1-docker.pkg.dev"] == "gcloud"' \
-    "$DOCKER_CONFIG" >/dev/null
-  [ "$(file_mode "$DOCKER_CONFIG")" = 600 ]
   [ ! -e "$GNUPG_HOME" ]
   [ ! -e "$PASSWORD_STORE" ]
 }
@@ -168,7 +163,7 @@ assert_exact_key() {
   [ "$(grep -cv -e '^[[:space:]]*$' -e '^[[:space:]]*#' "$PASSWORD_STORE/.gpg-id")" -eq 1 ]
 }
 
-@test "pristine Linux fixture generates exact key initializes pass then replaces config" {
+@test "a pristine bootstrap generates the exact key and later runs reuse it idempotently" {
   run_bootstrap
   if [ "$status" -ne 0 ]; then
     echo "$output" >&2
@@ -185,11 +180,6 @@ assert_exact_key() {
   jq -e --arg helper "$helper" '.credsStore == "pass" and .credHelpers["asia-east1-docker.pkg.dev"] == $helper' \
     "$DOCKER_CONFIG" >/dev/null
   assert_exact_key
-}
-
-@test "existing valid key and store are idempotent" {
-  run_bootstrap
-  [ "$status" -eq 0 ]
   before="$(config_hash)"
   run_bootstrap
   [ "$status" -eq 0 ]
@@ -231,31 +221,20 @@ JSON
   [ "$(config_hash)" = "$before" ]
 }
 
-@test "credential fields beneath Docker Hub token-like registry identifiers remain rejected" {
-  run_bootstrap
-  [ "$status" -eq 0 ]
-  cases=(
-    '{"credsStore":"pass","auths":{"https://index.docker.io/v1/":{"auth":"SENTINEL_PRIVATE"}}}'
-    '{"credsStore":"pass","auths":{"/access-token":{"identityToken":"SENTINEL_PRIVATE"}}}'
-    '{"credsStore":"pass","auths":{"/refresh-token":{"nested":[{"RefreshTOKEN":"SENTINEL_PRIVATE"}]}}}'
-  )
-  for document in "${cases[@]}"; do
-    printf '%s\n' "$document" > "$DOCKER_CONFIG"
-    chmod 600 "$DOCKER_CONFIG"
-    before="$(config_hash)"
-    run_bootstrap
-    [ "$status" -ne 0 ]
-    [ "$(config_hash)" = "$before" ]
-    [[ "$output" != *SENTINEL_PRIVATE* ]]
-  done
-}
-
-@test "inline auth and token fields are rejected unconditionally without disclosure" {
+@test "inline credentials and malformed auth types are rejected before GPG without disclosure" {
   cases=(
     '{"auths":{"registry.invalid":{"auth":"SENTINEL_PRIVATE"}}}'
     '{"credsStore":"pass","auths":{"registry.invalid":{"identityToken":"SENTINEL_PRIVATE"}}}'
     '{"credHelpers":{"registry.invalid":"gcr"},"auths":{"registry.invalid":{"nested":{"RefreshTOKEN":"SENTINEL_PRIVATE"}}}}'
     '{"auths":{"registry.invalid":{"entries":[{"AUTH":"SENTINEL_PRIVATE"}]}}}'
+    # Docker Hub token-like registry identifiers do not exempt the fields beneath them.
+    '{"credsStore":"pass","auths":{"https://index.docker.io/v1/":{"auth":"SENTINEL_PRIVATE"}}}'
+    '{"credsStore":"pass","auths":{"/access-token":{"identityToken":"SENTINEL_PRIVATE"}}}'
+    '{"credsStore":"pass","auths":{"/refresh-token":{"nested":[{"RefreshTOKEN":"SENTINEL_PRIVATE"}]}}}'
+    '{"auths":[]}'
+    '{"auths":{"registry.invalid":[]}}'
+    '{"credHelpers":[]}'
+    '{"credsStore":{}}'
   )
   for document in "${cases[@]}"; do
     mkdir -p "$(dirname "$DOCKER_CONFIG")"
@@ -267,45 +246,10 @@ JSON
     [ "$status" -ne 0 ]
     [ "$(config_hash)" = "$before" ]
     [[ "$output" != *SENTINEL_PRIVATE* ]]
-    rm -rf "$GNUPG_HOME" "$PASSWORD_STORE"
-  done
-}
-
-@test "malformed auths and credential helper types fail before GPG mutation" {
-  for document in \
-    '{"auths":[]}' \
-    '{"auths":{"registry.invalid":[]}}' \
-    '{"credHelpers":[]}' \
-    '{"credsStore":{}}'; do
-    mkdir -p "$(dirname "$DOCKER_CONFIG")"
-    chmod 700 "$(dirname "$DOCKER_CONFIG")"
-    printf '%s\n' "$document" > "$DOCKER_CONFIG"
-    chmod 600 "$DOCKER_CONFIG"
-    before="$(config_hash)"
-    run_bootstrap
-    [ "$status" -ne 0 ]
-    [ "$(config_hash)" = "$before" ]
+    # inspect_config must reject the document before any GnuPG or pass state exists.
     [ ! -e "$GNUPG_HOME" ]
     [ ! -e "$PASSWORD_STORE" ]
   done
-}
-
-@test "primary-only injected failure is monotonic and blocks the next run" {
-  mkdir -p "$(dirname "$DOCKER_CONFIG")"
-  chmod 700 "$(dirname "$DOCKER_CONFIG")"
-  printf '{"fixture":"unchanged"}\n' > "$DOCKER_CONFIG"
-  chmod 600 "$DOCKER_CONFIG"
-  before="$(config_hash)"
-  run_bootstrap --test-fail-at after-primary
-  [ "$status" -ne 0 ]
-  [ "$(config_hash)" = "$before" ]
-  run_bootstrap
-  [ "$status" -ne 0 ]
-  [ "$(config_hash)" = "$before" ]
-  [ -d "$GNUPG_HOME" ]
-  [ "$(file_mode "$BOOTSTRAP_MARKER")" = 600 ]
-  [ "$(link_count "$BOOTSTRAP_MARKER")" = 1 ]
-  [ "$(cat "$BOOTSTRAP_MARKER")" = bootstrap-in-progress ]
 }
 
 @test "subkey-complete interrupted generation marker blocks automatic recovery" {
@@ -318,6 +262,8 @@ JSON
   [ "$status" -ne 0 ]
   [ "$(config_hash)" = "$before" ]
   [ "$(file_mode "$BOOTSTRAP_MARKER")" = 600 ]
+  [ "$(link_count "$BOOTSTRAP_MARKER")" = 1 ]
+  [ "$(cat "$BOOTSTRAP_MARKER")" = bootstrap-in-progress ]
   run_bootstrap
   [ "$status" -ne 0 ]
   [ "$(config_hash)" = "$before" ]
@@ -547,14 +493,4 @@ SH
   wait "$pid" && false
   [ "$(config_hash)" = "$raced" ]
   grep -q 'Docker config changed before replacement' "$ROOT/race.log"
-}
-
-@test "dry-run creates no Docker GPG pass or lock artifact" {
-  run_bootstrap --dry-run
-  [ "$status" -eq 0 ]
-  [ ! -e "$(dirname "$DOCKER_CONFIG")" ]
-  [ ! -e "$LOCK" ]
-  [ ! -e "$GNUPG_HOME" ]
-  [ ! -e "$PASSWORD_STORE" ]
-  [ ! -e "$DOCKER_CONFIG" ]
 }

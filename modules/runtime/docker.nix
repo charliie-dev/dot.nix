@@ -526,7 +526,6 @@ let
             parser.add_argument("--password-store", required=True)
             parser.add_argument("--store", required=True)
             parser.add_argument("--linux", action="store_true")
-            parser.add_argument("--dry-run", action="store_true")
             parser.add_argument("--test-fail-at", choices=(
                 "after-primary", "after-subkey", "after-verification",
                 "after-pass-init", "before-replace",
@@ -536,8 +535,6 @@ let
             return parser.parse_args()
 
         args = parse_args()
-        if args.dry_run:
-            raise SystemExit(0)
         os.umask(0o077)
         args.home = os.path.abspath(args.home)
         args.xdg_config = beneath(args.xdg_config, args.home)
