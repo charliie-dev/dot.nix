@@ -4,6 +4,14 @@
   lib,
   ...
 }:
+let
+  # The bash completion path the mise stub generates (modules/runtime/binary-stubs.nix), read
+  # from the stub so the sourced path cannot drift from the generated one.
+  miseBashCompletion =
+    (lib.findFirst (
+      asset: builtins.elem "bash" asset.args
+    ) (throw "the mise stub generates no bash completion asset") pkgs.mise.generatedAssets).path;
+in
 {
   mise = {
     enable = true;
@@ -316,8 +324,8 @@
 
   bash.initExtra = lib.mkOrder 1010 ''
     eval "$(${lib.getExe pkgs.mise} activate bash)"
-    if [[ -r "''${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion/completions/mise.bash" ]]; then
-      source "''${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion/completions/mise.bash"
+    if [[ -r "''${XDG_DATA_HOME:-$HOME/.local/share}/${miseBashCompletion}" ]]; then
+      source "''${XDG_DATA_HOME:-$HOME/.local/share}/${miseBashCompletion}"
     fi
   '';
 
