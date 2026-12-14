@@ -240,3 +240,54 @@ PY
     done
   done
 }
+
+@test "pinned doppler ranks flag over env over config file for api-host and verify-tls" {
+  openssl="$(nix build --no-link --print-out-paths --impure --expr \
+    "(builtins.getFlake \"git+file://$REPO\").homeConfigurations.\"$(home_config_name)\".pkgs.openssl.bin")/bin/openssl"
+  run launcher_case "$openssl" <<'PY'
+import ssl, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+hits = []
+class Stub(BaseHTTPRequestHandler):
+    def do_GET(self):
+        hits.append(self.server.label)
+        body = json.dumps(SECRETS).encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *args): pass
+def serve(label, context=None):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Stub)
+    server.label = label
+    if context:
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return ("https" if context else "http") + "://127.0.0.1:%d" % server.server_address[1]
+cert, key = os.path.join(root, "tls-cert"), os.path.join(root, "tls-private")
+real_run([sys.argv[2], "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+          "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+          "-keyout", key, "-out", cert], check=True, capture_output=True)
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain(cert, key)
+flag, env_host, file_host, untrusted = serve("flag"), serve("env"), serve("file"), serve("untrusted", context)
+def reached(flags, env, config):
+    with open(os.path.join(root, ".doppler.yaml"), "w") as handle:
+        handle.write("scoped:\n  /:\n" + "".join(f"    {k}: {v}\n" for k, v in config.items()))
+    del hits[:]
+    real_run([g["DOPPLER"], "run", "--no-fallback", "--no-check-version", "--attempts", "1", "--config-dir", root,
+              "--project", "dot-nix", "--config", "dev_personal", *flags, "--", "/usr/bin/true"],
+             env={"HOME": root, "DOPPLER_TOKEN": TOKEN, **env}, capture_output=True, timeout=60)
+    return hits
+assert reached(["--api-host", flag], {"DOPPLER_API_HOST": env_host}, {"api-host": file_host}) == ["flag"]
+assert reached([], {"DOPPLER_API_HOST": env_host}, {"api-host": file_host}) == ["env"]
+assert reached([], {}, {"api-host": file_host}) == ["file"]
+off, at = {"verify-tls": '"false"'}, ["--api-host", untrusted]
+assert reached(at, {}, {}) == [], "an untrusted certificate must fail by default"
+assert reached(at, {}, off) == ["untrusted"]
+assert reached(at, {"DOPPLER_VERIFY_TLS": "true"}, off) == []
+assert reached(at, {"DOPPLER_VERIFY_TLS": "false"}, {}) == ["untrusted"]
+assert reached([*at, "--no-verify-tls=false"], {"DOPPLER_VERIFY_TLS": "false"}, off) == []
+print("precedence-ok")
+PY
+  [ "$status" -eq 0 ]
+  [ "$output" = precedence-ok ]
+}
