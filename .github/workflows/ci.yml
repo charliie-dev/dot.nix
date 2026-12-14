@@ -94,7 +94,9 @@ jobs:
         run: nix shell --inputs-from . nixpkgs#jq -c .mise/tasks/ci/eval
 
       - name: Validate rendered mise config against mise's schema
-        run: nix shell --inputs-from . nixpkgs#jq -c .mise/tasks/ci/mise-schema
+        # mise normally provides check-jsonschema (the task's `tools` header); the script runs
+        # without mise here, so take it from nixpkgs.
+        run: nix shell --inputs-from . nixpkgs#jq nixpkgs#check-jsonschema -c .mise/tasks/ci/mise-schema
 
   bats-affected:
     needs: [select]
