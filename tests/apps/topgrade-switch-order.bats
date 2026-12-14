@@ -47,7 +47,7 @@ setup_file() {
   run env -i HOME="$home" XDG_CONFIG_HOME="$home/.config" TMPDIR="$BATS_TEST_TMPDIR" \
     NH_HOME_FLAKE="$home/.config/home-manager" TERM=dumb PATH="$bin:/usr/bin:/bin" \
     "$TOPGRADE_BIN" --dry-run
-  [ "$status" -eq 0 ]
+  [ "$status" -eq 0 ] || { printf '%s\n' "$output"; false; }
 
   config_errors=$(printf '%s\n' "$output" | grep -Eic 'unknown variant|configuration.*error|failed to (parse|deserialize)' || true)
   switch_count=$(printf '%s\n' "$output" | grep -Ec 'nh home switch|home-manager switch' || true)
