@@ -3,6 +3,7 @@
 load "../lib/home-config"
 
 setup() {
+  bats_require_minimum_version 1.5.0
   require_home_config
   TEST_ROOT=$(mktemp -d)
 }
@@ -11,20 +12,23 @@ teardown() {
   rm -rf "$TEST_ROOT"
 }
 
-@test "runtime stubs do not depend on packaged upstream builds" {
-  for name in mise topgrade; do
-    package_drv=$(nix eval --raw --impure --expr \
-      "let f = builtins.getFlake \"path:$REPO\"; in f.homeConfigurations.\"$(home_config_name)\".config.programs.$name.package.drvPath")
+package_expr() {
+  echo "let f = builtins.getFlake \"path:$REPO\"; in f.homeConfigurations.\"$(home_config_name)\".config.programs.$1.package"
+}
 
-    run nix-store --query --requisites "$package_drv"
-    [ "$status" -eq 0 ]
-    ! grep -Eq "/[^/]+-$name-[0-9][^/]*\\.drv$" <<<"$output"
-  done
+# The stub must not pull the packaged upstream build into its closure, or every switch builds or
+# downloads the release it is meant to replace.
+refute_upstream_build_in_closure() {
+  local name="$1" package_drv
+  package_drv=$(nix path-info --derivation --impure --expr "$(package_expr "$name")")
+  run nix-store --query --requisites "$package_drv"
+  [ "$status" -eq 0 ]
+  run ! grep -Eq "/[^/]+-$name-[0-9][^/]*\\.drv$" <<<"$output"
 }
 
 @test "topgrade stub installs native completions and manual on first use" {
-  package=$(nix build --no-link --print-out-paths --impure --expr \
-    "let f = builtins.getFlake \"path:$REPO\"; in f.homeConfigurations.\"$(home_config_name)\".config.programs.topgrade.package")
+  package=$(nix build --no-link --print-out-paths --impure --expr "$(package_expr topgrade)")
+  refute_upstream_build_in_closure topgrade
   home="$TEST_ROOT/home"
   payload_dir="$TEST_ROOT/payload"
   payload="$payload_dir/topgrade"
@@ -98,8 +102,8 @@ SH
 }
 
 @test "mise stub installs native completion manual and shared shell assets" {
-  package=$(nix build --no-link --print-out-paths --impure --expr \
-    "let f = builtins.getFlake \"path:$REPO\"; in f.homeConfigurations.\"$(home_config_name)\".config.programs.mise.package")
+  package=$(nix build --no-link --print-out-paths --impure --expr "$(package_expr mise)")
+  refute_upstream_build_in_closure mise
   home="$TEST_ROOT/home"
   data="$home/.local/share"
   state="$home/.local/state"
@@ -183,11 +187,26 @@ SH
     _ "$data/bash-completion/completions/mise.bash"
   [ "$status" -eq 0 ]
   [ "$output" = 'complete -F _native_mise_completion mise' ]
+
+  # With the install and its asset stamp current, a later run only regenerates missing
+  # completions from the native binary and never touches the network.
+  rm "$data/bash-completion/completions/mise.bash" "$data/zsh/site-functions/_mise"
+  export CURL_CALLS="$TEST_ROOT/curl-calls"
+  curl() {
+    printf x >> "$CURL_CALLS"
+    return 1
+  }
+  export -f curl
+  run env HOME="$home" XDG_DATA_HOME="$data" XDG_STATE_HOME="$state" "$package/bin/mise" doctor
+  [ "$status" -eq 0 ]
+  [ "$output" = "native mise: doctor" ]
+  [ ! -e "$CURL_CALLS" ]
+  grep -q '^_native_mise_completion$' "$data/zsh/site-functions/_mise"
+  grep -q '^complete -F _native_mise_completion mise$' "$data/bash-completion/completions/mise.bash"
 }
 
 @test "existing native mise remains usable when asset refresh is offline" {
-  package=$(nix build --no-link --print-out-paths --impure --expr \
-    "let f = builtins.getFlake \"path:$REPO\"; in f.homeConfigurations.\"$(home_config_name)\".config.programs.mise.package")
+  package=$(nix build --no-link --print-out-paths --impure --expr "$(package_expr mise)")
   home="$TEST_ROOT/home"
   data="$home/.local/share"
   state="$home/.local/state"
@@ -225,39 +244,4 @@ SH
   run env HOME="$home" XDG_DATA_HOME="$data" XDG_STATE_HOME="$state" "$package/bin/mise" doctor
   [ "$status" -eq 0 ]
   [ "$(wc -c < "$CURL_CALLS" | tr -d ' ')" -eq 1 ]
-}
-
-@test "mise stub generates Bash and Zsh completions from the native binary" {
-  package=$(nix build --no-link --print-out-paths --impure --expr \
-    "let f = builtins.getFlake \"path:$REPO\"; in f.homeConfigurations.\"$(home_config_name)\".config.programs.mise.package")
-  home="$TEST_ROOT/home"
-  data="$home/.local/share"
-  state="$home/.local/state"
-  mkdir -p "$data/mise/bin" "$data/man/man1" "$state/home-manager"
-  cat > "$data/mise/bin/mise" <<'SH'
-#!/bin/sh
-if [ "${1-}" = completion ]; then
-  case "${2-}" in
-    bash)
-      [ "${3-}" = --include-bash-completion-lib ] || exit 1
-      printf '_native_mise_completion() { :; }\ncomplete -F _native_mise_completion mise\n'
-      exit 0
-      ;;
-    zsh)
-      printf '#compdef mise\n_native_mise_completion\n'
-      exit 0
-      ;;
-  esac
-fi
-printf 'native mise: %s\n' "$*"
-SH
-  chmod +x "$data/mise/bin/mise"
-  printf 'fixture man page\n' > "$data/man/man1/mise.1"
-  printf 'v0.0.0\n' > "$state/home-manager/mise-assets-version"
-
-  run env HOME="$home" XDG_DATA_HOME="$data" XDG_STATE_HOME="$state" "$package/bin/mise" doctor
-  [ "$status" -eq 0 ]
-  [ "$output" = "native mise: doctor" ]
-  grep -q '^_native_mise_completion$' "$data/zsh/site-functions/_mise"
-  grep -q '^complete -F _native_mise_completion mise$' "$data/bash-completion/completions/mise.bash"
 }
