@@ -8,11 +8,28 @@
 let
   dopplerDir = "${config.xdg.dataHome}/doppler";
   dopplerTokenPath = "${dopplerDir}/token";
-  dopplerTokenTarget = "${config.xdg.configHome}/sops-nix/secrets/doppler_token";
-  # bootstrap 與目標命令共用的隔離 config 目錄:bootstrap 走 --config-dir flag,
-  # 目標命令走 DOPPLER_CONFIG_DIR。兩者都不指定的話 doppler 會落回 ~/.doppler
-  # 在家目錄建 config;指到 XDG config 又會讓目標命令拿到那裡的 login token。
+  # fetch 與目標命令共用的隔離 config 目錄:fetch 走 --config-dir flag,目標命令
+  # 走 DOPPLER_CONFIG_DIR。兩者都不指定的話 doppler 會落回 ~/.doppler 在家目錄建
+  # config;指到 XDG config 又會讓目標命令拿到那裡的 login token。
   dopplerRunConfigDir = "${config.xdg.cacheHome}/doppler-run";
+  # profile → 要注入的 secret 名字。fetch 的 --only-secrets、Codex 的 exclude 與
+  # 下面的 assertions 都從這裡取。
+  profiles = {
+    azure-grok = [ "AZURE_OPENAI_API_KEY" ];
+    azure-codex = [ "AZURE_OPENAI_API_KEY" ];
+    azure-pi = [
+      "AZURE_OPENAI_API_KEY"
+      "AZURE_OPENAI_BASE_URL"
+      "AZURE_OPENAI_DEPLOYMENT_NAME_MAP"
+    ];
+    claude-oauth = [ "CLAUDE_CODE_OAUTH_TOKEN" ];
+    cloudflare-charliie = [ "CF_TOKEN_CHARLIIE_RO" ];
+    cloudflare-anmo = [ "CF_TOKEN_ANMO_RO" ];
+  }
+  // lib.optionalAttrs enableSecrets {
+    bedrock-grok-token = [ "AWS_BEARER_TOKEN_BEDROCK" ];
+    bedrock-claude = [ "AWS_BEARER_TOKEN_BEDROCK" ];
+  };
   unixCoreEnvironmentNames = [
     "PATH"
     "SHELL"
@@ -73,68 +90,33 @@ let
   };
   dopplerRun = pkgs.writeShellApplication {
     name = "doppler-run";
-    runtimeInputs = [
-      pkgs.doppler
-      pkgs.python3
-    ];
+    runtimeInputs = [ pkgs.python3 ];
     text = ''
-      # -I:呼叫者的 PYTHONPATH 可以 shadow 掉 stdlib(放一個 re.py 就行),
-      # PYTHONEXECUTABLE 還能換掉下面 re-exec 用的 sys.executable。清理環境
-      # 只能決定子行程,這個解譯器本身是在呼叫者的環境下啟動的。
+      # -I:呼叫者的 PYTHONPATH 可以 shadow 掉 stdlib(放一個 re.py 就行)。清理
+      # 環境只能決定子行程,這個解譯器本身是在呼叫者的環境下啟動的。
       exec python3 -I ${pkgs.writeText "doppler-run.py" ''
+        import json
         import os
         import re
         import runpy
-        import stat
+        import subprocess
         import sys
         from urllib.parse import urlsplit
 
+        DOPPLER = "${pkgs.doppler}/bin/doppler"
+        API_HOST = "https://api.doppler.com"
+        PROJECT = "dot-nix"
+        CONFIG = "dev_personal"
+        HOME = ${builtins.toJSON config.home.homeDirectory}
         TOKEN_PATH = ${builtins.toJSON dopplerTokenPath}
-        TOKEN_TARGET = ${builtins.toJSON dopplerTokenTarget}
         RUN_CONFIG_DIR = ${builtins.toJSON dopplerRunConfigDir}
         GROK_CONFIG = ${builtins.toJSON "${config.xdg.configHome}/grok/config.toml"}
+        GROK_HOME = ${builtins.toJSON "${config.xdg.configHome}/grok"}
+        CODEX_HOME = ${builtins.toJSON "${config.xdg.configHome}/codex"}
         GROK_POLICY = runpy.run_path(${builtins.toJSON (toString grokPolicySource)})
-        SENSITIVE_NAMES = tuple(${builtins.toJSON sensitiveNames})
-        GROK_SHELL_ENVIRONMENT_NAMES = tuple(${builtins.toJSON grokShellEnvironmentNames})
-        SENSITIVE = set(SENSITIVE_NAMES)
-        BOOTSTRAP_METADATA = {
-            "DOPPLER_PROJECT",
-            "DOPPLER_CONFIG",
-            "DOPPLER_ENVIRONMENT",
-        }
-        SANITIZE = SENSITIVE | {"DOPPLER_CONFIG_DIR"}
-        # doppler 是 Go 程式,net/http 的 ProxyFromEnvironment 認 *_PROXY,而
-        # SSL_CERT_* 會取代系統根憑證 —— 不只在 Linux,Go 1.27 起
-        # x509sslcertoverrideplatform 預設 1,darwin 設了這兩個也改從磁碟載入。
-        # --api-host 只 pin 住名字,pin 不住路由與信任錨,所以 bootstrap 這段要
-        # 另外拿掉。改名暫存再還原,目標命令原封拿回:wrapper 的職責是注入
-        # secrets,不是改掉 agent 的網路設定。
-        TRANSPORT = (
-            "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
-            "http_proxy", "https_proxy", "all_proxy", "no_proxy",
-            "SSL_CERT_FILE", "SSL_CERT_DIR",
-        )
-        STASH_PREFIX = "__DOPPLER_RUN_STASH_"
-        PROFILES = {
-            "azure-grok": ("AZURE_OPENAI_API_KEY",),
-            "azure-codex": ("AZURE_OPENAI_API_KEY",),
-            "azure-pi": (
-                "AZURE_OPENAI_API_KEY",
-                "AZURE_OPENAI_BASE_URL",
-                "AZURE_OPENAI_DEPLOYMENT_NAME_MAP",
-            ),
-            "claude-oauth": ("CLAUDE_CODE_OAUTH_TOKEN",),
-            "cloudflare-charliie": ("CF_TOKEN_CHARLIIE_RO",),
-            "cloudflare-anmo": ("CF_TOKEN_ANMO_RO",),
-        }
-        PROFILES.update(${
-          builtins.toJSON (
-            lib.optionalAttrs enableSecrets {
-              bedrock-grok-token = [ "AWS_BEARER_TOKEN_BEDROCK" ];
-              bedrock-claude = [ "AWS_BEARER_TOKEN_BEDROCK" ];
-            }
-          )
-        })
+        GROK_SHELL_POLICY = json.loads(${builtins.toJSON (builtins.toJSON grokShellPolicy)})
+        SENSITIVE = set(${builtins.toJSON sensitiveNames})
+        PROFILES = json.loads(${builtins.toJSON (builtins.toJSON profiles)})
         CF = {
             "cloudflare-charliie": (
                 "CF_TOKEN_CHARLIIE_RO",
@@ -149,190 +131,109 @@ let
                 "anmo.tw",
             ),
         }
-        GROK_EXCLUDES = SENSITIVE_NAMES
-        NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
         CF_TOKEN_RE = re.compile(r"^[0-9A-Za-z_-]{40,80}$")
+        FETCH_TIMEOUT = 120
+        # doppler run 的子行程只把自己的環境以 JSON 寫回 pipe。
+        PRINTER = "import json, os, sys; json.dump(dict(os.environ), sys.stdout)"
 
         def fail(message):
             print(f"doppler-run: {message}", file=sys.stderr)
             raise SystemExit(1)
 
-        def safe_regular(path, exact_mode=None):
-            try:
-                st = os.lstat(path)
-            except OSError:
-                fail("required private file is unavailable")
-            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-                fail("private file has an unsafe type")
-            if st.st_uid != os.getuid():
-                fail("private file has an unexpected owner")
-            if exact_mode is not None and stat.S_IMODE(st.st_mode) != exact_mode:
-                fail("private file has an unsafe mode")
-            return st
-
-        def validate_private_parents(path):
-            home = os.path.abspath(os.path.expanduser("~"))
-            target = os.path.abspath(path)
-            if os.path.commonpath((home, target)) != home:
-                fail("private path is outside the home directory")
-            current = home
-            for part in os.path.relpath(os.path.dirname(target), home).split(os.sep):
-                if part == ".":
-                    continue
-                current = os.path.join(current, part)
-                try:
-                    st = os.lstat(current)
-                except OSError:
-                    fail("private directory is unavailable")
-                if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-                    fail("private directory has an unsafe type")
-                if st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) & 0o022:
-                    fail("private directory has unsafe ownership or mode")
-
-        def ensure_run_config_dir():
-            validate_private_parents(RUN_CONFIG_DIR)
-            try:
-                os.makedirs(RUN_CONFIG_DIR, mode=0o700, exist_ok=True)
-                st = os.lstat(RUN_CONFIG_DIR)
-            except OSError:
-                fail("isolated config directory is unavailable")
-            if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-                fail("isolated config directory has an unsafe type")
-            if st.st_uid != os.getuid():
-                fail("isolated config directory has an unexpected owner")
-            if stat.S_IMODE(st.st_mode) & 0o077:
-                os.chmod(RUN_CONFIG_DIR, 0o700)
-            reset_run_config_file()
-
-        def reset_run_config_file():
-            # 目標命令與 bootstrap 同 uid,可以在離場前把 verify-tls 之類的選項
-            # 寫進這個 config file 影響下一次 bootstrap。每次執行前清掉,
-            # 讓 bootstrap 的來源只由 flag 與 env token 決定。
-            # os.unlink 不跟隨 symlink,刪到的一定是這條路徑本身。
-            try:
-                os.unlink(os.path.join(RUN_CONFIG_DIR, ".doppler.yaml"))
-            except FileNotFoundError:
-                return
-            except OSError:
-                fail("isolated config file cannot be reset")
-
-        def open_expected_link(path, expected_target, exact_mode):
-            try:
-                link_st = os.lstat(path)
-            except OSError:
-                fail("required deployment link is unavailable")
-            if not stat.S_ISLNK(link_st.st_mode) or link_st.st_uid != os.getuid():
-                fail("deployment path is not the expected owned symlink")
-            try:
-                link_value = os.readlink(path)
-            except OSError:
-                fail("deployment link cannot be read safely")
-            if link_value != expected_target:
-                fail("deployment link has an unexpected target")
-            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-            try:
-                fd = os.open(expected_target, flags)
-            except OSError:
-                fail("terminal secret file cannot be opened safely")
-            st = os.fstat(fd)
-            if (
-                not stat.S_ISREG(st.st_mode)
-                or st.st_uid != os.getuid()
-                or stat.S_IMODE(st.st_mode) != exact_mode
-            ):
-                os.close(fd)
-                fail("terminal secret file has unsafe owner, type, or mode")
-            return fd
-
         def read_token():
-            validate_private_parents(TOKEN_PATH)
-            fd = open_expected_link(TOKEN_PATH, TOKEN_TARGET, 0o400)
+            # sandbox 寫不到 ~/.local/share/doppler 與 ~/.config/sops-nix,
+            # 一般 open 即可。
             try:
-                chunks = []
-                total = 0
-                while True:
-                    chunk = os.read(fd, 8192)
-                    if not chunk:
-                        break
-                    chunks.append(chunk)
-                    total += len(chunk)
-                    if total > 65536:
-                        fail("token file is unexpectedly large")
-            finally:
-                os.close(fd)
-            try:
-                token = b"".join(chunks).decode("utf-8")
-            except UnicodeDecodeError:
-                fail("token file is not valid UTF-8")
-            if not token or any(c in token for c in "\x00\r\n"):
+                with open(TOKEN_PATH, "rb") as handle:
+                    token = handle.read(65537).decode("utf-8")
+            except (OSError, UnicodeDecodeError):
+                fail("token file is unavailable")
+            if not token or len(token) > 65536 or any(c in token for c in "\x00\r\n"):
                 fail("token file has an invalid encoding")
             return token
 
-        def validate_grok_policy():
-            safe_regular(GROK_CONFIG)
+        def ensure_run_config_dir():
+            # 目標命令與 fetch 同 uid,可以把選項寫進這個 config file 影響下一次
+            # fetch;每次執行前清掉。O_NOFOLLOW + dir_fd:sandbox 寫得到
+            # ~/.cache,若把 doppler-run 換成指向 ~/.doppler 的 symlink,跟隨
+            # 下去就會刪掉使用者的 doppler login,所以 symlink 一律拒絕。
             try:
-                doc, _ = GROK_POLICY["read_config"](GROK_CONFIG)
-                GROK_POLICY["validate_shell_policy"](doc, {
-                    "inherit": "all",
-                    "ignore_default_excludes": True,
-                    "exclude": list(GROK_EXCLUDES),
-                    "include_only": list(GROK_SHELL_ENVIRONMENT_NAMES),
-                })
+                os.makedirs(RUN_CONFIG_DIR, mode=0o700, exist_ok=True)
+                fd = os.open(RUN_CONFIG_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            except OSError:
+                fail("isolated config directory is unavailable or a symlink")
+            try:
+                os.unlink(".doppler.yaml", dir_fd=fd)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                fail("isolated config file cannot be reset")
+            finally:
+                os.close(fd)
+
+        def validate_grok_policy():
+            # read_config 自己做 O_NOFOLLOW + fstat 的型別與 owner 檢查。
+            try:
+                document, _ = GROK_POLICY["read_config"](GROK_CONFIG)
+                GROK_POLICY["validate_shell_policy"](document, GROK_SHELL_POLICY)
             except ValueError:
                 fail("Grok shell environment policy has drifted")
 
         def clean_environment(source):
-            # 前綴清除而非白名單:doppler 有 40 幾個可經 DOPPLER_* 覆寫的全域選項
-            # (api-host、no-verify-tls、dns-resolver 等),逐一列舉遲早漏掉。
-            # wrapper 自己要用的值一律在清除後明確設回或改走 CLI flag。
+            # 前綴清除:doppler 有 40 幾個可經 DOPPLER_* 覆寫的全域選項,逐一列舉
+            # 遲早漏掉。不在 profile 裡的 secret 名字也不會被帶進目標命令。
             return {
                 k: v
                 for k, v in source.items()
-                if k not in SANITIZE and not k.startswith("DOPPLER_")
+                if k not in SENSITIVE and not k.startswith("DOPPLER_")
             }
 
-        def bootstrap_environment(source, token):
-            env = clean_environment(source)
-            stashed = {STASH_PREFIX + n: env.pop(n) for n in TRANSPORT if n in env}
-            env.update(stashed)
-            env["DOPPLER_TOKEN"] = token
-            return env
-
-        def restore_transport(env):
-            # 只有 TRANSPORT 裡的名字能被還原;呼叫者自己預埋的其他 stash 名
-            # 不會變成真名,連前綴形式也不留給目標命令。
-            keep = {n: env[STASH_PREFIX + n] for n in TRANSPORT if STASH_PREFIX + n in env}
-            clean = {k: v for k, v in env.items() if not k.startswith(STASH_PREFIX)}
-            clean.update(keep)
-            return clean
-
-        def bootstrap_argv(profile, command):
-            # --no-verify-tls=false 讓 cobra 的 Changed 為真:config file 的
-            # verify-tls 是唯一沒有 flag 壓的欄位,只靠 reset 搶跑擋不住同 uid
-            # 的背景 writer。加上這個 flag 之後六個 file-scoped 欄位全被 flag
-            # 或 env 蓋住(dashboard-host 在 run 路徑上沒人讀),config file 對
-            # bootstrap 就沒有影響力了,reset 退回 defence-in-depth。
-            # --no-check-version 擋的是版本檢查的網路呼叫;config file 裡那個空
-            # 的 version-check 欄位擋不掉,它是 doppler 重建 config 時的固定欄位。
+        def fetch_argv(profile):
+            # 來源全部走 flag:doppler 的優先序是 flag > env > config file
+            # (doppler-run.bats 對 pinned binary 驗證)。--no-verify-tls=false
+            # 讓 cobra 的 Changed 為真,config file 與 DOPPLER_VERIFY_TLS 都蓋不
+            # 過;--api-host 擋 planted .doppler.yaml 與 DOPPLER_API_HOST 把 token
+            # 送去別處。--no-check-version 擋版本檢查的網路呼叫。
             argv = [
-                "${pkgs.doppler}/bin/doppler", "run", "--no-fallback",
+                DOPPLER, "run", "--no-fallback",
                 "--no-verify-tls=false", "--no-check-version",
-                "--api-host", "https://api.doppler.com",
+                "--api-host", API_HOST,
                 "--config-dir", RUN_CONFIG_DIR,
-                "--project", "dot-nix", "--config", "dev_personal",
+                "--project", PROJECT, "--config", CONFIG,
             ]
             for name in PROFILES[profile]:
                 argv.extend(("--only-secrets", name))
-            # 第二段也要 -I。它是 doppler re-exec 的,環境裡還留著呼叫者的
-            # PYTHONPATH,而這個行程已經持有 DOPPLER_TOKEN 與注入的 secret,
-            # 頂端 import re 發生在 launch() 的邊界檢查之前。
-            argv.extend(("--", sys.executable, "-I", os.path.realpath(__file__),
-                         "--internal-launch", profile, "--", *command))
-            return argv
+            return [*argv, "--", sys.executable, "-I", "-c", PRINTER]
 
-        def validate_value(name, value):
-            if not NAME_RE.fullmatch(name) or not value or any(c in value for c in "\x00\r\n"):
-                fail("injected profile data failed validation")
+        def fetch_environment(token):
+            # 白名單而非清除名單:Go 的 net/http 認 *_PROXY,SSL_CERT_* 會取代
+            # 信任錨,GODEBUG=x509sslcertoverrideplatform=1 讓 darwin 也改從
+            # SSL_CERT_FILE 載入(這個 binary 內建的預設是 0),再加上 DOPPLER_*
+            # 覆寫;逐一列舉遲早漏掉。doppler 沒有 HOME 會直接失敗,PATH 用不到
+            # (子行程是絕對路徑)但固定住。
+            return {"HOME": HOME, "PATH": "/usr/bin:/bin", "DOPPLER_TOKEN": token}
+
+        def fetch(profile, token):
+            # 短命子行程取 secrets 經 pipe 交回:doppler 結束後才 exec 目標命令,
+            # 帶 DOPPLER_TOKEN 的行程不會留在目標命令的祖先鏈上(同 uid 讀得到
+            # 祖先的初始環境,KERN_PROCARGS2 或 /proc/<pid>/environ)。
+            try:
+                result = subprocess.run(
+                    fetch_argv(profile), env=fetch_environment(token),
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    timeout=FETCH_TIMEOUT, check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                fail("Doppler fetch did not complete")
+            if result.returncode != 0:
+                fail("Doppler fetch failed")
+            try:
+                secrets = json.loads(result.stdout)
+            except ValueError:
+                secrets = None
+            if not isinstance(secrets, dict):
+                fail("Doppler fetch returned malformed data")
+            return secrets
 
         def validate_pi(env):
             parsed = urlsplit(env["AZURE_OPENAI_BASE_URL"])
@@ -355,29 +256,24 @@ let
                     fail("Azure deployment map failed validation")
                 seen.add(model)
 
-        def launch(profile, command):
-            required = set(PROFILES[profile])
-            boundary = required | {"DOPPLER_TOKEN"} | BOOTSTRAP_METADATA
-            present = {name for name in SANITIZE if name in os.environ}
-            if present != boundary:
-                fail("injected profile key set is not exact")
-            for name in boundary:
-                validate_value(name, os.environ[name])
-            if (
-                os.environ["DOPPLER_PROJECT"] != "dot-nix"
-                or os.environ["DOPPLER_CONFIG"] != "dev_personal"
-            ):
-                fail("injected Doppler source metadata does not match fixed source")
-            final = restore_transport(clean_environment(os.environ))
+        def launch(profile, command, secrets):
+            # DOPPLER_PROJECT / DOPPLER_CONFIG 來自 API 回應而不是 flag,
+            # 擋的是發給別的 config 的 token。
+            if secrets.get("DOPPLER_PROJECT") != PROJECT or secrets.get("DOPPLER_CONFIG") != CONFIG:
+                fail("Doppler source metadata does not match the pinned project and config")
+            final = clean_environment(os.environ)
             if profile == "azure-grok":
                 final.pop("GROK_CONFIG", None)
                 final.pop("GROK_CONFIG_PATH", None)
-                final["GROK_HOME"] = ${builtins.toJSON "${config.xdg.configHome}/grok"}
+                final["GROK_HOME"] = GROK_HOME
             if profile == "azure-codex":
-                final["CODEX_HOME"] = ${builtins.toJSON "${config.xdg.configHome}/codex"}
+                final["CODEX_HOME"] = CODEX_HOME
             final["DOPPLER_CONFIG_DIR"] = RUN_CONFIG_DIR
-            for name in required:
-                final[name] = os.environ[name]
+            for name in PROFILES[profile]:
+                value = secrets.get(name)
+                if not isinstance(value, str) or not value or any(c in value for c in "\x00\r\n"):
+                    fail("injected profile data failed validation")
+                final[name] = value
             if profile == "azure-pi":
                 validate_pi(final)
             if profile in CF:
@@ -393,35 +289,23 @@ let
                     "CF_ZONE_ID": zone,
                     "CF_ZONE_NAME": zone_name,
                 })
-            final_managed = set(final).intersection(SENSITIVE)
-            expected = required if profile not in CF else {
-                "CF_API_TOKEN", "CLOUDFLARE_API_TOKEN", "CF_ACCOUNT_ID",
-                "CLOUDFLARE_ACCOUNT_ID", "CF_ZONE_ID", "CF_ZONE_NAME",
-            }
-            if final_managed != expected or "DOPPLER_TOKEN" in final:
-                fail("target managed environment is not exact")
             os.execvpe(command[0], command, final)
 
         def main():
-            if len(sys.argv) >= 2 and sys.argv[1] == "--internal-launch":
-                if len(sys.argv) < 5 or sys.argv[3] != "--" or sys.argv[2] not in PROFILES:
-                    fail("invalid internal invocation")
-                launch(sys.argv[2], sys.argv[4:])
             if len(sys.argv) < 4 or sys.argv[2] != "--" or sys.argv[1] not in PROFILES:
                 fail("usage: doppler-run <fixed-profile> -- <command> [args...]")
-            profile = sys.argv[1]
-            command = sys.argv[3:]
+            profile, command = sys.argv[1], sys.argv[3:]
             if profile == "azure-grok":
                 validate_grok_policy()
             token = read_token()
             ensure_run_config_dir()
-            # 來源固定全部走 flag:doppler 的優先序是 flag > env > config file。
-            env = bootstrap_environment(os.environ, token)
-            argv = bootstrap_argv(profile, command)
-            os.execve(argv[0], argv, env)
+            launch(profile, command, fetch(profile, token))
 
         if __name__ == "__main__":
-            main()
+            try:
+                main()
+            except KeyboardInterrupt:
+                raise SystemExit(130) from None
       ''} "$@"
     '';
   };
