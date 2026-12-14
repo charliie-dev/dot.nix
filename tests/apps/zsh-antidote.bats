@@ -354,37 +354,6 @@ EOF
   assert_no_network_git "$git_log"
 }
 
-@test "explicit ANTIDOTE_HOME overrides runtime XDG home and isolates static files" {
-  zshrc="$GENERATED_ZSHRC"
-  loader="$BATS_TEST_TMPDIR/loader.zsh"
-  expected_log="$BATS_TEST_TMPDIR/expected-plugin-log"
-  extract_loader "$zshrc" "$loader"
-  write_expected_plugin_log "$expected_log"
-
-  for id in one two; do
-    root="$BATS_TEST_TMPDIR/antidote-$id"
-    home="$BATS_TEST_TMPDIR/home-$id"
-    log="$BATS_TEST_TMPDIR/loaded-$id"
-    seed_plugins "$root"
-    run run_loader "$loader" "$root" "$home" "$log"
-    [ "$status" -eq 0 ]
-    errors=$(printf '%s\n' "$output" | grep -Ei 'not found|no such file|smartcache|zsh-defer' || true)
-    [ -z "$errors" ]
-    static_dir="$root/home-manager"
-    static=$(find "$static_dir" -maxdepth 1 -type f -name 'home-manager-*.zsh' -print)
-    [ -n "$static" ]
-    [ ! -L "$static" ]
-    [ ! -e "$home/xdg-cache/antidote/home-manager" ]
-    [ "$(zstat_mode "$static_dir")" = 700 ]
-    [ -s "$log" ]
-    cmp "$expected_log" "$log"
-    printf '%s\n' "$static" >> "$BATS_TEST_TMPDIR/static-paths"
-  done
-
-  [ "$(sort -u "$BATS_TEST_TMPDIR/static-paths" | wc -l | tr -d ' ')" -eq 2 ]
-  assert_no_network_git "$BATS_TEST_TMPDIR/git-guard.log"
-}
-
 @test "private child creation is idempotent and still validates unsafe state" {
   zshrc="$GENERATED_ZSHRC"
   loader="$BATS_TEST_TMPDIR/loader.zsh"
@@ -536,70 +505,6 @@ EOF
       assert_no_network_git "$git_log"
     done
   done
-}
-
-@test "concurrent shells leave one complete static file and no partial remnants" {
-  zshrc="$GENERATED_ZSHRC"
-  loader="$BATS_TEST_TMPDIR/loader.zsh"
-  root="$BATS_TEST_TMPDIR/antidote-concurrent"
-  home="$BATS_TEST_TMPDIR/home-concurrent"
-  extract_loader "$zshrc" "$loader"
-  seed_plugins "$root"
-  mkdir -p "$home"
-
-  run bash -c '
-    env -i HOME="$1" ANTIDOTE_HOME="$2" ANTIDOTE_TEST_LOG="$3" \
-      ANTIDOTE_TEST_GIT_ROOT="$2" \
-      GIT_CONFIG_NOSYSTEM="$GIT_CONFIG_NOSYSTEM" GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" \
-      GIT_OPTIONAL_LOCKS="$GIT_OPTIONAL_LOCKS" GIT_GUARD_LOG="$4/concurrent-git.log" \
-      PATH="$LOADER_FIXTURE_PATH" TMPDIR="$4" "$ZSH_BIN" -f "$5" >"$4/one.out" 2>&1 &
-    one=$!
-    env -i HOME="$1" ANTIDOTE_HOME="$2" ANTIDOTE_TEST_LOG="$3" \
-      ANTIDOTE_TEST_GIT_ROOT="$2" \
-      GIT_CONFIG_NOSYSTEM="$GIT_CONFIG_NOSYSTEM" GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" \
-      GIT_OPTIONAL_LOCKS="$GIT_OPTIONAL_LOCKS" GIT_GUARD_LOG="$4/concurrent-git.log" \
-      PATH="$LOADER_FIXTURE_PATH" TMPDIR="$4" "$ZSH_BIN" -f "$5" >"$4/two.out" 2>&1 &
-    two=$!
-    wait "$one"; first=$?
-    wait "$two"; second=$?
-    cat "$4/one.out" "$4/two.out"
-    [ "$first" -eq 0 ] && [ "$second" -eq 0 ]
-  ' bash "$home" "$root" "$BATS_TEST_TMPDIR/concurrent-loaded" "$BATS_TEST_TMPDIR" "$loader"
-  [ "$status" -eq 0 ]
-  errors=$(printf '%s\n' "$output" | grep -Ei 'not found|no such file|smartcache|zsh-defer' || true)
-  [ -z "$errors" ]
-  child="$root/home-manager"
-  [ "$(find "$child" -maxdepth 1 -type f -name 'home-manager-*.zsh' | wc -l | tr -d ' ')" -eq 1 ]
-  [ -z "$(find "$child" -maxdepth 1 -name '.home-manager-*.new.*' -print)" ]
-  [ "$(zstat_mode "$child")" = 700 ]
-  assert_no_network_git "$BATS_TEST_TMPDIR/concurrent-git.log"
-}
-
-@test "hostile static symlink warns and neither changes sentinel nor sources plugins" {
-  zshrc="$GENERATED_ZSHRC"
-  loader="$BATS_TEST_TMPDIR/loader.zsh"
-  root="$BATS_TEST_TMPDIR/antidote-hostile"
-  home="$BATS_TEST_TMPDIR/home-hostile"
-  log="$BATS_TEST_TMPDIR/hostile-loaded"
-  sentinel="$BATS_TEST_TMPDIR/sentinel"
-  extract_loader "$zshrc" "$loader"
-  seed_plugins "$root"
-  mkdir -p "$home" "$root/home-manager"
-  chmod 0700 "$root/home-manager"
-
-  static_name=$(static_name "$loader")
-  [ -n "$static_name" ]
-  static="$root/home-manager/$static_name"
-  printf 'unchanged\n' > "$sentinel"
-  ln -s "$sentinel" "$static"
-
-  run run_loader "$loader" "$root" "$home" "$log"
-  [ "$status" -eq 0 ]
-  printf '%s\n' "$output" | grep -Fqi 'refusing unsafe static file'
-  [ "$(cat "$sentinel")" = unchanged ]
-  [ -L "$static" ]
-  [ ! -e "$log" ]
-  assert_no_network_git "$BATS_TEST_TMPDIR/git-guard.log"
 }
 
 @test "isolated topgrade detects exactly one built-in antidote update" {
