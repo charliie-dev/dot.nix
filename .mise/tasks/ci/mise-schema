@@ -7,7 +7,7 @@
 # `mise` runtime. Build just the rendered ~/.config/mise/config.toml for every
 # host of this system and check it against the published schema, which types
 # each backend's tool options. Mirrors the `mise-schema` step of the
-# eval-hosts job in .github/workflows/ci.yml.
+# eval-hosts job in .github/workflows/full.yml.
 set -uo pipefail
 
 schema="https://mise.jdx.dev/schema/mise.json"
