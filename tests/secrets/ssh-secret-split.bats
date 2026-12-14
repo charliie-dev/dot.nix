@@ -9,7 +9,15 @@ setup_file() {
   nix eval --json --impure --expr "
     let
       f = builtins.getFlake \"git+file://$REPO\";
-      hosts = import $REPO/hosts.nix;
+      hostDefs = import $REPO/hosts.nix;
+      # Expected groups follow flake.nix: a shared host is its base host's flags overlaid by its own,
+      # enableSshSecrets defaults to enableSecrets, and signing needs the SSH baseline.
+      effective = h: if h ? sharedConfig then hostDefs.\${h.sharedConfig} // h else h;
+      expect = h:
+        let
+          app = h.enableSecrets or false;
+          ssh = h.enableSshSecrets or app;
+        in { inherit app ssh; sign = ssh && (h.enableSigningAgent or false); };
       synthetic = enableSecrets: enableSshSecrets:
         f.lib.mkHomeConfiguration \"synthetic\" {
           system = \"x86_64-linux\";
@@ -38,7 +46,8 @@ setup_file() {
           sopsAgent = cfg.launchd.agents ? sops-nix-sync;
         };
     in {
-      hosts = builtins.mapAttrs (name: _: summarize f.homeConfigurations.\${name}) hosts;
+      hosts = builtins.mapAttrs (name: h:
+        summarize f.homeConfigurations.\${name} // { expected = expect (effective h); }) hostDefs;
       falseFalse = summarize (synthetic false false);
       appOnly = summarize (synthetic true false);
     }
@@ -72,21 +81,13 @@ assert_matrix() {
   fi
 }
 
-@test "application-enabled fleet hosts retain both secret groups" {
-  for host in \
-    'charles@24041-LABNB01' 'charles@24041-LABNB01.local' \
-    'charles@callisto' 'charles@pluto'; do
-    assert_matrix "$host" true true true
-  done
-}
-
-@test "RDSrv01 and all shared aliases have SSH baseline without Doppler" {
-  for host in \
-    'charles@RDSrv01' 'charles@rdsrv02' 'charles@ra-lab' \
-    'charles@prod-deploy' 'charles@ra06-claude'; do
-    assert_matrix "$host" false true false
-  done
-  assert_matrix 'charles@dcf-dev' false true true
+@test "every host in hosts.nix gets the secret groups its flags select" {
+  count=0
+  while IFS=$'\t' read -r host app ssh sign; do
+    assert_matrix "$host" "$app" "$ssh" "$sign"
+    count=$((count + 1))
+  done < <(jq -r '.hosts | to_entries[] | [.key, .value.expected.app, .value.expected.ssh, .value.expected.sign] | @tsv' "$MATRIX_JSON")
+  [ "$count" -eq "$(nix eval --impure --expr "builtins.length (builtins.attrNames (import $REPO/hosts.nix))")" ]
 }
 
 @test "synthetic unspecified policy evaluates to both groups disabled" {
