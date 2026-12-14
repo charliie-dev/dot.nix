@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# ci-covers: modules/apps/ssh.nix modules/apps/zsh/completion.nix modules/secrets/doppler.nix modules/secrets/sops.nix
 
 REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
 

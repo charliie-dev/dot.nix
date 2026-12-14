@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# ci-covers: modules/apps/zsh/antidote-bundle.nix modules/apps/zsh/plugins.nix modules/apps/zsh/core.nix
 
 load "../lib/home-config"
 

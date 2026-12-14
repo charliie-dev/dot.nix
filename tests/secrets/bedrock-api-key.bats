@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# ci-covers: conf.d/bedrock-api-key/* modules/apps/zsh/functions.nix modules/secrets/doppler.nix tests/lib/bedrock_*.py
 
 load "../lib/home-config"
 

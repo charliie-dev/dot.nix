@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# ci-covers: conf.d/bedrock-api-key/grok_policy.py modules/secrets/doppler.nix
 
 load "../lib/home-config"
 

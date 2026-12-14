@@ -1,4 +1,6 @@
 #!/usr/bin/env bats
+# ci-covers: modules/runtime/docker.nix
+# ci-platforms: linux darwin
 
 load "../lib/home-config"
 

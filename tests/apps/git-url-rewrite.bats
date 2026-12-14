@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# ci-covers: modules/apps/git.nix
 
 load "../lib/home-config"
 

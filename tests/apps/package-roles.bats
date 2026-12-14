@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# ci-covers: modules/apps/_packages.nix modules/apps/default.nix modules/platform/linux.nix
 
 REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
 

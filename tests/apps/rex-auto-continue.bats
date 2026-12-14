@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# ci-covers: modules/apps/rex/* tests/lib/rex_auto_continue_test.py
 
 # Fixtures for the agent_auto_continue actions in modules/apps/rex/init.lua; the cases live in
 # tests/lib/rex_auto_continue_test.py and load init.lua into Lua with a mock rex global.

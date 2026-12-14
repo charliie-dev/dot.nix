@@ -1,13 +1,14 @@
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 ---
 # Host evaluation and the Bats suites need a Home Manager evaluation per host, which takes minutes
-# on a cold runner (over 20 on macOS). They run nightly and on demand instead of on every pull
-# request; run them on a branch with `gh workflow run full.yml --ref <branch>`.
+# on a cold runner (over 20 on macOS). Pull requests run only what their changed paths reach
+# (ci.yml, .mise/tasks/ci/affected); this full run covers every host and suite twice a month and
+# on demand: `gh workflow run full.yml --ref <branch>`.
 name: "CI: Full suite"
 on:
   workflow_dispatch:
   schedule:
-    - cron: 0 2 * * * # daily at 02:00 UTC, after the Sunday lockfile update
+    - cron: 0 2 1,15 * * # 02:00 UTC on the 1st and 15th, roughly every two weeks
 
 # id-token: write omitted — not using FlakeHub cache
 permissions:

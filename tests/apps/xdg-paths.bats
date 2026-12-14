@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# ci-covers: modules/apps/bash.nix modules/apps/mise.nix modules/runtime/mise.nix modules/runtime/binary-stubs.nix
 
 load "../lib/home-config"
 
