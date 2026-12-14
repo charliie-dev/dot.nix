@@ -20,7 +20,7 @@ setup_file() {
   export TOPGRADE_CONFIG TOPGRADE_BIN GIT_BIN NIX_BIN
 }
 
-@test "topgrade runs determinate before one home-manager switch and then brew" {
+@test "topgrade runs determinate before one home-manager switch, then brew on macOS" {
   home="$BATS_TEST_TMPDIR/home"
   bin="$BATS_TEST_TMPDIR/bin"
   mkdir -p "$home/.config/topgrade.d" "$bin"
@@ -30,7 +30,11 @@ setup_file() {
   # The steps under test only show up when their tool is on PATH. The stubs are never executed
   # in a dry run; nh and determinate-nixd are there so that nix_handler = "autodetect" or a
   # re-enabled built-in nix step would show in the output. Nix itself identifies Determinate.
-  for tool in brew home-manager nh determinate-nixd; do
+  # Homebrew only exists on the macOS hosts; on Linux topgrade's Cask step fails outright, so a
+  # brew stub there would test a setup no host has.
+  tools=(home-manager nh determinate-nixd)
+  [[ "$OSTYPE" != darwin* ]] || tools+=(brew)
+  for tool in "${tools[@]}"; do
     printf '#!/bin/sh\nexit 0\n' > "$bin/$tool"
     chmod +x "$bin/$tool"
   done
@@ -65,8 +69,7 @@ setup_file() {
   [ "$profile_count" -eq 0 ]
   [ "$git_line" -lt "$determinate_line" ]
   [ "$determinate_line" -lt "$home_manager_line" ]
-  [[ "$output" == *"home-manager switch"*"brew upgrade --formula"* ]]
   if [[ "$OSTYPE" == darwin* ]]; then
-    [[ "$output" == *"brew upgrade --formula"*"- Cask"* ]]
+    [[ "$output" == *"home-manager switch"*"brew upgrade --formula"*"- Cask"* ]]
   fi
 }
