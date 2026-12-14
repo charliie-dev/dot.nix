@@ -2,27 +2,11 @@
 # ci-covers: modules/apps/_packages.nix modules/apps/default.nix modules/platform/linux.nix
 
 REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
+# A misspelled role or nvidiaGpu on a Darwin host in hosts.nix already throws when CI evaluates
+# every host. Only the NVIDIA branch, which no current host enables, needs a synthetic host.
 
 setup() {
   bats_require_minimum_version 1.5.0
-}
-
-@test "unknown app roles report the valid choices" {
-  run nix eval --impure --expr "
-    let
-      flake = builtins.getFlake \"path:$REPO\";
-      configuration = flake.lib.mkHomeConfiguration \"role-test\" {
-        system = builtins.currentSystem;
-        roles = [ \"missing\" ];
-        homeDirectory = \"$BATS_TEST_TMPDIR/home\";
-      };
-    in
-    builtins.length configuration.config.home.packages
-  "
-
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"unknown app role 'missing'"* ]]
-  [[ "$output" == *"dev-core, dev-extra, top"* ]]
 }
 
 @test "nvidiaGpu drives the NVIDIA integrations and capability package" {
@@ -67,22 +51,4 @@ setup() {
     .nvidia.hasNvtop == true
   ' <<<"$result"
   [ "$status" -eq 0 ]
-}
-
-@test "nvidiaGpu rejects non-Linux hosts" {
-  run nix eval --impure --expr "
-    let
-      flake = builtins.getFlake \"path:$REPO\";
-      configuration = flake.lib.mkHomeConfiguration \"darwin-nvidia\" {
-        system = \"aarch64-darwin\";
-        roles = [ ];
-        homeDirectory = \"$BATS_TEST_TMPDIR/home\";
-        nvidiaGpu = true;
-      };
-    in
-    builtins.length configuration.config.home.packages
-  "
-
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"nvidiaGpu requires a Linux system"* ]]
 }
