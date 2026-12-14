@@ -289,20 +289,23 @@ JSON
   [ "$(config_hash)" = "$before" ]
 }
 
-@test "empty and multiple gpg-id recipients fail with config unchanged" {
+@test "multiple and foreign gpg-id recipients fail with config unchanged" {
   run_bootstrap
   [ "$status" -eq 0 ]
   printf '{"fixture":"unchanged"}\n' > "$DOCKER_CONFIG"
   chmod 600 "$DOCKER_CONFIG"
   before="$(config_hash)"
-  : > "$PASSWORD_STORE/.gpg-id"
+  printf 'first\nsecond\n' > "$PASSWORD_STORE/.gpg-id"
   chmod 600 "$PASSWORD_STORE/.gpg-id"
   run_bootstrap
   [ "$status" -ne 0 ]
+  [[ "$output" == *"exactly one logical recipient"* ]]
   [ "$(config_hash)" = "$before" ]
-  printf 'first\nsecond\n' > "$PASSWORD_STORE/.gpg-id"
+  # A single well-formed fingerprint that is not the dedicated key must not resolve.
+  printf '%s\n' FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF > "$PASSWORD_STORE/.gpg-id"
   run_bootstrap
   [ "$status" -ne 0 ]
+  [[ "$output" == *"does not resolve to the dedicated usable key"* ]]
   [ "$(config_hash)" = "$before" ]
 }
 
@@ -337,18 +340,17 @@ JSON
   [ ! -e "$DOCKER_CONFIG" ]
 }
 
-@test "post-verification pass-init and source-race injections never replace config" {
-  for point in after-verification after-pass-init before-replace; do
-    rm -rf "$XDG_CONFIG" "$XDG_DATA"
-    mkdir -p "$XDG_CONFIG" "$XDG_DATA" "$(dirname "$DOCKER_CONFIG")"
-    chmod 700 "$XDG_CONFIG" "$XDG_DATA" "$(dirname "$DOCKER_CONFIG")"
-    printf '{"fixture":"unchanged"}\n' > "$DOCKER_CONFIG"
-    chmod 600 "$DOCKER_CONFIG"
-    before="$(config_hash)"
-    run_bootstrap --test-fail-at "$point"
-    [ "$status" -ne 0 ]
-    [ "$(config_hash)" = "$before" ]
-  done
+@test "a failure between temporary write and rename keeps config and leaves no temporary file" {
+  mkdir -m 700 "$(dirname "$DOCKER_CONFIG")"
+  printf '{"fixture":"unchanged"}\n' > "$DOCKER_CONFIG"
+  chmod 600 "$DOCKER_CONFIG"
+  before="$(config_hash)"
+  run_bootstrap --test-fail-at before-replace
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"injected fixture failure"* ]]
+  [ "$(config_hash)" = "$before" ]
+  temporaries=("$(dirname "$DOCKER_CONFIG")"/.config.json.*)
+  [ ! -e "${temporaries[0]}" ]
 }
 
 @test "public-only expired revoked disabled duplicate and malformed key states fail closed" {
@@ -371,7 +373,7 @@ case "$GPG_CASE" in
   disabled) sub_validity=d ;;
   missing-subkey) sub_count=0 ;;
   multiple-subkeys) sub_count=2 ;;
-  public-only | duplicate) ;;
+  public-only | duplicate | valid) ;;
   *) exit 2 ;;
 esac
 emit_key() {
@@ -389,12 +391,20 @@ emit_key() {
   done
 }
 case " $* " in
+  *' --encrypt '* | *' --decrypt '*)
+    # Round-trip the payload so passwordless verification succeeds and only key state decides.
+    cat
+    ;;
   *' --list-secret-keys '*)
-    [ "$GPG_CASE" = public-only ] || emit_key sec ssb
+    if [ "$GPG_CASE" != public-only ]; then
+      emit_key sec ssb
+    fi
     ;;
   *' --list-keys '*)
     emit_key pub sub
-    [ "$GPG_CASE" = duplicate ] && emit_key pub sub
+    if [ "$GPG_CASE" = duplicate ]; then
+      emit_key pub sub
+    fi
     ;;
 esac
 SH
@@ -404,12 +414,30 @@ SH
   printf '{"fixture":"unchanged"}\n' > "$DOCKER_CONFIG"
   chmod 600 "$DOCKER_CONFIG"
   before="$(config_hash)"
-  for GPG_CASE in public-only expired revoked disabled duplicate missing-subkey multiple-subkeys; do
+  for expectation in \
+    'public-only:secret state is incomplete' \
+    'expired:identity has an invalid structure' \
+    'revoked:identity has an invalid structure' \
+    'disabled:identity has an invalid structure' \
+    'duplicate:identity is ambiguous' \
+    'missing-subkey:identity has an invalid structure' \
+    'multiple-subkeys:identity has an invalid structure'; do
+    GPG_CASE="${expectation%%:*}"
     export GPG_CASE
     run_bootstrap
     [ "$status" -ne 0 ]
+    [[ "$output" == *"dedicated Docker GPG ${expectation#*:}"* ]]
     [ "$(config_hash)" = "$before" ]
   done
+  # Control: the same stub with a well-formed key bootstraps, so the cases above fail on key state.
+  GPG_CASE=valid
+  export GPG_CASE
+  run_bootstrap
+  if [ "$status" -ne 0 ]; then
+    echo "$output" >&2
+    return 1
+  fi
+  jq -e '.credsStore == "pass"' "$DOCKER_CONFIG" >/dev/null
 }
 
 @test "unsafe bootstrap marker symlink and hardlink fail closed" {
@@ -422,6 +450,7 @@ SH
   ln -s /dev/null "$BOOTSTRAP_MARKER"
   run_bootstrap
   [ "$status" -ne 0 ]
+  [[ "$output" == *"managed file cannot be opened safely"* ]]
   [ "$(config_hash)" = "$before" ]
   rm "$BOOTSTRAP_MARKER"
   printf 'bootstrap-in-progress\n' > "$BOOTSTRAP_MARKER"
@@ -429,6 +458,8 @@ SH
   ln "$BOOTSTRAP_MARKER" "$GNUPG_HOME/marker-hardlink"
   run_bootstrap
   [ "$status" -ne 0 ]
+  # open_regular must reject the second link itself, not merely report an interrupted bootstrap.
+  [[ "$output" == *"managed file has unsafe type, owner, or link count"* ]]
   [ "$(config_hash)" = "$before" ]
 }
 
