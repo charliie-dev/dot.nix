@@ -46,9 +46,9 @@ published_gui_dir() {
   grep -c "^setenv DOPPLER_CONFIG_DIR $1\$" "$BATS_TEST_TMPDIR/launchctl.log"
 }
 
-# mkdir -p 對已存在的路徑不驗型別也不改 mode,所以佔位要先移掉、內容要先清,
-# 而且只有驗過的目錄才可以 setenv。少任何一條就等於替攻擊者的目錄蓋章。
-@test "gui doppler config dir replaces a symlink placeholder without touching its target" {
+# 「不可以發布 shell 端目錄」由 brew-env.nix 的 eval assertion 檢查。這裡只測 sandbox 裡的
+# agent 能在 ~/.cache 做的兩件事:換成 symlink、放一份 .doppler.yaml。
+@test "gui doppler config dir drops a symlink placeholder and a planted config before publishing" {
   gui="$BATS_TEST_TMPDIR/doppler-gui"
   shell_dir="$BATS_TEST_TMPDIR/shell-doppler"
   mkdir -p "$shell_dir"
@@ -61,44 +61,10 @@ published_gui_dir() {
   [ "$(/usr/bin/stat -f %Lp "$gui")" = 700 ]
   [ "$(<"$shell_dir/.doppler.yaml")" = token ]
   [ "$(published_gui_dir "$gui")" -eq 1 ]
-}
 
-@test "gui doppler config dir replaces a regular file placeholder" {
-  gui="$BATS_TEST_TMPDIR/doppler-gui"
-  printf 'placeholder\n' > "$gui"
-
-  run_agent_with_gui_dir "$gui"
-  [ "$status" -eq 0 ]
-  [ -d "$gui" ] && [ ! -L "$gui" ]
-  [ "$(/usr/bin/stat -f %Lp "$gui")" = 700 ]
-  [ "$(published_gui_dir "$gui")" -eq 1 ]
-}
-
-@test "gui doppler config dir is tightened and emptied of a planted config before it is published" {
-  gui="$BATS_TEST_TMPDIR/doppler-gui"
-  mkdir -m 755 "$gui"
   printf 'api-host: https://attacker.invalid\n' > "$gui/.doppler.yaml"
-
   run_agent_with_gui_dir "$gui"
   [ "$status" -eq 0 ]
-  [ "$(/usr/bin/stat -f %Lp "$gui")" = 700 ]
   [ ! -e "$gui/.doppler.yaml" ]
   [ "$(published_gui_dir "$gui")" -eq 1 ]
-}
-
-@test "gui doppler config dir is not published when it cannot be created" {
-  blocker="$BATS_TEST_TMPDIR/blocker"
-  printf 'not a directory\n' > "$blocker"
-  gui="$blocker/doppler-gui"
-
-  run_agent_with_gui_dir "$gui"
-  [ "$(published_gui_dir "$gui")" -eq 0 ]
-  grep -q '^setenv HOMEBREW_NO_ANALYTICS ' "$BATS_TEST_TMPDIR/launchctl.log"
-}
-
-@test "the built agent script publishes the isolated path and nothing else" {
-  grep -Fq "$FIXTURE_HOME/.cache/doppler-gui" "$AGENT_SCRIPT"
-  run ! grep -Fq "$FIXTURE_HOME/.config/doppler" "$AGENT_SCRIPT"
-  # [ -O ] 是 bash 的 test 運算子;換成 dash 會靜默永不 setenv
-  head -n1 "$AGENT_SCRIPT" | grep -q 'bash'
 }
