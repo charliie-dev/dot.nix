@@ -38,6 +38,21 @@
     sharedConfig = "charles@dorcus";
     system = "aarch64-darwin";
   };
+  # Mac Studio (M3 Ultra); first deploy without secrets until its age key is enrolled
+  "charles@mac-studio-node1" = {
+    system = "aarch64-darwin";
+    roles = [
+      "dev-core"
+      "dev-extra"
+      "top"
+    ];
+    homeDirectory = "/Users/charles";
+    enableSecrets = false;
+  };
+  "charles@mac-studio-node1.local" = {
+    sharedConfig = "charles@mac-studio-node1";
+    system = "aarch64-darwin";
+  };
   "charles@callisto" = {
     system = "x86_64-linux";
     roles = [
