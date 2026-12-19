@@ -147,13 +147,6 @@ in
           lazy_bins = [ "sem" ];
         };
         "go:golang.org/x/vuln/cmd/govulncheck" = "latest"; # project-wide Go vulnerability scanner
-        # NVIDIA garak, LLM vulnerability scanner. Pulls in torch and transformers, so
-        # it installs on first use only.
-        "pipx:garak" = {
-          version = "latest";
-          lazy = true;
-          lazy_bins = [ "garak" ];
-        };
         "npm:@rivolink/leaf" = "latest";
         # Terraform CLI for editor checks (nvim-lint terraform_validate). Projects
         # still pin their own version in mise.toml. Pinned for HCSEC-2026-64 (#15),
