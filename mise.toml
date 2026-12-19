@@ -7,7 +7,8 @@ task.output = "keep-order"
 # tests/**/*.bats 的執行器;CI 使用固定版本。
 bats = "1.14.0"
 # hk.pkl 的 pre-commit secret 掃描;其他 linter 來自全域 mise 設定。
-betterleaks = "1.9.0"
+# 2.x: hk >= 2.18 的 builtin 呼叫 `betterleaks fs`,1.x 只有 `dir`。
+betterleaks = "2.0.3"
 
 # ------------------------------------------------------------------------------
 [env]
