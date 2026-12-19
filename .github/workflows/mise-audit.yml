@@ -63,11 +63,19 @@ jobs:
         id: audit
         env:
           MISE_DISABLE_TOOLS: bats,betterleaks
+          # Without a token mise resolves github:/aqua:/packslip: versions anonymously and runs
+          # into the 60-requests-per-hour limit, leaving those tools unchecked.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           status=0
           mise run ci:mise-audit || status=$?
           echo "status=$status" >> "$GITHUB_OUTPUT"
           if [ "$status" -ge 2 ]; then exit "$status"; fi
+
+      - name: Summarize SARIF
+        if: hashFiles('mise-audit.sarif') != ''
+        run: |
+          jq -r '.runs[] | "\(.automationDetails.id) results=\(.results | length) rules=\(.tool.driver.rules | length) no-location=\([.results[] | select((.locations // []) | length == 0)] | length)"' mise-audit.sarif
 
       - name: Upload SARIF
         if: hashFiles('mise-audit.sarif') != ''
