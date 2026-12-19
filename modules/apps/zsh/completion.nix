@@ -81,10 +81,42 @@ in
       zstyle ':completion:*:git-checkout:*' sort false
     '')
 
+    (lib.mkOrder 565 ''
+      # mise tools whose own zsh completion carapace lacks. Regenerated in the background when
+      # missing or older than the tool's shim, so a new version's file applies from the next shell
+      # (compinit right after this reads the directory core.nix puts on fpath). compinit rebuilds
+      # its dump only when the number of completion files changes, so drop the dump after a write.
+      () {
+        local dir="$XDG_DATA_HOME/zsh/site-functions"
+        local shims="''${MISE_DATA_DIR:-$XDG_DATA_HOME/mise}/shims"
+        local dump="$XDG_CACHE_HOME/zsh/zcompdump"
+        local -A gen=(ruff 'generate-shell-completion zsh' tombi 'completion zsh')
+        local tool
+        for tool in ''${(k)gen}; do
+          [[ -x $shims/$tool ]] || continue
+          [[ -s $dir/_$tool && $dir/_$tool -nt $shims/$tool ]] && continue
+          {
+            if $shims/$tool ''${=gen[$tool]} >| $dir/_$tool.tmp 2>/dev/null; then
+              mv -f $dir/_$tool.tmp $dir/_$tool && rm -f $dump $dump.zwc
+            else
+              rm -f $dir/_$tool.tmp
+            fi
+          } &!
+        done
+      }
+    '')
+
     (lib.mkOrder 950 ''
       # Disable zsh's built-in SSH completers after compinit, but before
       # carapace registers the custom specs and Host-only overlay.
       compdef -d ssh scp rsync
+    '')
+
+    (lib.mkOrder 1020 ''
+      # After carapace: options parsed from `--help` for tools with no other completion. Only the
+      # ones whose help _gnu_generic actually turns into options when Tab is pressed; shellcheck,
+      # hadolint, gofumpt, govulncheck, tokei, duf and stylua yield nothing.
+      compdef _gnu_generic tflint prettier oxlint cmake-format beautysh choose qsv wget2
     '')
   ];
 }
