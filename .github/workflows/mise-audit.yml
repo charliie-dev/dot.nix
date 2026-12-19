@@ -1,0 +1,76 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+---
+name: "CI: mise audit"
+# Audits the global mise tools modules/apps/mise.nix renders for each host (mise run ci:mise-audit)
+# against OSV.dev and uploads the result to code scanning. Findings show up as code scanning alerts
+# instead of failing the run; the job fails only when the audit itself cannot run.
+on:
+  push:
+    branches: [main]
+    paths:
+      - modules/apps/mise.nix
+      - hosts.nix
+      - flake.lock
+      - .mise/tasks/ci/mise-audit
+      - .github/workflows/mise-audit.yml
+  schedule:
+    - cron: "0 23 * * 0" # Monday 07:00 Asia/Taipei
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mise-audit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS arm64 runners are often short of capacity; their hosts render the darwin-only tools.
+        runner: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f # v3
+        with:
+          extra-conf: |
+            extra-substituters = https://catppuccin.cachix.org
+            extra-trusted-public-keys = catppuccin.cachix.org-1:noG/4HkbhJb+lUAdKrph6LaozJvAeEEZj4N732IysmU=
+
+      # nixpkgs' mise lags the release that has `mise audit --format sarif`.
+      - name: Install mise
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.13
+          install: false
+
+      - name: Audit rendered mise configs
+        id: audit
+        env:
+          MISE_DISABLE_TOOLS: bats,betterleaks
+        run: |
+          status=0
+          mise run ci:mise-audit || status=$?
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          if [ "$status" -ge 2 ]; then exit "$status"; fi
+
+      - name: Upload SARIF
+        if: hashFiles('mise-audit.sarif') != ''
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: mise-audit.sarif

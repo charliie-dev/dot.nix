@@ -16,3 +16,7 @@ docs/
 /CLAUDE.md
 /opencode.json
 # END Ruler Generated Files
+
+# mise run ci:mise-audit
+/mise-audit/
+/mise-audit.sarif
