@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+# PYTHONSTARTUP file (modules/core.nix): sourced by the interpreter, never executed.
 def is_vanilla() -> bool:
     """:return: whether running "vanilla" Python"""
     import sys

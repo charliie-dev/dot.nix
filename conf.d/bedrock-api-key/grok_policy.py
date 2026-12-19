@@ -2,10 +2,9 @@
 
 import os
 import stat
+import tomllib
 from pathlib import Path
 from typing import Any
-
-import tomllib
 
 KEY_NAME = "AWS_BEARER_TOKEN_BEDROCK"
 PROVIDER = "bedrock-doppler"
