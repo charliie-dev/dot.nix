@@ -120,13 +120,13 @@ let
         CF = {
             "cloudflare-charliie": (
                 "CF_TOKEN_CHARLIIE_RO",
-                "864dd04341d2aca5804853428630fbc4",
+                "864dd04341d2aca5804853428630fbc4",  # betterleaks:allow account ID, not a secret
                 "81b636594b5278a3f8c9d7e386b71f3c",
                 "charliie.dev",
             ),
             "cloudflare-anmo": (
                 "CF_TOKEN_ANMO_RO",
-                "8970faafb1d450c722678d598a626820",
+                "8970faafb1d450c722678d598a626820",  # betterleaks:allow account ID, not a secret
                 "3013ec25b311952bdab9e8284c6ca79a",
                 "anmo.tw",
             ),

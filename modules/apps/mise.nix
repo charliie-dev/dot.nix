@@ -254,6 +254,17 @@ in
         # own content-bound `mise trust`, which an edit to the file revokes;
         # under trusted_config_paths (below) mise skips that check.
         paranoid = [ "env_files" ];
+        # Never wait on a confirmation, password or picker, even on a TTY: agents run
+        # commands in a PTY and used to hang at the trust dialog. Unanswered questions
+        # count as declined; commands that need confirmation then ask for --yes.
+        # Needs mise >= 2026.12.13: older releases warn "unknown field settings.prompt"
+        # on every command. Uncomment once the mise package here reaches that version.
+        # prompt = false;
+        # Forget tracked configs not loaded for this long, so stale scratch projects stop
+        # keeping tool versions alive (mise default since 2026.11.13; pinned explicitly).
+        prune = {
+          forget_unused_after = "90d";
+        };
         use_versions_host = false; # bypass the flaky mise-versions CDN
         task = {
           output = "keep-order";
@@ -264,6 +275,10 @@ in
         # python3.<minor>. Only shims are affected: under `mise activate` the tool
         # bin directory still joins PATH.
         shims = {
+          # A shim run in a directory with an untrusted config (fresh clone opened by an
+          # agent or editor) warns and runs with the rest of the config instead of failing.
+          # Global-only setting; nothing from the skipped file applies.
+          untrusted_config = "skip";
           exclude = [
             "python"
             "python3"

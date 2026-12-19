@@ -1,6 +1,6 @@
-amends "package://github.com/jdx/hk/releases/download/v2.5.0/hk@2.5.0#/Config.pkl"
+amends "hk:/Config.pkl"
 
-import "package://github.com/jdx/hk/releases/download/v2.5.0/hk@2.5.0#/Builtins.pkl"
+import "hk:/Builtins.pkl"
 
 // File-scoped checks for each commit. These top-level steps create the
 // `check`, `fix` and `pre-commit` hooks; pre-commit fixes staged files only,
