@@ -2,8 +2,9 @@
 ---
 name: "CI: mise audit"
 # Audits the global mise tools modules/apps/mise.nix renders for each host (mise run ci:mise-audit)
-# against OSV.dev and uploads the result to code scanning. Findings show up as code scanning alerts
-# instead of failing the run; the job fails only when the audit itself cannot run.
+# against OSV.dev on each runner, then merges the logs and uploads them to code scanning once.
+# Findings show up as code scanning alerts instead of failing the run; a job fails only when the
+# audit itself cannot run.
 on:
   push:
     branches: [main]
@@ -12,6 +13,7 @@ on:
       - hosts.nix
       - flake.lock
       - .mise/tasks/ci/mise-audit
+      - .mise/tasks/ci/mise-audit-merge
       - .github/workflows/mise-audit.yml
   schedule:
     - cron: "0 23 * * 0" # Monday 07:00 Asia/Taipei
@@ -29,7 +31,6 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-      security-events: write
     strategy:
       fail-fast: false
       matrix:
@@ -72,13 +73,53 @@ jobs:
           echo "status=$status" >> "$GITHUB_OUTPUT"
           if [ "$status" -ge 2 ]; then exit "$status"; fi
 
-      - name: Summarize SARIF
+      - name: Keep SARIF for the upload job
         if: hashFiles('mise-audit.sarif') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mise-audit-${{ matrix.runner }}
+          path: mise-audit.sarif
+          retention-days: 7
+
+  # One upload for all runners: every host renders the same tools, so the same advisory would
+  # otherwise become one alert per host. ci:mise-audit-merge keeps one result per advisory and tool
+  # version, placed on the line of modules/apps/mise.nix that declares the tool.
+  upload:
+    needs: audit
+    if: ${{ !cancelled() }}
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Fetch the runners' SARIF logs
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: mise-audit-*
+          path: sarif
+
+      - name: Merge SARIF logs
+        id: merge
         run: |
-          jq -r '.runs[] | "\(.automationDetails.id) results=\(.results | length) rules=\(.tool.driver.rules | length) no-location=\([.results[] | select((.locations // []) | length == 0)] | length)"' mise-audit.sarif
+          shopt -s nullglob
+          logs=(sarif/*/mise-audit.sarif)
+          if [ "${#logs[@]}" -eq 0 ]; then
+            echo "no SARIF from any runner" >&2
+            exit 1
+          fi
+          .mise/tasks/ci/mise-audit-merge "${logs[@]}"
+          jq -r '.runs[0].results[] | .message.text' mise-audit.sarif
 
       - name: Upload SARIF
-        if: hashFiles('mise-audit.sarif') != ''
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: mise-audit.sarif

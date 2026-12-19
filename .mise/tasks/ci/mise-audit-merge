@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+#MISE description="Merge ci:mise-audit SARIF logs into one run with one result per advisory and tool version"
+#MISE raw=true
+#USAGE arg "<sarif>..." help="SARIF logs written by ci:mise-audit (one run per host)"
+# Every host renders the same tool list, so the same advisory shows up once per host and per runner,
+# and code scanning keeps one alert per run and file. Collapse them: one result per
+# (advisory, tool, version), placed on the line of modules/apps/mise.nix that declares the tool, with
+# the affected hosts listed in the message. The output has a single run, category mise-audit/.
+set -euo pipefail
+
+out="${MISE_AUDIT_SARIF:-mise-audit.sarif}"
+module="modules/apps/mise.nix"
+[ "$#" -gt 0 ] || { echo "usage: ci:mise-audit-merge <sarif>..." >&2; exit 2; }
+
+# tool name -> line in mise.nix: a quoted backend spec ("aqua:x/y" = ...) or a bare core tool (go = ...).
+lines=$(jq -s -r '[.[].runs[].results[].properties.tool] | unique | .[]' "$@" | while IFS= read -r tool; do
+  n=$(grep -n -F -- "\"$tool\" =" "$module" | head -1 | cut -d: -f1 || true)
+  [ -n "$n" ] || n=$(grep -n -E -- "^[[:space:]]*${tool//./\\.} =" "$module" | head -1 | cut -d: -f1 || true)
+  jq -n --arg t "$tool" --argjson n "${n:-1}" '{($t): $n}'
+done | jq -s 'add // {}')
+
+jq -s --arg module "$module" --argjson lines "$lines" '
+  def host: .automationDetails.id | sub("^mise-audit/"; "") | sub("/$"; "");
+  [.[].runs[] | host as $h | .results[] | . + {host: $h}] as $results
+  | [.[].runs[].tool.driver.rules[]] | unique_by(.id) as $rules
+  | ($results | group_by([.ruleId, .properties.tool, .properties.version])
+      | map(.[0] as $r
+          | ([.[].host] | unique) as $hosts
+          | $r
+          | del(.host, .ruleIndex)
+          | .message.text += " Hosts: \($hosts | join(", "))."
+          | .properties.hosts = $hosts
+          | .locations = [{physicalLocation: {
+              artifactLocation: {uri: $module, uriBaseId: "%SRCROOT%"},
+              region: {startLine: ($lines[$r.properties.tool] // 1)}}}]
+          | .partialFingerprints = {"miseAudit/v1": "\(.ruleId)|\(.properties.tool)|\(.properties.version)"})) as $merged
+  | (.[0]."$schema") as $schema | (.[0].version) as $version
+  | (.[0].runs[0].tool.driver | del(.rules)) as $driver
+  | {
+      "$schema": $schema,
+      version: $version,
+      runs: [{
+        tool: {driver: ($driver + {rules: $rules})},
+        automationDetails: {id: "mise-audit/"},
+        results: [$merged[] | .ruleId as $id | . + {ruleIndex: ($rules | map(.id) | index($id))}]
+      }]
+    }
+' "$@" >"$out"
+
+echo "[OK] $(jq '.runs[0].results | length' "$out") result(s) from $# log(s) in $out"
+
+# vim: ft=sh
