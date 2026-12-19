@@ -73,7 +73,6 @@ in
         # Linters
         "aqua:hadolint/hadolint" = "latest";
         "aqua:koalaman/shellcheck" = "latest";
-        "aqua:rhysd/actionlint" = "latest";
         "github:immanuwell/dockerfile-roast" = {
           version = "latest";
           bin = "droast";
@@ -122,8 +121,8 @@ in
         # two installs, so `mise x hk` would keep a second copy for the hooks.
         "packslip:github.com/jdx/hk" = "latest";
         # GitHub Actions linter and SHA-pin updater (jactionlint v3), for the hk
-        # arbitre steps; also lints composite actions and dependabot.yml. Kept
-        # beside actionlint until no repo calls actionlint directly.
+        # arbitre steps; also lints composite actions and dependabot.yml. Replaces
+        # actionlint here; a repo that still calls actionlint declares it itself.
         "packslip:github.com/jdx/arbitre" = "latest";
         # ruby = "latest";
         # Interactive CLIs nothing invokes on PATH except a human: lazy, so a
@@ -148,6 +147,13 @@ in
           lazy_bins = [ "sem" ];
         };
         "go:golang.org/x/vuln/cmd/govulncheck" = "latest"; # project-wide Go vulnerability scanner
+        # NVIDIA garak, LLM vulnerability scanner. Pulls in torch and transformers, so
+        # it installs on first use only.
+        "pipx:garak" = {
+          version = "latest";
+          lazy = true;
+          lazy_bins = [ "garak" ];
+        };
         "npm:@rivolink/leaf" = "latest";
         # Terraform CLI for editor checks (nvim-lint terraform_validate). Projects
         # still pin their own version in mise.toml. Pinned for HCSEC-2026-64 (#15),
@@ -262,8 +268,8 @@ in
         # commands in a PTY and used to hang at the trust dialog. Unanswered questions
         # count as declined; commands that need confirmation then ask for --yes.
         # Needs mise >= 2026.12.13: older releases warn "unknown field settings.prompt"
-        # on every command. Uncomment once the mise package here reaches that version.
-        # prompt = false;
+        # on every command; `mise self-update` a host still on an older stub install.
+        prompt = false;
         # Forget tracked configs not loaded for this long, so stale scratch projects stop
         # keeping tool versions alive (mise default since 2026.11.13; pinned explicitly).
         prune = {
