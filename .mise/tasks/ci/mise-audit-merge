@@ -22,7 +22,7 @@ done | jq -s 'add // {}')
 jq -s --arg module "$module" --argjson lines "$lines" '
   def host: .automationDetails.id | sub("^mise-audit/"; "") | sub("/$"; "");
   [.[].runs[] | host as $h | .results[] | . + {host: $h}] as $results
-  | [.[].runs[].tool.driver.rules[]] | unique_by(.id) as $rules
+  | ([.[].runs[].tool.driver.rules[]] | unique_by(.id)) as $rules
   | ($results | group_by([.ruleId, .properties.tool, .properties.version])
       | map(.[0] as $r
           | ([.[].host] | unique) as $hosts
