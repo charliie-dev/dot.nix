@@ -21,7 +21,14 @@ steps {
       effect = "read"
     }
   }
-  ["actionlint"] = Builtins.actionlint
+  // arbitre (jactionlint v3) lints workflows, composite actions and dependabot.yml.
+  ["arbitre"] {
+    glob = List(".github/workflows/*.yml", ".github/actions/**/action.yml", ".github/dependabot.yml")
+    check = new CommandSpec {
+      command = "arbitre {{files}}"
+      effect = "read"
+    }
+  }
   ["betterleaks"] = Builtins.betterleaks
 }
 
