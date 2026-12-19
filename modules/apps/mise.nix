@@ -157,6 +157,12 @@ in
         "github:docker/compose" = "latest"; # avoid the deprecated aqua alias
         "aqua:docker/buildx" = "latest"; # nixpkgs can lag upstream
         "aqua:docker/cli" = "latest"; # colima's VM auto-updates dockerd; keep the client in step
+        # Cloudflare CLI (macOS only); replaces flarectl and wrangler. terraform and
+        # cf-terraforming stay pinned in home-lab's cloudflare/.mise/tasks/cf/* #MISE
+        # tools headers because they are tied to the terraform state format. npm:cf
+        # rather than Homebrew's cloudflare-cli (older, and pulls in node and workerd)
+        # or the `cloudflare-cf` registry alias (needs a pinned beta while cf is pre-1.0).
+        "npm:cf" = "latest";
 
         # Code agent tools. Lazy: MCP servers are started by the agent client by
         # command name and the CLIs are used by hand, so the shim installs them on
