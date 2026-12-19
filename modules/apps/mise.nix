@@ -121,6 +121,10 @@ in
         # this exact spec: to mise, `hk` and `packslip:github.com/jdx/hk` are
         # two installs, so `mise x hk` would keep a second copy for the hooks.
         "packslip:github.com/jdx/hk" = "latest";
+        # GitHub Actions linter and SHA-pin updater (jactionlint v3), for the hk
+        # arbitre steps; also lints composite actions and dependabot.yml. Kept
+        # beside actionlint until no repo calls actionlint directly.
+        "packslip:github.com/jdx/arbitre" = "latest";
         # ruby = "latest";
         # Interactive CLIs nothing invokes on PATH except a human: lazy, so a
         # fresh machine does not download them until first use. Non-registry
