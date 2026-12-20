@@ -1,0 +1,12 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Run by meta's self-renovate.yml. Updates the GitHub Actions, the repository mise.toml tools and flake.lock (lock-file maintenance, checked by ci.yml on the pull request). The versions pinned in modules/apps/mise.nix are not managed here: terraform, terraform-ls and hclfmt are frozen on purpose (HCSEC-2026-64, #15).",
+  "extends": ["github>charliie-dev/meta:renovate-preset"],
+  "nix": {
+    "enabled": true
+  },
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["at any time"]
+  }
+}
