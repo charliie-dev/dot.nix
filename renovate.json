@@ -6,7 +6,8 @@
     "enabled": true
   },
   "lockFileMaintenance": {
+    "description": "A lock-file refresh has no release date, so the preset minimumReleaseAge would hold its stability check pending forever. It already runs only once a week.",
     "enabled": true,
-    "schedule": ["at any time"]
+    "minimumReleaseAge": null
   }
 }
