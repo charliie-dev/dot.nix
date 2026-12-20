@@ -110,7 +110,12 @@
               # the `internal` overlay (the public `default` overlay just sets a
               # nix-everything `nix`). Re-layer it onto our pkgs so components
               # build against our nixpkgs.
-              nixPkgs = prev.extend nix-src.overlays.internal;
+              #
+              # nix-src's packaging/dependencies.nix builds on `pkgs.boost189`
+              # (it avoids 1.91 for a boost.url regression), and nixpkgs has
+              # removed 1.89. Hand it 1.90, the nearest release before 1.91,
+              # until nix-src moves off 1.89.
+              nixPkgs = (prev.extend (_: p: { boost189 = p.boost190; })).extend nix-src.overlays.internal;
               # nix-src still injects Boost PR 337, but nixpkgs now carries the
               # same backport after its prerequisite patch. Applying both fails.
               duplicateBoostPatch = "${nix-src}/packaging/patches/0001-Fix-uncaught_exceptions-not-accounting-for-forced_un.patch";
