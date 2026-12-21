@@ -6,6 +6,10 @@ charset = utf-8
 end_of_line = lf
 trim_trailing_whitespace = true
 
+# shfmt reads these keys only when it is given no printer flags (hk and conform pass none).
+[{*.sh,*.bash,*.bats,.mise/tasks/**}]
+indent_style = tab
+
 [*.zsh]
 indent_style = space
 indent_size = 2

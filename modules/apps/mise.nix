@@ -58,6 +58,7 @@ in
 
         # Formatters
         "aqua:apple/pkl" = "latest"; # Pkl CLI: format, eval and analyze (hk.pkl)
+        "aqua:mvdan/sh" = "latest"; # shfmt: sh/bash/bats only; zsh stays on beautysh
         # generic HCL (.tflint.hcl, *.tftest.hcl). Pinned for HCSEC-2026-64 (#15), see terraform-ls.
         "go:github.com/hashicorp/hcl/v2/cmd/hclfmt" = "2.25.0";
         "go:golang.org/x/tools/cmd/goimports" = "latest";
