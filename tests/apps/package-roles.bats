@@ -6,12 +6,12 @@ REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
 # every host. Only the NVIDIA branch, which no current host enables, needs a synthetic host.
 
 setup() {
-  bats_require_minimum_version 1.5.0
+	bats_require_minimum_version 1.5.0
 }
 
 @test "nvidiaGpu drives the NVIDIA integrations and capability package" {
-  # Evaluation warnings go to stderr; mixed into $output they break the jq parse.
-  run --separate-stderr nix eval --json --impure --expr "
+	# Evaluation warnings go to stderr; mixed into $output they break the jq parse.
+	run --separate-stderr nix eval --json --impure --expr "
     let
       flake = builtins.getFlake \"path:$REPO\";
       base = {
@@ -35,10 +35,10 @@ setup() {
       nvidia = summarize nvidia;
     }
   "
-  [ "$status" -eq 0 ]
+	[ "$status" -eq 0 ]
 
-  result="$output"
-  run jq -e '
+	result="$output"
+	run jq -e '
     .plain.hasNixgl == false and
     .plain.acceptLicense == false and
     .plain.installScripts == null and
@@ -50,5 +50,5 @@ setup() {
     .nvidia.defaultWrapper == "nvidiaPrime" and
     .nvidia.hasNvtop == true
   ' <<<"$result"
-  [ "$status" -eq 0 ]
+	[ "$status" -eq 0 ]
 }

@@ -8,21 +8,21 @@
 REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
 
 home_config_name() {
-  echo "${HM_CONFIG:-$(id -un)@$(hostname -s)}"
+	echo "${HM_CONFIG:-$(id -un)@$(hostname -s)}"
 }
 
 # 這台機器的 homeConfiguration 存在才有意義跑後續斷言;不存在時直接 skip,
 # 而不是讓 nix 丟一個看不懂的 attribute missing。
 require_home_config() {
-  local name
-  name="$(home_config_name)"
-  nix eval --impure --expr \
-    "builtins.hasAttr \"$name\" (builtins.getFlake \"git+file://$REPO\").homeConfigurations" \
-    2>/dev/null | grep -q true || skip "no homeConfiguration named $name in hosts.nix"
+	local name
+	name="$(home_config_name)"
+	nix eval --impure --expr \
+		"builtins.hasAttr \"$name\" (builtins.getFlake \"git+file://$REPO\").homeConfigurations" \
+		2>/dev/null | grep -q true || skip "no homeConfiguration named $name in hosts.nix"
 }
 
 build_home_package() {
-  local name="$1"
-  nix build --no-link --print-out-paths --impure --expr \
-    "let f = builtins.getFlake \"git+file://$REPO\"; ps = f.homeConfigurations.\"$(home_config_name)\".config.home.packages; in builtins.head (builtins.filter (p: (p.name or \"\") == \"$name\") ps)"
+	local name="$1"
+	nix build --no-link --print-out-paths --impure --expr \
+		"let f = builtins.getFlake \"git+file://$REPO\"; ps = f.homeConfigurations.\"$(home_config_name)\".config.home.packages; in builtins.head (builtins.filter (p: (p.name or \"\") == \"$name\") ps)"
 }

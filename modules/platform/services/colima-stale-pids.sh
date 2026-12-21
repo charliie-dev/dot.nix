@@ -4,11 +4,14 @@
 # but host agent is not"). Drop pid files whose process is not limactl. Lima names the default
 # profile's instance "colima".
 for pidfile in "${LIMA_HOME:-$COLIMA_HOME/_lima}"/colima/{vz,ha}.pid; do
-  [ -f "$pidfile" ] || continue
-  comm=$(/bin/ps -p "$(<"$pidfile")" -o comm= 2>/dev/null)
-  case "$comm" in
-    # nixpkgs runs it as .limactl-wrapped
-    *limactl*) ;;
-    *) echo "removing stale $pidfile (pid owner: ${comm:-none})"; rm -f "$pidfile" ;;
-  esac
+	[ -f "$pidfile" ] || continue
+	comm=$(/bin/ps -p "$(<"$pidfile")" -o comm= 2>/dev/null)
+	case "$comm" in
+	# nixpkgs runs it as .limactl-wrapped
+	*limactl*) ;;
+	*)
+		echo "removing stale $pidfile (pid owner: ${comm:-none})"
+		rm -f "$pidfile"
+		;;
+	esac
 done

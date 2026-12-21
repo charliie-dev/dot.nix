@@ -6,18 +6,18 @@
 load "../lib/home-config"
 
 setup() {
-  bats_require_minimum_version 1.5.0
-  require_home_config
+	bats_require_minimum_version 1.5.0
+	require_home_config
 }
 
 # Evaluates the generated text instead of building .bashrc: the build realises every package the
 # file names, a from-source Determinate Nix closure among them, which took 10 minutes in CI.
 @test "configured bash startup parses" {
-  bashrc="$BATS_TEST_TMPDIR/bashrc"
-  nix eval --raw --impure --expr \
-    "(builtins.getFlake \"path:$REPO\").homeConfigurations.\"$(home_config_name)\".config.home.file.\".bashrc\".source.text" \
-    > "$bashrc"
-  grep -Fq 'activate bash' "$bashrc"
-  run env -u BASH_ENV bash --noprofile --norc -n "$bashrc"
-  [ "$status" -eq 0 ]
+	bashrc="$BATS_TEST_TMPDIR/bashrc"
+	nix eval --raw --impure --expr \
+		"(builtins.getFlake \"path:$REPO\").homeConfigurations.\"$(home_config_name)\".config.home.file.\".bashrc\".source.text" \
+		>"$bashrc"
+	grep -Fq 'activate bash' "$bashrc"
+	run env -u BASH_ENV bash --noprofile --norc -n "$bashrc"
+	[ "$status" -eq 0 ]
 }

@@ -4,9 +4,9 @@
 REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
 
 setup_file() {
-  MATRIX_JSON="$BATS_FILE_TMPDIR/ssh-secret-matrix.json"
-  export MATRIX_JSON
-  nix eval --json --impure --expr "
+	MATRIX_JSON="$BATS_FILE_TMPDIR/ssh-secret-matrix.json"
+	export MATRIX_JSON
+	nix eval --json --impure --expr "
     let
       f = builtins.getFlake \"git+file://$REPO\";
       hostDefs = import $REPO/hosts.nix;
@@ -51,15 +51,15 @@ setup_file() {
       falseFalse = summarize (synthetic false false);
       appOnly = summarize (synthetic true false);
     }
-  " > "$MATRIX_JSON"
+  " >"$MATRIX_JSON"
 }
 
 assert_matrix() {
-  name="$1"
-  app="$2"
-  ssh="$3"
-  sign="$4"
-  if ! jq -e --arg name "$name" --argjson app "$app" --argjson ssh "$ssh" --argjson sign "$sign" '
+	name="$1"
+	app="$2"
+	ssh="$3"
+	sign="$4"
+	if ! jq -e --arg name "$name" --argjson app "$app" --argjson ssh "$ssh" --argjson sign "$sign" '
     .hosts[$name] as $h
     | ($h.secrets | sort) ==
         ((if $app then ["doppler_token", "typesafe_api_key"] else [] end)
@@ -76,22 +76,22 @@ assert_matrix() {
     and $h.sopsSyncActive == ($app or $ssh)
     and ($h.sopsService or $h.sopsAgent) == ($app or $ssh)
   ' "$MATRIX_JSON" >/dev/null; then
-    jq --arg name "$name" '.hosts[$name]' "$MATRIX_JSON" >&2
-    return 1
-  fi
+		jq --arg name "$name" '.hosts[$name]' "$MATRIX_JSON" >&2
+		return 1
+	fi
 }
 
 @test "every host in hosts.nix gets the secret groups its flags select" {
-  count=0
-  while IFS=$'\t' read -r host app ssh sign; do
-    assert_matrix "$host" "$app" "$ssh" "$sign"
-    count=$((count + 1))
-  done < <(jq -r '.hosts | to_entries[] | [.key, .value.expected.app, .value.expected.ssh, .value.expected.sign] | @tsv' "$MATRIX_JSON")
-  [ "$count" -eq "$(nix eval --impure --expr "builtins.length (builtins.attrNames (import $REPO/hosts.nix))")" ]
+	count=0
+	while IFS=$'\t' read -r host app ssh sign; do
+		assert_matrix "$host" "$app" "$ssh" "$sign"
+		count=$((count + 1))
+	done < <(jq -r '.hosts | to_entries[] | [.key, .value.expected.app, .value.expected.ssh, .value.expected.sign] | @tsv' "$MATRIX_JSON")
+	[ "$count" -eq "$(nix eval --impure --expr "builtins.length (builtins.attrNames (import $REPO/hosts.nix))")" ]
 }
 
 @test "synthetic unspecified policy evaluates to both groups disabled" {
-  jq -e '
+	jq -e '
     .falseFalse.secrets == []
     and (.falseFalse.hasDopplerPackage | not)
     and (.falseFalse.hasDopplerWrapper | not)
@@ -105,7 +105,7 @@ assert_matrix() {
 }
 
 @test "synthetic application-only policy decrypts Doppler and leaves SSH inert" {
-  jq -e '
+	jq -e '
     .appOnly.secrets == ["doppler_token", "typesafe_api_key"]
     and .appOnly.hasDopplerPackage
     and .appOnly.hasDopplerWrapper
