@@ -2,11 +2,16 @@
   config,
   pkgs,
   lib,
+  enableSshSecrets ? false,
   ...
 }:
 let
   nvimdotsUrl = "charliie-dev/nvimdots.lua.git";
   nvimDir = "${config.xdg.configHome}/nvim";
+  # The GitHub SSH identity comes from the SOPS SSH baseline (~/.ssh/host_configuration).
+  # A host without it fails an SSH origin with "Permission denied (publickey)", so it keeps
+  # HTTPS, which the gh credential helper authenticates.
+  preferredScheme = if enableSshSecrets then "ssh" else "https";
 in
 {
   # Generate a separate file for the Lua cpath/path. The external Neovim
@@ -20,6 +25,13 @@ in
   home.activation.nvimdotsClone = lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ] ''
     httpsUrl="https://github.com/${nvimdotsUrl}"
     sshUrl="git@github.com:${nvimdotsUrl}"
+    if [ "${preferredScheme}" = ssh ]; then
+      wantUrl="$sshUrl"
+      otherUrl="$httpsUrl"
+    else
+      wantUrl="$httpsUrl"
+      otherUrl="$sshUrl"
+    fi
 
     if [ ! -e "${nvimDir}" ] && [ ! -L "${nvimDir}" ]; then
       run ${pkgs.git}/bin/git clone "$httpsUrl" "${nvimDir}"
@@ -63,10 +75,10 @@ in
       fi
 
       case "$originUrls" in
-        "$httpsUrl")
-          run ${pkgs.git}/bin/git -C "${nvimDir}" remote set-url origin "$sshUrl"
+        "$wantUrl") ;;
+        "$otherUrl")
+          run ${pkgs.git}/bin/git -C "${nvimDir}" remote set-url origin "$wantUrl"
           ;;
-        "$sshUrl") ;;
         *)
           echo "Refusing to manage ${nvimDir}: origin URL is not an expected nvimdots URL" >&2
           exit 1
