@@ -9,15 +9,17 @@ set -euo pipefail
 
 system=$(nix eval --impure --raw --expr 'builtins.currentSystem')
 case "$system" in
-  aarch64-darwin) fixture='charles@24041-LABNB01' ;;
-  x86_64-linux) fixture='charles@callisto' ;;
-  aarch64-linux) fixture='charles@pluto' ;;
-  *) printf 'Unsupported test platform: %s\n' "$system" >&2; exit 1 ;;
+aarch64-darwin) fixture='charles@24041-LABNB01' ;;
+x86_64-linux) fixture='charles@callisto' ;;
+aarch64-linux) fixture='charles@pluto' ;;
+*)
+	printf 'Unsupported test platform: %s\n' "$system" >&2; exit 1
+	;;
 esac
 export HM_CONFIG="${HM_CONFIG:-$fixture}"
 if [[ ! "$HM_CONFIG" =~ ^[a-zA-Z0-9@._-]+$ ]]; then
-  printf 'Invalid host fixture name\n' >&2
-  exit 1
+	printf 'Invalid host fixture name\n' >&2
+	exit 1
 fi
 
 # macOS TMPDIR ends in "/" and sits under the /var symlink; suites compare the paths they pass
@@ -30,10 +32,10 @@ export TMPDIR="$temporary"
 
 suites=("$@")
 [[ $# -gt 0 ]] || while IFS= read -r suite; do
-  case "$suite" in
-    tests/secrets/doppler-run.bats | tests/secrets/bedrock-api-key.bats) ;;
-    *) suites+=("$suite") ;;
-  esac
+	case "$suite" in
+	tests/secrets/doppler-run.bats | tests/secrets/bedrock-api-key.bats) ;;
+	*) suites+=("$suite") ;;
+	esac
 done < <(find tests -name '*.bats' -type f | LC_ALL=C sort)
 
 bats --formatter tap --timing "${suites[@]}"

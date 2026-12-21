@@ -4,27 +4,27 @@
 load "../lib/home-config"
 
 setup_file() {
-  TEST_PYTHON_ROOT=$(nix build --no-link --print-out-paths --impure --expr \
-    "let f = builtins.getFlake \"git+file://$REPO\"; p = import f.inputs.nixpkgs { system = builtins.currentSystem; }; in p.python3.withPackages (ps: [ ps.tomlkit ])")
-  export TEST_PYTHON="$TEST_PYTHON_ROOT/bin/python3"
+	TEST_PYTHON_ROOT=$(nix build --no-link --print-out-paths --impure --expr \
+		"let f = builtins.getFlake \"git+file://$REPO\"; p = import f.inputs.nixpkgs { system = builtins.currentSystem; }; in p.python3.withPackages (ps: [ ps.tomlkit ])")
+	export TEST_PYTHON="$TEST_PYTHON_ROOT/bin/python3"
 }
 
 setup() {
-  bats_require_minimum_version 1.5.0
-  require_home_config
-  export TMPDIR="$BATS_TEST_TMPDIR"
+	bats_require_minimum_version 1.5.0
+	require_home_config
+	export TMPDIR="$BATS_TEST_TMPDIR"
 }
 
 secrets_enabled() {
-  nix eval --json --file "$REPO/hosts.nix" --apply \
-    "h: let chosen = h.\"$(home_config_name)\"; base = if chosen ? sharedConfig then h.\${chosen.sharedConfig} else {}; host = base // chosen; in host.enableSecrets or false"
+	nix eval --json --file "$REPO/hosts.nix" --apply \
+		"h: let chosen = h.\"$(home_config_name)\"; base = if chosen ? sharedConfig then h.\${chosen.sharedConfig} else {}; host = base // chosen; in host.enableSecrets or false"
 }
 
 @test "dispatch and Bedrock packages follow enableSecrets on every non-NVIDIA host" {
-  # functions.nix and doppler.nix each take enableSecrets; a broken wiring would
-  # silently drop the claude-bedrock dispatch on one side only. Evaluation warnings go to
-  # stderr; mixed into $output they would break the comparison.
-  run --separate-stderr nix eval --json --impure --expr "
+	# functions.nix and doppler.nix each take enableSecrets; a broken wiring would
+	# silently drop the claude-bedrock dispatch on one side only. Evaluation warnings go to
+	# stderr; mixed into $output they would break the comparison.
+	run --separate-stderr nix eval --json --impure --expr "
     let
       f = builtins.getFlake \"git+file://$REPO\";
       registry = import $REPO/hosts.nix;
@@ -38,21 +38,27 @@ secrets_enabled() {
         in (lib.hasInfix \"command claude-bedrock\" config.programs.zsh.siteFunctions.claude) == enabled
           && (builtins.elem \"claude-bedrock\" (map (p: p.name or \"\") config.home.packages)) == enabled;
     in builtins.all check names"
-  [ "$status" -eq 0 ] || { printf '%s\n' "$stderr" >&2; false; }
-  [ "$output" = true ] || { printf 'output=%s\nstderr=%s\n' "$output" "$stderr" >&2; false; }
+	[ "$status" -eq 0 ] || {
+		printf '%s\n' "$stderr" >&2
+		false
+	}
+	[ "$output" = true ] || {
+		printf 'output=%s\nstderr=%s\n' "$output" "$stderr" >&2
+		false
+	}
 }
 
 @test "generated Claude functions keep arguments DNT, cc trust rule and boolean states" {
-  enabled=$(secrets_enabled)
-  fixture="$BATS_TEST_TMPDIR/dispatch"
-  mkdir -p "$fixture/bin" "$fixture/claude" "$fixture/work" "$fixture/repo/.claude" "$fixture/local/.claude" "$fixture/mcp/sub"
-  printf '{"projects":{}}\n' > "$fixture/claude/.claude.json"
-  printf '{}\n' > "$fixture/repo/.claude/settings.json"
-  printf '{}\n' > "$fixture/local/.claude/settings.local.json"
-  printf '{}\n' > "$fixture/mcp/.mcp.json"
-  nix eval --json --impure --expr \
-    "let f = builtins.getFlake \"git+file://$REPO\"; z = f.homeConfigurations.\"$(home_config_name)\".config.programs.zsh.siteFunctions; in { inherit (z) claude cc _cct_current _cct_enabled; cct = z.claude-code-toggle; }" > "$fixture/functions.json"
-  "$TEST_PYTHON" - "$fixture" <<'PY'
+	enabled=$(secrets_enabled)
+	fixture="$BATS_TEST_TMPDIR/dispatch"
+	mkdir -p "$fixture/bin" "$fixture/claude" "$fixture/work" "$fixture/repo/.claude" "$fixture/local/.claude" "$fixture/mcp/sub"
+	printf '{"projects":{}}\n' >"$fixture/claude/.claude.json"
+	printf '{}\n' >"$fixture/repo/.claude/settings.json"
+	printf '{}\n' >"$fixture/local/.claude/settings.local.json"
+	printf '{}\n' >"$fixture/mcp/.mcp.json"
+	nix eval --json --impure --expr \
+		"let f = builtins.getFlake \"git+file://$REPO\"; z = f.homeConfigurations.\"$(home_config_name)\".config.programs.zsh.siteFunctions; in { inherit (z) claude cc _cct_current _cct_enabled; cct = z.claude-code-toggle; }" >"$fixture/functions.json"
+	"$TEST_PYTHON" - "$fixture" <<'PY'
 import json, sys
 from pathlib import Path
 root = Path(sys.argv[1])
@@ -63,7 +69,7 @@ for name in ("claude", "claude-bedrock"):
     path.write_text('#!/bin/sh\nprintf "%s|%s|%s|%s|%s\\n" "' + name + '" "${DO_NOT_TRACK-unset}" "$#" "$1" "$2" >> "$CALL_LOG"\n')
     path.chmod(0o700)
 PY
-  cat > "$fixture/dispatch-test.zsh" <<'ZSH'
+	cat >"$fixture/dispatch-test.zsh" <<'ZSH'
 set -e
 root=$1
 source "$root/functions.zsh"
@@ -90,12 +96,12 @@ for value in true $' YES\n' off '' $'\xc2\xa0true' maybe; do
   print -r -- "status=$rc stderr=$(wc -c < "$root/stderr" | tr -d ' ')" >> "$CALL_LOG"
 done
 ZSH
-  run env -i HOME="$fixture" PATH="$fixture/bin:$PATH" LC_ALL=C TMPDIR="$TMPDIR" \
-    CLAUDE_CONFIG_DIR="$fixture/claude" DO_NOT_TRACK=1 CALL_LOG="$fixture/calls" \
-    zsh -df "$fixture/dispatch-test.zsh" "$fixture"
-  if [ "$status" -ne 0 ]; then printf '%s\n' "$output" >&2; fi
-  [ "$status" -eq 0 ]
-  run "$TEST_PYTHON" - "$fixture/calls" "$enabled" <<'PY'
+	run env -i HOME="$fixture" PATH="$fixture/bin:$PATH" LC_ALL=C TMPDIR="$TMPDIR" \
+		CLAUDE_CONFIG_DIR="$fixture/claude" DO_NOT_TRACK=1 CALL_LOG="$fixture/calls" \
+		zsh -df "$fixture/dispatch-test.zsh" "$fixture"
+	if [ "$status" -ne 0 ]; then printf '%s\n' "$output" >&2; fi
+	[ "$status" -eq 0 ]
+	run "$TEST_PYTHON" - "$fixture/calls" "$enabled" <<'PY'
 import json, sys
 from pathlib import Path
 enabled = json.loads(sys.argv[2])
@@ -116,14 +122,14 @@ else:
     assert tail == [plain + "state", ok] * 2, tail
 print("dispatch-ok")
 PY
-  [ "$status" -eq 0 ]
-  [ "$output" = dispatch-ok ]
+	[ "$status" -eq 0 ]
+	[ "$output" = dispatch-ok ]
 }
 
 @test "Bedrock Doppler profiles select one key and remove bootstrap data" {
-  enabled=$(secrets_enabled)
-  runner=$(build_home_package doppler-run)
-  run "$TEST_PYTHON" - "$runner/bin/doppler-run" "$enabled" <<'PY'
+	enabled=$(secrets_enabled)
+	runner=$(build_home_package doppler-run)
+	run "$TEST_PYTHON" - "$runner/bin/doppler-run" "$enabled" <<'PY'
 import contextlib, io, os, re, runpy, sys
 from pathlib import Path
 from unittest.mock import patch
@@ -158,18 +164,18 @@ if enabled:
                 raise AssertionError("invalid key accepted")
 print("profiles-ok")
 PY
-  [ "$status" -eq 0 ]
-  [ "$output" = profiles-ok ]
+	[ "$status" -eq 0 ]
+	[ "$output" = profiles-ok ]
 }
 
 @test "built runtime.json loads through the real launcher and admin loaders" {
-  enabled=$(secrets_enabled)
-  if [ "$enabled" = true ]; then
-    # Building the manifest evaluates runtime.nix, whose assertions cover the
-    # neutralised overlay keys and the absence of credential-like values.
-    package=$(build_home_package bedrock-build-manifest)
-    manifest=$("$package/bin/bedrock-build-manifest")
-    run "$TEST_PYTHON" - "$manifest" <<'PY'
+	enabled=$(secrets_enabled)
+	if [ "$enabled" = true ]; then
+		# Building the manifest evaluates runtime.nix, whose assertions cover the
+		# neutralised overlay keys and the absence of credential-like values.
+		package=$(build_home_package bedrock-build-manifest)
+		manifest=$("$package/bin/bedrock-build-manifest")
+		run "$TEST_PYTHON" - "$manifest" <<'PY'
 import importlib.util, json, sys
 from pathlib import Path
 manifest = json.loads(Path(sys.argv[1]).read_text())
@@ -189,24 +195,24 @@ for name in ("empty_aws_config", "empty_aws_credentials"):
 load("bedrock_key_admin_store", manifest["key_admin_script"]).load_runtime(manifest["key_admin_runtime"])
 print("manifest-ok")
 PY
-    [ "$status" -eq 0 ]
-    [ "$output" = manifest-ok ]
-  else
-    run nix eval --json --impure --expr \
-      "let f = builtins.getFlake \"git+file://$REPO\"; c = f.homeConfigurations.\"$(home_config_name)\".config.xdg.configFile; in !(builtins.hasAttr \"bedrock-api-key/build-manifest.json\" c) && !(builtins.hasAttr \"claude/bedrock-settings.json\" c)"
-    [ "$status" -eq 0 ]
-    [ "$output" = true ]
-  fi
+		[ "$status" -eq 0 ]
+		[ "$output" = manifest-ok ]
+	else
+		run nix eval --json --impure --expr \
+			"let f = builtins.getFlake \"git+file://$REPO\"; c = f.homeConfigurations.\"$(home_config_name)\".config.xdg.configFile; in !(builtins.hasAttr \"bedrock-api-key/build-manifest.json\" c) && !(builtins.hasAttr \"claude/bedrock-settings.json\" c)"
+		[ "$status" -eq 0 ]
+		[ "$output" = true ]
+	fi
 }
 
 @test "offline Python contracts cover Grok Claude and Doppler administration" {
-  for script in bedrock_grok.py bedrock_claude.py bedrock_key_admin.py bedrock_verify.py bedrock_process.py; do
-    run "$TEST_PYTHON" -I -W error::ResourceWarning "$REPO/tests/lib/$script"
-    if [ "$status" -ne 0 ]; then
-      printf '%s\n' "$output" >&2
-    fi
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"Ran "*" tests"* ]]
-    [[ "$output" != *"skipped="* ]]
-  done
+	for script in bedrock_grok.py bedrock_claude.py bedrock_key_admin.py bedrock_verify.py bedrock_process.py; do
+		run "$TEST_PYTHON" -I -W error::ResourceWarning "$REPO/tests/lib/$script"
+		if [ "$status" -ne 0 ]; then
+			printf '%s\n' "$output" >&2
+		fi
+		[ "$status" -eq 0 ]
+		[[ "$output" == *"Ran "*" tests"* ]]
+		[[ "$output" != *"skipped="* ]]
+	done
 }

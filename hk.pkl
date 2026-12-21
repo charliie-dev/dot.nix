@@ -21,6 +21,13 @@ steps {
       effect = "read"
     }
   }
+  // zsh is left out on purpose: beautysh formats it, and shfmt cannot parse some zsh forms.
+  ["shfmt"] = (Builtins.shfmt) {
+    match_any = List(
+      new FileSelector { glob = List("**/*.sh", "**/*.bash", "**/*.bats") },
+      new FileSelector { types = List("sh", "bash") },
+    )
+  }
   // arbitre (jactionlint v3) lints workflows, composite actions and dependabot.yml.
   ["arbitre"] {
     glob = List(".github/workflows/*.yml", ".github/actions/**/action.yml", ".github/dependabot.yml")

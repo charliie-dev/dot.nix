@@ -10,13 +10,15 @@ set -euo pipefail
 
 out="${MISE_AUDIT_SARIF:-mise-audit.sarif}"
 module="modules/apps/mise.nix"
-[ "$#" -gt 0 ] || { echo "usage: ci:mise-audit-merge <sarif>..." >&2; exit 2; }
+[ "$#" -gt 0 ] || {
+	echo "usage: ci:mise-audit-merge <sarif>..." >&2; exit 2
+}
 
 # tool name -> line in mise.nix: a quoted backend spec ("aqua:x/y" = ...) or a bare core tool (go = ...).
 lines=$(jq -s -r '[.[].runs[].results[].properties.tool] | unique | .[]' "$@" | while IFS= read -r tool; do
-  n=$(grep -n -F -- "\"$tool\" =" "$module" | head -1 | cut -d: -f1 || true)
-  [ -n "$n" ] || n=$(grep -n -E -- "^[[:space:]]*${tool//./\\.} =" "$module" | head -1 | cut -d: -f1 || true)
-  jq -n --arg t "$tool" --argjson n "${n:-1}" '{($t): $n}'
+	n=$(grep -n -F -- "\"$tool\" =" "$module" | head -1 | cut -d: -f1 || true)
+	[ -n "$n" ] || n=$(grep -n -E -- "^[[:space:]]*${tool//./\\.} =" "$module" | head -1 | cut -d: -f1 || true)
+	jq -n --arg t "$tool" --argjson n "${n:-1}" '{($t): $n}'
 done | jq -s 'add // {}')
 
 jq -s --arg module "$module" --argjson lines "$lines" '

@@ -4,15 +4,15 @@
 load "../lib/home-config"
 
 setup() {
-  command -v zsh >/dev/null || skip "zsh is not installed"
-  nix eval --impure --raw --expr \
-    "(import $REPO/modules/apps/zsh/keybindings.nix { lib.mkOrder = order: value: value; }).initContent" \
-    > "$BATS_TEST_TMPDIR/.zshrc"
-  printf '\nbindkey -v\nPROMPT="CURSOR_READY> "\n' >> "$BATS_TEST_TMPDIR/.zshrc"
+	command -v zsh >/dev/null || skip "zsh is not installed"
+	nix eval --impure --raw --expr \
+		"(import $REPO/modules/apps/zsh/keybindings.nix { lib.mkOrder = order: value: value; }).initContent" \
+		>"$BATS_TEST_TMPDIR/.zshrc"
+	printf '\nbindkey -v\nPROMPT="CURSOR_READY> "\n' >>"$BATS_TEST_TMPDIR/.zshrc"
 }
 
 @test "zsh restores a bar after terminal programs and tracks vi keymap changes" {
-  zsh -f -s -- "$BATS_TEST_TMPDIR" <<'ZSH'
+	zsh -f -s -- "$BATS_TEST_TMPDIR" <<'ZSH'
 zmodload zsh/zpty
 zpty -b cursor env TERM=xterm-256color ZDOTDIR="$1" zsh -d -i
 trap 'zpty -d cursor' EXIT

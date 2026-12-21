@@ -30,7 +30,7 @@ Nix Home-Manager dotfiles repo — manages dev environments across macOS/Linux u
 For every changed supported file, use the matching LSP diagnostics while editing, apply its configured formatter, and run its linters. Completion requires a clean formatter result and no unexplained LSP or linter diagnostics.
 
 - Nix: `nixd` or `nil`, then `nixfmt`, `deadnix`, and `statix`.
-- Shell: `shuck`, then `shellharden` and `shellcheck`.
+- Shell (sh/bash/bats): `shuck`, then `shellharden`, `shfmt` and `shellcheck`. Zsh: `beautysh`; shfmt cannot parse some zsh forms.
 - GitHub Actions: `gh_actions_ls`, then `actionlint`, `shuck`, and `zizmor`.
 - Dockerfiles: `dockerls`, then `hadolint` and `droast`.
 - TOML: `tombi` for language support and formatting.

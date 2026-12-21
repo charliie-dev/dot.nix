@@ -4,38 +4,38 @@
 load "../lib/home-config"
 
 setup() {
-  bats_require_minimum_version 1.5.0
-  require_home_config
-  TEST_ROOT=$(mktemp -d)
+	bats_require_minimum_version 1.5.0
+	require_home_config
+	TEST_ROOT=$(mktemp -d)
 }
 
 teardown() {
-  rm -rf "$TEST_ROOT"
+	rm -rf "$TEST_ROOT"
 }
 
 package_expr() {
-  echo "let f = builtins.getFlake \"path:$REPO\"; in f.homeConfigurations.\"$(home_config_name)\".config.programs.$1.package"
+	echo "let f = builtins.getFlake \"path:$REPO\"; in f.homeConfigurations.\"$(home_config_name)\".config.programs.$1.package"
 }
 
 # The stub must not pull the packaged upstream build into its closure, or every switch builds or
 # downloads the release it is meant to replace.
 refute_upstream_build_in_closure() {
-  local name="$1" package_drv
-  package_drv=$(nix path-info --derivation --impure --expr "$(package_expr "$name")")
-  run nix-store --query --requisites "$package_drv"
-  [ "$status" -eq 0 ]
-  run ! grep -Eq "/[^/]+-$name-[0-9][^/]*\\.drv$" <<<"$output"
+	local name="$1" package_drv
+	package_drv=$(nix path-info --derivation --impure --expr "$(package_expr "$name")")
+	run nix-store --query --requisites "$package_drv"
+	[ "$status" -eq 0 ]
+	run ! grep -Eq "/[^/]+-$name-[0-9][^/]*\\.drv$" <<<"$output"
 }
 
 @test "topgrade stub installs native completions and manual on first use" {
-  package=$(nix build --no-link --print-out-paths --impure --expr "$(package_expr topgrade)")
-  refute_upstream_build_in_closure topgrade
-  home="$TEST_ROOT/home"
-  payload_dir="$TEST_ROOT/payload"
-  payload="$payload_dir/topgrade"
-  archive="$TEST_ROOT/topgrade.tar.gz"
-  mkdir -p "$payload_dir"
-  cat > "$payload" <<'SH'
+	package=$(nix build --no-link --print-out-paths --impure --expr "$(package_expr topgrade)")
+	refute_upstream_build_in_closure topgrade
+	home="$TEST_ROOT/home"
+	payload_dir="$TEST_ROOT/payload"
+	payload="$payload_dir/topgrade"
+	archive="$TEST_ROOT/topgrade.tar.gz"
+	mkdir -p "$payload_dir"
+	cat >"$payload" <<'SH'
 #!/bin/sh
 case "${1-}" in
   --gen-completion) printf 'native topgrade %s completion\n' "$2" ;;
@@ -44,74 +44,74 @@ case "${1-}" in
   *) printf 'native topgrade: %s\n' "$*" ;;
 esac
 SH
-  chmod +x "$payload"
-  COPYFILE_DISABLE=1 tar -czf "$archive" -C "$payload_dir" topgrade
+	chmod +x "$payload"
+	COPYFILE_DISABLE=1 tar -czf "$archive" -C "$payload_dir" topgrade
 
-  case "$(uname -s)/$(uname -m)" in
-    Darwin/arm64) arch=aarch64-apple-darwin ;;
-    Darwin/x86_64) arch=x86_64-apple-darwin ;;
-    Linux/aarch64 | Linux/arm64) arch=aarch64-unknown-linux-musl ;;
-    Linux/x86_64) arch=x86_64-unknown-linux-musl ;;
-    *) return 1 ;;
-  esac
-  tag=v1.2.3
-  asset_name="topgrade-$tag-$arch.tar.gz"
-  asset_url="https://github.com/topgrade-rs/topgrade/releases/download/$tag/$asset_name"
-  digest=$(nix hash file --type sha256 --base16 "$archive")
-  release_json="$TEST_ROOT/release.json"
-  jq -n \
-    --arg tag "$tag" \
-    --arg name "$asset_name" \
-    --arg url "$asset_url" \
-    --arg digest "sha256:$digest" \
-    '{tag_name: $tag, assets: [{name: $name, browser_download_url: $url, digest: $digest}]}' \
-    > "$release_json"
+	case "$(uname -s)/$(uname -m)" in
+	Darwin/arm64) arch=aarch64-apple-darwin ;;
+	Darwin/x86_64) arch=x86_64-apple-darwin ;;
+	Linux/aarch64 | Linux/arm64) arch=aarch64-unknown-linux-musl ;;
+	Linux/x86_64) arch=x86_64-unknown-linux-musl ;;
+	*) return 1 ;;
+	esac
+	tag=v1.2.3
+	asset_name="topgrade-$tag-$arch.tar.gz"
+	asset_url="https://github.com/topgrade-rs/topgrade/releases/download/$tag/$asset_name"
+	digest=$(nix hash file --type sha256 --base16 "$archive")
+	release_json="$TEST_ROOT/release.json"
+	jq -n \
+		--arg tag "$tag" \
+		--arg name "$asset_name" \
+		--arg url "$asset_url" \
+		--arg digest "sha256:$digest" \
+		'{tag_name: $tag, assets: [{name: $name, browser_download_url: $url, digest: $digest}]}' \
+		>"$release_json"
 
-  export FIXTURE_ARCHIVE="$archive" FIXTURE_RELEASE_JSON="$release_json"
-  curl() {
-    local output=""
-    while [ "$#" -gt 0 ]; do
-      if [ "$1" = -o ]; then
-        output=$2
-        shift 2
-      else
-        shift
-      fi
-    done
-    if [[ "$output" = */release.json ]]; then
-      cp "$FIXTURE_RELEASE_JSON" "$output"
-      printf 200
-    else
-      cp "$FIXTURE_ARCHIVE" "$output"
-    fi
-  }
-  export -f curl
+	export FIXTURE_ARCHIVE="$archive" FIXTURE_RELEASE_JSON="$release_json"
+	curl() {
+		local output=""
+		while [ "$#" -gt 0 ]; do
+			if [ "$1" = -o ]; then
+				output=$2
+				shift 2
+			else
+				shift
+			fi
+		done
+		if [[ "$output" = */release.json ]]; then
+			cp "$FIXTURE_RELEASE_JSON" "$output"
+			printf 200
+		else
+			cp "$FIXTURE_ARCHIVE" "$output"
+		fi
+	}
+	export -f curl
 
-  stdout_file="$TEST_ROOT/stdout"
-  stderr_file="$TEST_ROOT/stderr"
-  run bash -c 'HOME="$1" XDG_DATA_HOME="$2" XDG_STATE_HOME="$3" "$4/bin/topgrade" --dry-run > "$5" 2> "$6"' \
-    _ "$home" "$home/.local/share" "$home/.local/state" "$package" "$stdout_file" "$stderr_file"
-  [ "$status" -eq 0 ]
-  [ "$(cat "$stdout_file")" = "native topgrade: --dry-run" ]
-  grep -q '^topgrade bootstrap: installing v1.2.3$' "$stderr_file"
-  [ -x "$home/.local/share/topgrade/bin/topgrade" ]
-  grep -q '^native topgrade bash completion$' "$home/.local/share/bash-completion/completions/topgrade.bash"
-  grep -q '^native topgrade fish completion$' "$home/.local/share/fish/vendor_completions.d/topgrade.fish"
-  grep -q '^native topgrade zsh completion$' "$home/.local/share/zsh/site-functions/_topgrade"
-  grep -q '^\.TH TOPGRADE 1$' "$home/.local/share/man/man1/topgrade.1"
-  [ ! -e "$package/share" ]
+	stdout_file="$TEST_ROOT/stdout"
+	stderr_file="$TEST_ROOT/stderr"
+	run bash -c 'HOME="$1" XDG_DATA_HOME="$2" XDG_STATE_HOME="$3" "$4/bin/topgrade" --dry-run > "$5" 2> "$6"' \
+		_ "$home" "$home/.local/share" "$home/.local/state" "$package" "$stdout_file" "$stderr_file"
+	[ "$status" -eq 0 ]
+	[ "$(cat "$stdout_file")" = "native topgrade: --dry-run" ]
+	grep -q '^topgrade bootstrap: installing v1.2.3$' "$stderr_file"
+	[ -x "$home/.local/share/topgrade/bin/topgrade" ]
+	grep -q '^native topgrade bash completion$' "$home/.local/share/bash-completion/completions/topgrade.bash"
+	grep -q '^native topgrade fish completion$' "$home/.local/share/fish/vendor_completions.d/topgrade.fish"
+	grep -q '^native topgrade zsh completion$' "$home/.local/share/zsh/site-functions/_topgrade"
+	grep -q '^\.TH TOPGRADE 1$' "$home/.local/share/man/man1/topgrade.1"
+	[ ! -e "$package/share" ]
 }
 
 @test "mise stub installs native completion manual and shared shell assets" {
-  package=$(nix build --no-link --print-out-paths --impure --expr "$(package_expr mise)")
-  refute_upstream_build_in_closure mise
-  home="$TEST_ROOT/home"
-  data="$home/.local/share"
-  state="$home/.local/state"
-  payload="$TEST_ROOT/payload/mise"
-  archive="$TEST_ROOT/mise.tar.gz"
-  mkdir -p "$payload/bin" "$payload/man/man1" "$payload/share/fish/vendor_conf.d"
-  cat > "$payload/bin/mise" <<'SH'
+	package=$(nix build --no-link --print-out-paths --impure --expr "$(package_expr mise)")
+	refute_upstream_build_in_closure mise
+	home="$TEST_ROOT/home"
+	data="$home/.local/share"
+	state="$home/.local/state"
+	payload="$TEST_ROOT/payload/mise"
+	archive="$TEST_ROOT/mise.tar.gz"
+	mkdir -p "$payload/bin" "$payload/man/man1" "$payload/share/fish/vendor_conf.d"
+	cat >"$payload/bin/mise" <<'SH'
 #!/bin/sh
 case "${1-}" in
   --version) printf '1.2.3 fixture\n' ;;
@@ -127,92 +127,92 @@ case "${1-}" in
   *) printf 'native mise: %s\n' "$*" ;;
 esac
 SH
-  chmod +x "$payload/bin/mise"
-  printf 'fixture man page\n' > "$payload/man/man1/mise.1"
-  printf 'fixture fish activation\n' > "$payload/share/fish/vendor_conf.d/mise-activate.fish"
-  COPYFILE_DISABLE=1 tar -czf "$archive" -C "$TEST_ROOT/payload" mise
+	chmod +x "$payload/bin/mise"
+	printf 'fixture man page\n' >"$payload/man/man1/mise.1"
+	printf 'fixture fish activation\n' >"$payload/share/fish/vendor_conf.d/mise-activate.fish"
+	COPYFILE_DISABLE=1 tar -czf "$archive" -C "$TEST_ROOT/payload" mise
 
-  case "$(uname -s)/$(uname -m)" in
-    Darwin/arm64) arch=macos-arm64 ;;
-    Darwin/x86_64) arch=macos-x64 ;;
-    Linux/aarch64 | Linux/arm64) arch=linux-arm64-musl ;;
-    Linux/x86_64) arch=linux-x64-musl ;;
-    *) return 1 ;;
-  esac
-  tag=v1.2.3
-  asset_name="mise-$tag-$arch.tar.gz"
-  asset_url="https://github.com/jdx/mise/releases/download/$tag/$asset_name"
-  digest=$(nix hash file --type sha256 --base16 "$archive")
-  release_json="$TEST_ROOT/release.json"
-  jq -n \
-    --arg tag "$tag" \
-    --arg name "$asset_name" \
-    --arg url "$asset_url" \
-    --arg digest "sha256:$digest" \
-    '{tag_name: $tag, assets: [{name: $name, browser_download_url: $url, digest: $digest}]}' \
-    > "$release_json"
+	case "$(uname -s)/$(uname -m)" in
+	Darwin/arm64) arch=macos-arm64 ;;
+	Darwin/x86_64) arch=macos-x64 ;;
+	Linux/aarch64 | Linux/arm64) arch=linux-arm64-musl ;;
+	Linux/x86_64) arch=linux-x64-musl ;;
+	*) return 1 ;;
+	esac
+	tag=v1.2.3
+	asset_name="mise-$tag-$arch.tar.gz"
+	asset_url="https://github.com/jdx/mise/releases/download/$tag/$asset_name"
+	digest=$(nix hash file --type sha256 --base16 "$archive")
+	release_json="$TEST_ROOT/release.json"
+	jq -n \
+		--arg tag "$tag" \
+		--arg name "$asset_name" \
+		--arg url "$asset_url" \
+		--arg digest "sha256:$digest" \
+		'{tag_name: $tag, assets: [{name: $name, browser_download_url: $url, digest: $digest}]}' \
+		>"$release_json"
 
-  export FIXTURE_ARCHIVE="$archive" FIXTURE_RELEASE_JSON="$release_json"
-  curl() {
-    local output=""
-    while [ "$#" -gt 0 ]; do
-      if [ "$1" = -o ]; then
-        output=$2
-        shift 2
-      else
-        shift
-      fi
-    done
-    if [[ "$output" = */release.json ]]; then
-      cp "$FIXTURE_RELEASE_JSON" "$output"
-      printf 200
-    else
-      cp "$FIXTURE_ARCHIVE" "$output"
-    fi
-  }
-  export -f curl
+	export FIXTURE_ARCHIVE="$archive" FIXTURE_RELEASE_JSON="$release_json"
+	curl() {
+		local output=""
+		while [ "$#" -gt 0 ]; do
+			if [ "$1" = -o ]; then
+				output=$2
+				shift 2
+			else
+				shift
+			fi
+		done
+		if [[ "$output" = */release.json ]]; then
+			cp "$FIXTURE_RELEASE_JSON" "$output"
+			printf 200
+		else
+			cp "$FIXTURE_ARCHIVE" "$output"
+		fi
+	}
+	export -f curl
 
-  stdout_file="$TEST_ROOT/stdout"
-  stderr_file="$TEST_ROOT/stderr"
-  run bash -c 'HOME="$1" XDG_DATA_HOME="$2" XDG_STATE_HOME="$3" "$4/bin/mise" doctor > "$5" 2> "$6"' \
-    _ "$home" "$data" "$state" "$package" "$stdout_file" "$stderr_file"
-  [ "$status" -eq 0 ]
-  [ "$(cat "$stdout_file")" = "native mise: doctor" ]
-  grep -q '^mise bootstrap: installing v1.2.3$' "$stderr_file"
-  grep -q '^_native_mise_completion$' "$data/zsh/site-functions/_mise"
-  grep -q '^fixture man page$' "$data/man/man1/mise.1"
-  grep -q '^fixture fish activation$' "$data/fish/vendor_conf.d/mise-activate.fish"
-  grep -q '^v1.2.3$' "$state/home-manager/mise-assets-version"
-  unset BASH_ENV
-  run bash --noprofile --norc -c '. "$1"; complete -p mise' \
-    _ "$data/bash-completion/completions/mise.bash"
-  [ "$status" -eq 0 ]
-  [ "$output" = 'complete -F _native_mise_completion mise' ]
+	stdout_file="$TEST_ROOT/stdout"
+	stderr_file="$TEST_ROOT/stderr"
+	run bash -c 'HOME="$1" XDG_DATA_HOME="$2" XDG_STATE_HOME="$3" "$4/bin/mise" doctor > "$5" 2> "$6"' \
+		_ "$home" "$data" "$state" "$package" "$stdout_file" "$stderr_file"
+	[ "$status" -eq 0 ]
+	[ "$(cat "$stdout_file")" = "native mise: doctor" ]
+	grep -q '^mise bootstrap: installing v1.2.3$' "$stderr_file"
+	grep -q '^_native_mise_completion$' "$data/zsh/site-functions/_mise"
+	grep -q '^fixture man page$' "$data/man/man1/mise.1"
+	grep -q '^fixture fish activation$' "$data/fish/vendor_conf.d/mise-activate.fish"
+	grep -q '^v1.2.3$' "$state/home-manager/mise-assets-version"
+	unset BASH_ENV
+	run bash --noprofile --norc -c '. "$1"; complete -p mise' \
+		_ "$data/bash-completion/completions/mise.bash"
+	[ "$status" -eq 0 ]
+	[ "$output" = 'complete -F _native_mise_completion mise' ]
 
-  # With the install and its asset stamp current, a later run only regenerates missing
-  # completions from the native binary and never touches the network.
-  rm "$data/bash-completion/completions/mise.bash" "$data/zsh/site-functions/_mise"
-  export CURL_CALLS="$TEST_ROOT/curl-calls"
-  curl() {
-    printf x >> "$CURL_CALLS"
-    return 1
-  }
-  export -f curl
-  run env HOME="$home" XDG_DATA_HOME="$data" XDG_STATE_HOME="$state" "$package/bin/mise" doctor
-  [ "$status" -eq 0 ]
-  [ "$output" = "native mise: doctor" ]
-  [ ! -e "$CURL_CALLS" ]
-  grep -q '^_native_mise_completion$' "$data/zsh/site-functions/_mise"
-  grep -q '^complete -F _native_mise_completion mise$' "$data/bash-completion/completions/mise.bash"
+	# With the install and its asset stamp current, a later run only regenerates missing
+	# completions from the native binary and never touches the network.
+	rm "$data/bash-completion/completions/mise.bash" "$data/zsh/site-functions/_mise"
+	export CURL_CALLS="$TEST_ROOT/curl-calls"
+	curl() {
+		printf x >>"$CURL_CALLS"
+		return 1
+	}
+	export -f curl
+	run env HOME="$home" XDG_DATA_HOME="$data" XDG_STATE_HOME="$state" "$package/bin/mise" doctor
+	[ "$status" -eq 0 ]
+	[ "$output" = "native mise: doctor" ]
+	[ ! -e "$CURL_CALLS" ]
+	grep -q '^_native_mise_completion$' "$data/zsh/site-functions/_mise"
+	grep -q '^complete -F _native_mise_completion mise$' "$data/bash-completion/completions/mise.bash"
 }
 
 @test "existing native mise remains usable when asset refresh is offline" {
-  package=$(nix build --no-link --print-out-paths --impure --expr "$(package_expr mise)")
-  home="$TEST_ROOT/home"
-  data="$home/.local/share"
-  state="$home/.local/state"
-  mkdir -p "$data/mise/bin"
-  cat > "$data/mise/bin/mise" <<'SH'
+	package=$(nix build --no-link --print-out-paths --impure --expr "$(package_expr mise)")
+	home="$TEST_ROOT/home"
+	data="$home/.local/share"
+	state="$home/.local/state"
+	mkdir -p "$data/mise/bin"
+	cat >"$data/mise/bin/mise" <<'SH'
 #!/bin/sh
 case "${1-}" in
   --version) printf '1.2.3 fixture\n' ;;
@@ -228,21 +228,21 @@ case "${1-}" in
   *) printf 'native mise: %s\n' "$*" ;;
 esac
 SH
-  chmod +x "$data/mise/bin/mise"
-  export CURL_CALLS="$TEST_ROOT/curl-calls"
-  curl() {
-    printf x >> "$CURL_CALLS"
-    return 1
-  }
-  export -f curl
+	chmod +x "$data/mise/bin/mise"
+	export CURL_CALLS="$TEST_ROOT/curl-calls"
+	curl() {
+		printf x >>"$CURL_CALLS"
+		return 1
+	}
+	export -f curl
 
-  run env HOME="$home" XDG_DATA_HOME="$data" XDG_STATE_HOME="$state" "$package/bin/mise" doctor
-  [ "$status" -eq 0 ]
-  [[ "$output" = *"native mise: doctor"* ]]
-  grep -q '^_native_mise_completion$' "$data/zsh/site-functions/_mise"
-  grep -q '^complete -F _native_mise_completion mise$' "$data/bash-completion/completions/mise.bash"
+	run env HOME="$home" XDG_DATA_HOME="$data" XDG_STATE_HOME="$state" "$package/bin/mise" doctor
+	[ "$status" -eq 0 ]
+	[[ "$output" = *"native mise: doctor"* ]]
+	grep -q '^_native_mise_completion$' "$data/zsh/site-functions/_mise"
+	grep -q '^complete -F _native_mise_completion mise$' "$data/bash-completion/completions/mise.bash"
 
-  run env HOME="$home" XDG_DATA_HOME="$data" XDG_STATE_HOME="$state" "$package/bin/mise" doctor
-  [ "$status" -eq 0 ]
-  [ "$(wc -c < "$CURL_CALLS" | tr -d ' ')" -eq 1 ]
+	run env HOME="$home" XDG_DATA_HOME="$data" XDG_STATE_HOME="$state" "$package/bin/mise" doctor
+	[ "$status" -eq 0 ]
+	[ "$(wc -c <"$CURL_CALLS" | tr -d ' ')" -eq 1 ]
 }

@@ -15,12 +15,14 @@ hosts=$(nix eval --file hosts.nix --apply "
   hosts: builtins.filter
     (name: hosts.\${name}.system == \"$sys\" && !(hosts.\${name}.nvidiaGpu or false) && !(hosts.\${name} ? sharedConfig))
     (builtins.attrNames hosts)
-" --json) || { echo "[ERROR] nix eval of hosts.nix failed" >&2; exit 2; }
+" --json) || {
+	echo "[ERROR] nix eval of hosts.nix failed" >&2; exit 2
+}
 
 count=$(jq 'length' <<<"$hosts")
 if [ "$count" -eq 0 ]; then
-  echo "[INFO] No hosts for $sys, skipping."
-  exit 0
+	echo "[INFO] No hosts for $sys, skipping."
+	exit 0
 fi
 
 rm -rf "$work"
@@ -33,29 +35,34 @@ mkdir -p "$MISE_DATA_DIR" "$MISE_CACHE_DIR" "$MISE_STATE_DIR" "$MISE_CONFIG_DIR"
 found=0
 sarifs=()
 while IFS= read -r host; do
-  echo "[INFO] Auditing mise tools for $host ..."
-  if ! cfg=$(nix build ".#homeConfigurations.\"$host\".config.xdg.configFile.\"mise/config.toml\".source" --no-link --print-out-paths); then
-    echo "  ❌ $host: could not render config.toml" >&2
-    exit 2
-  fi
-  # mise picks the parser from the extension; the store path has none. SARIF locations then point
-  # at this copy, relative to the repository root.
-  dir="$work/$host"
-  mkdir -p "$dir"
-  install -m 0644 "$cfg" "$dir/config.toml"
-  export MISE_GLOBAL_CONFIG_FILE="$PWD/$dir/config.toml"
-  # go: tools resolve their versions through the go toolchain.
-  mise install go >/dev/null 2>&1 || echo "  [WARN] could not install go; go: tools stay unchecked" >&2
-  mise audit --format sarif >"$dir/audit.sarif"
-  status=$?
-  case "$status" in
-    0) echo "  ✅ $host" ;;
-    1) echo "  ⚠️  $host: vulnerabilities found" >&2; found=1 ;;
-    *) echo "  ❌ $host: mise audit exited $status" >&2; exit 2 ;;
-  esac
-  jq --arg id "mise-audit/$host/" '.runs[] |= (.automationDetails = { id: $id })' \
-    "$dir/audit.sarif" >"$dir/audit.tagged.sarif" || exit 2
-  sarifs+=("$dir/audit.tagged.sarif")
+	echo "[INFO] Auditing mise tools for $host ..."
+	if ! cfg=$(nix build ".#homeConfigurations.\"$host\".config.xdg.configFile.\"mise/config.toml\".source" --no-link --print-out-paths); then
+		echo "  ❌ $host: could not render config.toml" >&2
+		exit 2
+	fi
+	# mise picks the parser from the extension; the store path has none. SARIF locations then point
+	# at this copy, relative to the repository root.
+	dir="$work/$host"
+	mkdir -p "$dir"
+	install -m 0644 "$cfg" "$dir/config.toml"
+	export MISE_GLOBAL_CONFIG_FILE="$PWD/$dir/config.toml"
+	# go: tools resolve their versions through the go toolchain.
+	mise install go >/dev/null 2>&1 || echo "  [WARN] could not install go; go: tools stay unchecked" >&2
+	mise audit --format sarif >"$dir/audit.sarif"
+	status=$?
+	case "$status" in
+	0) echo "  ✅ $host" ;;
+	1)
+		echo "  ⚠️  $host: vulnerabilities found" >&2
+		found=1
+		;;
+	*)
+		echo "  ❌ $host: mise audit exited $status" >&2; exit 2
+		;;
+	esac
+	jq --arg id "mise-audit/$host/" '.runs[] |= (.automationDetails = { id: $id })' \
+		"$dir/audit.sarif" >"$dir/audit.tagged.sarif" || exit 2
+	sarifs+=("$dir/audit.tagged.sarif")
 done < <(jq -r '.[]' <<<"$hosts")
 
 jq -s '{ "$schema": .[0]["$schema"], version: .[0].version, runs: [.[].runs[]] }' "${sarifs[@]}" >"$out" || exit 2

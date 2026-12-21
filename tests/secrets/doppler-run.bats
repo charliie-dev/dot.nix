@@ -4,15 +4,15 @@
 load "../lib/home-config"
 
 setup() {
-  bats_require_minimum_version 1.5.0
-  require_home_config
-  export TMPDIR="$BATS_TEST_TMPDIR"
+	bats_require_minimum_version 1.5.0
+	require_home_config
+	export TMPDIR="$BATS_TEST_TMPDIR"
 }
 
 # 每個 case 前面接上這段:載入 doppler-run.py,把 token、隔離目錄改到暫存區,
 # 並記錄交給 doppler 的 argv 與環境。fake_doppler 把 "--" 之後的命令連同 secrets 執行。
 PRELUDE=$(
-  cat <<'PY'
+	cat <<'PY'
 import contextlib, io, json, os, runpy, subprocess, sys, tempfile
 from unittest.mock import patch
 ns = runpy.run_path(sys.argv[1])
@@ -58,21 +58,24 @@ PY
 )
 
 launcher_case() {
-  local runner script python
-  runner="$(build_home_package doppler-run)"
-  script="$(grep -o '/nix/store/[^ ]*doppler-run\.py' "$runner/bin/doppler-run" | head -n1)"
-  python="$(grep -o '/nix/store/[^:]*python3[^:]*/bin' "$runner/bin/doppler-run" | head -n1)/python3"
-  { printf '%s\n' "$PRELUDE"; cat; } >"$BATS_TEST_TMPDIR/case.py"
-  "$python" -I "$BATS_TEST_TMPDIR/case.py" "$script" "$@"
+	local runner script python
+	runner="$(build_home_package doppler-run)"
+	script="$(grep -o '/nix/store/[^ ]*doppler-run\.py' "$runner/bin/doppler-run" | head -n1)"
+	python="$(grep -o '/nix/store/[^:]*python3[^:]*/bin' "$runner/bin/doppler-run" | head -n1)/python3"
+	{
+		printf '%s\n' "$PRELUDE"
+		cat
+	} >"$BATS_TEST_TMPDIR/case.py"
+	"$python" -I "$BATS_TEST_TMPDIR/case.py" "$script" "$@"
 }
 
 configured_xdg_config_home() {
-  nix eval --raw --impure --expr \
-    "let f = builtins.getFlake \"git+file://$REPO\"; in f.homeConfigurations.\"$(home_config_name)\".config.xdg.configHome"
+	nix eval --raw --impure --expr \
+		"let f = builtins.getFlake \"git+file://$REPO\"; in f.homeConfigurations.\"$(home_config_name)\".config.xdg.configHome"
 }
 
 @test "fetch gets only the allowlisted environment and pinned argv; caller Doppler data reaches neither side" {
-  run launcher_case <<'PY'
+	run launcher_case <<'PY'
 fake_doppler({**SECRETS, "CLAUDE_CODE_OAUTH_TOKEN": "SYNTHETIC_UNREQUESTED", "EXTRA_NAME": "x"})
 caller = {"PATH": "/usr/bin", "HOME": "/caller", "HTTPS_PROXY": "http://127.0.0.1:9", "SSL_CERT_FILE": "/ca",
           "GODEBUG": "x509sslcertoverrideplatform=1", "DOPPLER_CONFIG_DIR": "/foreign", "DOPPLER_TOKEN": "CALLER",
@@ -93,12 +96,12 @@ assert "CLAUDE_CODE_OAUTH_TOKEN" not in env and "EXTRA_NAME" not in env
 assert env["HTTPS_PROXY"] == caller["HTTPS_PROXY"], "the agent keeps the caller's transport"
 print("fetch-boundary-ok")
 PY
-  [ "$status" -eq 0 ]
-  [ "$output" = fetch-boundary-ok ]
+	[ "$status" -eq 0 ]
+	[ "$output" = fetch-boundary-ok ]
 }
 
 @test "a token issued for another project or config is refused" {
-  run launcher_case <<'PY'
+	run launcher_case <<'PY'
 for name, value in (("DOPPLER_PROJECT", "other"), ("DOPPLER_CONFIG", "prd"), ("DOPPLER_CONFIG", None)):
     secrets = {k: v for k, v in {**SECRETS, name: value}.items() if v is not None}
     fake_doppler(secrets)
@@ -107,12 +110,12 @@ fake_doppler({k: v for k, v in SECRETS.items() if k != "AZURE_OPENAI_API_KEY"})
 rejected(lambda: launched("azure-codex", {}), "injected profile data failed validation")
 print("metadata-ok")
 PY
-  [ "$status" -eq 0 ]
-  [ "$output" = metadata-ok ]
+	[ "$status" -eq 0 ]
+	[ "$output" = metadata-ok ]
 }
 
 @test "isolated config directory drops a planted config and refuses a symlink" {
-  run launcher_case <<'PY'
+	run launcher_case <<'PY'
 ensure, target = g["ensure_run_config_dir"], g["RUN_CONFIG_DIR"]
 ensure()
 planted = os.path.join(target, ".doppler.yaml")
@@ -128,12 +131,12 @@ rejected(ensure, "isolated config directory is unavailable or a symlink")
 assert open(os.path.join(login, ".doppler.yaml")).read() == "token", "symlink target was touched"
 print("config-dir-ok")
 PY
-  [ "$status" -eq 0 ]
-  [ "$output" = config-dir-ok ]
+	[ "$status" -eq 0 ]
+	[ "$output" = config-dir-ok ]
 }
 
 @test "no ancestor of the launched agent carries DOPPLER_TOKEN" {
-  run launcher_case <<'PY'
+	run launcher_case <<'PY'
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 class Stub(BaseHTTPRequestHandler):
@@ -184,12 +187,12 @@ print("positive-control-ok", flush=True)
 sys.argv = ["doppler-run", "azure-codex", "--", *command]
 g["main"]()
 PY
-  [ "$status" -eq 0 ]
-  [ "$output" = positive-control-ok ]
+	[ "$status" -eq 0 ]
+	[ "$output" = positive-control-ok ]
 }
 
 @test "Grok shell policy validation accepts only the exact policy" {
-  run launcher_case <<'PY'
+	run launcher_case <<'PY'
 exact = g["GROK_SHELL_POLICY"]
 assert exact["include_only"][-1] == "TYPESAFE_API_KEY" and "DOPPLER_TOKEN" in exact["exclude"]
 g["GROK_CONFIG"] = os.path.join(root, "config.toml")
@@ -207,12 +210,12 @@ for drift in ({**exact, "extra": True}, {**exact, "ignore_default_excludes": Fal
     rejected(g["validate_grok_policy"], "Grok shell environment policy has drifted")
 print("grok-policy-ok")
 PY
-  [ "$status" -eq 0 ]
-  [ "$output" = grok-policy-ok ]
+	[ "$status" -eq 0 ]
+	[ "$output" = grok-policy-ok ]
 }
 
 @test "azure-grok pins GROK_HOME and azure-codex pins CODEX_HOME" {
-  run launcher_case "$(configured_xdg_config_home)" <<'PY'
+	run launcher_case "$(configured_xdg_config_home)" <<'PY'
 fake_doppler(SECRETS)
 g["GROK_CONFIG"] = os.path.join(root, "config.toml")
 with open(g["GROK_CONFIG"], "w") as handle:
@@ -224,27 +227,27 @@ assert grok["GROK_HOME"] == sys.argv[2] + "/grok" and "GROK_CONFIG" not in grok 
 assert launched("azure-codex", caller)["CODEX_HOME"] == sys.argv[2] + "/codex"
 print("homes-ok")
 PY
-  [ "$status" -eq 0 ]
-  [ "$output" = homes-ok ]
+	[ "$status" -eq 0 ]
+	[ "$output" = homes-ok ]
 }
 
 @test "Codex wrapper refuses every caller configuration override" {
-  wrapper="$(build_home_package codex-azure)/bin/codex-azure"
-  for form in -c -cnotify=true --config --config=notify=true -p -punsafe --profile --profile=unsafe \
-    --enable --enable=hooks --disable --disable=hooks; do
-    for args in "$form" "-- $form"; do
-      # shellcheck disable=SC2086
-      run "$wrapper" $args
-      [ "$status" -eq 2 ]
-      [ "$output" = "codex-azure: caller configuration overrides are not allowed" ]
-    done
-  done
+	wrapper="$(build_home_package codex-azure)/bin/codex-azure"
+	for form in -c -cnotify=true --config --config=notify=true -p -punsafe --profile --profile=unsafe \
+		--enable --enable=hooks --disable --disable=hooks; do
+		for args in "$form" "-- $form"; do
+			# shellcheck disable=SC2086
+			run "$wrapper" $args
+			[ "$status" -eq 2 ]
+			[ "$output" = "codex-azure: caller configuration overrides are not allowed" ]
+		done
+	done
 }
 
 @test "pinned doppler ranks flag over env over config file for api-host and verify-tls" {
-  openssl="$(nix build --no-link --print-out-paths --impure --expr \
-    "(builtins.getFlake \"git+file://$REPO\").homeConfigurations.\"$(home_config_name)\".pkgs.openssl.bin")/bin/openssl"
-  run launcher_case "$openssl" <<'PY'
+	openssl="$(nix build --no-link --print-out-paths --impure --expr \
+		"(builtins.getFlake \"git+file://$REPO\").homeConfigurations.\"$(home_config_name)\".pkgs.openssl.bin")/bin/openssl"
+	run launcher_case "$openssl" <<'PY'
 import ssl, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 hits = []
@@ -288,6 +291,6 @@ assert reached(at, {"DOPPLER_VERIFY_TLS": "false"}, {}) == ["untrusted"]
 assert reached([*at, "--no-verify-tls=false"], {"DOPPLER_VERIFY_TLS": "false"}, off) == []
 print("precedence-ok")
 PY
-  [ "$status" -eq 0 ]
-  [ "$output" = precedence-ok ]
+	[ "$status" -eq 0 ]
+	[ "$output" = precedence-ok ]
 }
