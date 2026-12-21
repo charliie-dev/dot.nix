@@ -256,12 +256,12 @@ in
         # `[env] _.file`. Outside trusted_config_paths each such file needs its
         # own content-bound `mise trust`, which an edit to the file revokes;
         # under trusted_config_paths (below) mise skips that check.
-        # "config" does the same for every project mise.toml: trust is bound to the
-        # file's contents, so an edit (by an agent too) needs `mise trust` again, and
-        # automatic, CI and --yes trust are off. With prompt = false an untrusted
-        # config then fails instead of asking.
+        # "config" stays off: it binds every mise.toml's trust to its contents and
+        # refuses a remote task include not pinned to a commit sha, while the nics-dp
+        # repos include meta's atoms from the mutable `?ref=main` by design. Config
+        # trust is per path, so automatic, CI and --yes trust apply to it; with
+        # prompt = false an untrusted config fails instead of asking.
         paranoid = [
-          "config"
           "env_files"
         ];
         # Never wait on a confirmation, password or picker, even on a TTY: agents run
@@ -324,10 +324,9 @@ in
           uv_venv_auto = "create|source";
         };
 
-        # Config files under these prefixes are trusted without `mise trust`, even with
-        # paranoid "config". Only own checkouts: ~/Work also holds third-party clones
-        # (Vencord), so list own repos there one by one; a new one needs an entry or a
-        # `mise trust`.
+        # Config files under these prefixes are trusted without `mise trust`. Only own
+        # checkouts: ~/Work also holds third-party clones (Vencord), so list own repos
+        # there one by one; a new one needs an entry or a `mise trust`.
         trusted_config_paths = [
           "~/.config/mise"
           "~/.config/nvim"
