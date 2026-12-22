@@ -217,15 +217,31 @@ in
           lazy = true;
           lazy_bins = [ "tokscale" ];
         };
-        # Agent skills installer for the ~/.agents/skills hub (skills-lock.json); used by
-        # hand: the hub is outside the Claude Code sandbox's writable paths, so an agent's
-        # `npx skills add` (allowed there as a one-shot runner) cannot write it.
-        "npm:skills" = {
-          version = "latest";
-          lazy = true;
-          lazy_bins = [ "skills" ];
-        };
       };
+      # Read-only store path: add skills here, not with `mise skills add -g`.
+      # Unlocked; topgrade's `mise upgrade` moves them to upstream HEAD.
+      skills = {
+        archify = {
+          source = "github:tt-a1i/archify";
+          path = "archify";
+        };
+        diagnosing-bugs = {
+          source = "github:mattpocock/skills";
+          path = "skills/engineering/diagnosing-bugs";
+        };
+        find-skills = {
+          source = "github:vercel-labs/skills";
+          path = "skills/find-skills";
+        };
+        overleaf = {
+          source = "github:aloth/olcli";
+          path = ".";
+        };
+      }
+      // lib.genAttrs [ "sepia" "sepia-recreate" "sepia-refactor" "sepia-review" "sepia-write" ] (name: {
+        source = "github:Nanako0129/sepia";
+        path = "skills/${name}";
+      });
       settings = {
         # https://mise.jdx.dev/configuration/settings.html
 
@@ -298,14 +314,16 @@ in
           ];
         };
 
-        # packslip tools ship agent skills (aube, hk, pitchfork, usage). Link
-        # them into the ~/.agents/skills hub that ~/.config/{claude,grok}/skills
-        # already symlink into, after every install and `mise use`. skills.dir is
-        # documented as project-relative, but an absolute path is honoured
-        # as-is (verified on 2026.10.0 from both project and non-project dirs).
+        # Not ~/.agents/skills: pi reads it too, so skills would load twice. global_dirs,
+        # not dirs: projects inherit `dirs`, which sent their skills into these.
         skills = {
-          dir = "${config.home.homeDirectory}/.agents/skills";
+          global_dirs = map (agent: "${config.xdg.configHome}/${agent}/skills") [
+            "claude" # CLAUDE_CONFIG_DIR
+            "grok" # GROK_HOME
+            "pi" # PI_CODING_AGENT_DIR
+          ];
           auto_sync = true;
+          prune = true;
         };
 
         cargo = {
