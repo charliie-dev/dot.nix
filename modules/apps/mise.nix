@@ -319,14 +319,12 @@ in
 
         # Link the skills packslip tools ship (aube, hk, pitchfork, usage) and those
         # `skills` above declares into each agent's own skills dir, after every install
-        # and `mise use`. Not the shared ~/.agents/skills: Codex and pi read it too, so a
-        # skill there would load twice. Codex still reads $CODEX_HOME/skills, which it
-        # marks deprecated in favour of ~/.agents/skills. Absolute paths are honoured
-        # as-is (verified on 2026.10.0 from both project and non-project dirs).
+        # and `mise use`. Not the shared ~/.agents/skills: pi reads it too, so a skill
+        # there would load twice. Absolute paths are honoured as-is (verified on
+        # 2026.10.0 from both project and non-project dirs).
         skills = {
           dirs = map (agent: "${config.xdg.configHome}/${agent}/skills") [
             "claude" # CLAUDE_CONFIG_DIR
-            "codex" # CODEX_HOME
             "grok" # GROK_HOME
             "pi" # PI_CODING_AGENT_DIR
           ];
