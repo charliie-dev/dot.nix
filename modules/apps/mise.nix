@@ -96,17 +96,12 @@ in
 
         # General CLI tools
         bats = "latest";
-        # Session-history search for agents (CLAUDE.md, code-search-root-gate). No upstream
-        # releases: one Python script pinned to a commit. Its macOS index dir
-        # ~/Library/Caches/cc-session-index is in the Claude sandbox allowWrite list.
-        # version_list_url names the newest commit touching ccsi as the only version, so
-        # `mise outdated`/topgrade can find a latest (without it they warn "no latest version
-        # found") and report a newer commit instead of upgrading the pin.
+        # Session-history search for agents; tracks main. "latest" resolves to the newest
+        # commit touching ccsi via version_list_url, so there is no checksum.
         "http:ccsi" = {
-          version = "a9de7352264f6122145eb9f95844ba444989a3ba";
+          version = "latest";
           url = "https://raw.githubusercontent.com/GGGODLIN/cc-session-index/{{ version }}/ccsi";
           bin = "ccsi";
-          checksum = "sha256:512bce78454598b3dbf6f181423d53f0f45417886542153ac160ea3a808bf93d";
           version_list_url = "https://api.github.com/repos/GGGODLIN/cc-session-index/commits?path=ccsi&per_page=1";
           version_json_path = ".[].sha";
         };
