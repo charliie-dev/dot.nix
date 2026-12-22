@@ -320,10 +320,11 @@ in
         # Link the skills packslip tools ship (aube, hk, pitchfork, usage) and those
         # `skills` above declares into each agent's own skills dir, after every install
         # and `mise use`. Not the shared ~/.agents/skills: pi reads it too, so a skill
-        # there would load twice. Absolute paths are honoured as-is (verified on
-        # 2026.10.0 from both project and non-project dirs).
+        # there would load twice. global_dirs, not dirs: projects inherit this config's
+        # settings, so absolute paths in `dirs` also sent every project's own [skills]
+        # into these global dirs. Projects keep mise's default (.agents/skills).
         skills = {
-          dirs = map (agent: "${config.xdg.configHome}/${agent}/skills") [
+          global_dirs = map (agent: "${config.xdg.configHome}/${agent}/skills") [
             "claude" # CLAUDE_CONFIG_DIR
             "grok" # GROK_HOME
             "pi" # PI_CODING_AGENT_DIR
