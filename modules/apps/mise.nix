@@ -217,15 +217,34 @@ in
           lazy = true;
           lazy_bins = [ "tokscale" ];
         };
-        # Agent skills installer for the ~/.agents/skills hub (skills-lock.json); used by
-        # hand: the hub is outside the Claude Code sandbox's writable paths, so an agent's
-        # `npx skills add` (allowed there as a one-shot runner) cannot write it.
-        "npm:skills" = {
-          version = "latest";
-          lazy = true;
-          lazy_bins = [ "skills" ];
-        };
       };
+      # Agent skills from GitHub, linked into the ~/.agents/skills hub by skills.auto_sync
+      # (see settings.skills). This config is a read-only store path, so add entries here,
+      # not with `mise skills add -g`. Sources and paths are the ones the old npx skills
+      # lock recorded. No mise.lock: topgrade's mise step runs `mise upgrade`, which moves
+      # every entry to its default branch's newest commit.
+      skills = {
+        archify = {
+          source = "github:tt-a1i/archify";
+          path = "archify";
+        };
+        diagnosing-bugs = {
+          source = "github:mattpocock/skills";
+          path = "skills/engineering/diagnosing-bugs";
+        };
+        find-skills = {
+          source = "github:vercel-labs/skills";
+          path = "skills/find-skills";
+        };
+        overleaf = {
+          source = "github:aloth/olcli";
+          path = ".";
+        };
+      }
+      // lib.genAttrs [ "sepia" "sepia-recreate" "sepia-refactor" "sepia-review" "sepia-write" ] (name: {
+        source = "github:Nanako0129/sepia";
+        path = "skills/${name}";
+      });
       settings = {
         # https://mise.jdx.dev/configuration/settings.html
 
@@ -306,6 +325,9 @@ in
         skills = {
           dir = "${config.home.homeDirectory}/.agents/skills";
           auto_sync = true;
+          # Drop the links mise made for skills no longer declared, so removing an entry
+          # from `skills` above also removes it from the hub.
+          prune = true;
         };
 
         cargo = {
