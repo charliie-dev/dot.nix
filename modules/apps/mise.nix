@@ -218,7 +218,7 @@ in
           lazy_bins = [ "tokscale" ];
         };
       };
-      # Agent skills from GitHub, linked into the ~/.agents/skills hub by skills.auto_sync
+      # Agent skills from GitHub, linked into each agent's skills dir by skills.auto_sync
       # (see settings.skills). This config is a read-only store path, so add entries here,
       # not with `mise skills add -g`. Sources and paths are the ones the old npx skills
       # lock recorded. No mise.lock: topgrade's mise step runs `mise upgrade`, which moves
@@ -317,16 +317,22 @@ in
           ];
         };
 
-        # packslip tools ship agent skills (aube, hk, pitchfork, usage). Link
-        # them into the ~/.agents/skills hub that ~/.config/{claude,grok}/skills
-        # already symlink into, after every install and `mise use`. skills.dir is
-        # documented as project-relative, but an absolute path is honoured
+        # Link the skills packslip tools ship (aube, hk, pitchfork, usage) and those
+        # `skills` above declares into each agent's own skills dir, after every install
+        # and `mise use`. Not the shared ~/.agents/skills: Codex and pi read it too, so a
+        # skill there would load twice. Codex still reads $CODEX_HOME/skills, which it
+        # marks deprecated in favour of ~/.agents/skills. Absolute paths are honoured
         # as-is (verified on 2026.10.0 from both project and non-project dirs).
         skills = {
-          dir = "${config.home.homeDirectory}/.agents/skills";
+          dirs = map (agent: "${config.xdg.configHome}/${agent}/skills") [
+            "claude" # CLAUDE_CONFIG_DIR
+            "codex" # CODEX_HOME
+            "grok" # GROK_HOME
+            "pi" # PI_CODING_AGENT_DIR
+          ];
           auto_sync = true;
           # Drop the links mise made for skills no longer declared, so removing an entry
-          # from `skills` above also removes it from the hub.
+          # from `skills` above also removes it from every dir.
           prune = true;
         };
 
