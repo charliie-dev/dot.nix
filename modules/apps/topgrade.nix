@@ -37,6 +37,8 @@
         disable = [
           "nix"
           "github_cli_skills"
+          # Runs `npx skills update`; mise [skills] owns agent skills.
+          "skills"
           # The built-in vim step runs `Lazy! sync`, which moves every plugin to
           # its latest commit and rewrites lazy-lock.json; the nvim repo's CI
           # cron owns that lockfile. Replaced by the "Neovim plugins" custom
