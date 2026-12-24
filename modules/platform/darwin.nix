@@ -46,6 +46,16 @@ let
   };
 in
 lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
+  # Bash 5 for `#!/usr/bin/env bash`: Apple ships 3.2. Only bin/bash and its man page are
+  # linked, because bashInteractive also carries bin/sh and would replace /bin/sh on PATH.
+  home.packages = [
+    (pkgs.runCommand "bash-only" { } ''
+      mkdir -p $out/bin $out/share/man/man1
+      ln -s ${pkgs.bashInteractive}/bin/bash $out/bin/bash
+      ln -s ${pkgs.bashInteractive.man}/share/man/man1/bash.1.gz $out/share/man/man1/bash.1.gz
+    '')
+  ];
+
   targets.darwin = {
     # Homebrew manages all GUI applications.
     copyApps.enable = false;
