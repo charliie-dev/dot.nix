@@ -15,14 +15,20 @@ compress() {
 	png) out+=.png && compress_png "$src" "$out" ;;
 	tif | tiff | bmp)
 		out+=.png
-		sips -s format png "$src" --out "$out.tmp.png" >/dev/null && compress_png "$out.tmp.png" "$out" && rm "$out.tmp.png"
+		# A PNG holds one picture: the other pages of a scan would be lost.
+		(($(tiffutil -info "$src" 2>/dev/null | grep -c 'Directory at') <= 1)) &&
+			sips -s format png "$src" --out "$out.tmp.png" >/dev/null && compress_png "$out.tmp.png" "$out" && rm "$out.tmp.png"
 		;;
-	jpg | jpeg) out+=.jpg && jpegoptim -q -m85 --strip-all --stdout "$src" >"$out" ;;
-	heic) out+=.jpg && sips -s format jpeg -s formatOptions 85 "$src" --out "$out" >/dev/null ;;
+	jpg | jpeg)
+		# The EXIF block holds the rotation and the ICC profile the colour space.
+		out+=.jpg && jpegoptim -q -m85 --strip-all --keep-exif --keep-icc --stdout "$src" >"$out"
+		;;
+	heic) out+=.heic && sips -s format heic -s formatOptions 60 "$src" --out "$out" >/dev/null ;;
 	pdf)
 		out+=.pdf
-		# Ghostscript reads % in the output name as a page number format.
-		gs -q -dNOPAUSE -dBATCH -dSAFER -sDEVICE=pdfwrite -dPDFSETTINGS=/ebook -sOutputFile="${out//%/%%}" "$src" >/dev/null
+		# Ghostscript reads % in the output name as a page number format. Without PDFSTOPONERROR it
+		# turns locked and damaged files into blank pages and still exits 0.
+		gs -q -dNOPAUSE -dBATCH -dSAFER -dPDFSTOPONERROR -sDEVICE=pdfwrite -dPDFSETTINGS=/ebook -sOutputFile="${out//%/%%}" "$src" >/dev/null
 		;;
 	mov | mp4 | m4v | mkv | webm | avi)
 		out+=.mp4
@@ -46,8 +52,9 @@ compress() {
 }
 
 compress_png() {
-	# pngquant exits 99 when 256 colours cannot reach the quality floor: stay lossless then.
-	if pngquant --quality 70-95 --speed 3 --strip --force -o "$2" "$1"; then
+	# pngquant keeps only the first frame of an animation (acTL chunk), and exits 99 when 256 colours
+	# cannot reach the quality floor: stay lossless then.
+	if ! LC_ALL=C grep -q acTL "$1" && pngquant --quality 70-95 --speed 3 --force -o "$2" "$1"; then
 		oxipng -q -o 2 --strip safe "$2"
 	else
 		oxipng -q -o 2 --strip safe --out "$2" "$1"
