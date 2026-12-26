@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# ci-covers: conf.d/raycast/compress.sh
+# ci-covers: conf.d/raycast/compress.sh conf.d/raycast/lossy.js
 # ci-platforms: darwin
 
 setup() {
@@ -113,4 +113,39 @@ compress() {
 	[ "$status" -eq 0 ]
 	compress pages.tif
 	[ "$status" -ne 0 ]
+}
+
+@test "a PDF form is refused, its fields would be gone" {
+	need gs
+	gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -sOutputFile=form.pdf -c \
+		'[ /Rect [72 72 300 100] /Subtype /Widget /FT /Tx /T (name) /ANN pdfmark showpage'
+
+	compress form.pdf
+
+	[ "$status" -ne 0 ]
+}
+
+@test "a rotated TIFF is refused, it would come out sideways" {
+	need ffmpeg pngquant oxipng
+	picture photo.png -frames:v 1
+	sips -s format tiff photo.png --out upright.tif >/dev/null
+	# The Orientation tag, changed from 1 (upright) to 6 (rotate 90 degrees).
+	xxd -p upright.tif | tr -d '\n' | sed 's/01120003000000010001/01120003000000010006/' |
+		xxd -r -p >rotated.tif
+
+	compress upright.tif
+	[ "$status" -eq 0 ]
+	compress rotated.tif
+	[ "$status" -ne 0 ]
+}
+
+@test "a video keeps all its audio tracks" {
+	need ffmpeg
+	ffmpeg -v error -f lavfi -i testsrc2=size=320x180:rate=5 -f lavfi -i sine=440 -f lavfi -i sine=880 \
+		-map 0 -map 1 -map 2 -t 1 recording.mov
+
+	compress recording.mov
+
+	[ "$status" -eq 0 ]
+	[ "$(ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 "$output" | wc -l)" -eq 2 ]
 }

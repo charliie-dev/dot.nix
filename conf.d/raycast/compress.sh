@@ -7,17 +7,20 @@ PATH="$PATH:$HOME/.local/state/nix/profile/bin"
 
 # compress <source> <directory>: prints the path of the compressed copy, never writes to <source>.
 compress() {
-	local src=$1 dir=$2 name ext out
+	local src=$1 dir=$2 name ext out lost
 	name=${src##*/}
 	ext=$(printf %s "${name##*.}" | tr '[:upper:]' '[:lower:]')
 	out="$dir/${name%.*}"
 	case $ext in
+	png | tif | tiff | bmp | pdf)
+		lost=$(/usr/bin/osascript -l JavaScript "${BASH_SOURCE[0]%/*}/lossy.js" "$src") && [[ -z $lost ]] || return 1
+		;;
+	esac
+	case $ext in
 	png) out+=.png && compress_png "$src" "$out" ;;
 	tif | tiff | bmp)
 		out+=.png
-		# A PNG holds one picture: the other pages of a scan would be lost.
-		(($(tiffutil -info "$src" 2>/dev/null | grep -c 'Directory at') <= 1)) &&
-			sips -s format png "$src" --out "$out.tmp.png" >/dev/null && compress_png "$out.tmp.png" "$out" && rm "$out.tmp.png"
+		sips -s format png "$src" --out "$out.tmp.png" >/dev/null && compress_png "$out.tmp.png" "$out" && rm "$out.tmp.png"
 		;;
 	jpg | jpeg)
 		# The EXIF block holds the rotation and the ICC profile the colour space.
@@ -32,8 +35,10 @@ compress() {
 		;;
 	mov | mp4 | m4v | mkv | webm | avi)
 		out+=.mp4
-		# yuv420p needs even dimensions, which window recordings often lack.
-		ffmpeg -nostdin -v error -y -i "$src" -vf 'scale=trunc(iw/2)*2:trunc(ih/2)*2' \
+		# yuv420p needs even dimensions, which window recordings often lack. Without -map only one
+		# audio track survives, and recordings may keep microphone and system sound apart. Subtitle
+		# tracks are left out: many kinds do not fit in an MP4.
+		ffmpeg -nostdin -v error -y -i "$src" -map 0:v:0 -map '0:a?' -vf 'scale=trunc(iw/2)*2:trunc(ih/2)*2' \
 			-c:v libx264 -crf 26 -preset fast -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out"
 		;;
 	wav | aif | aiff | flac | mp3 | m4a)
