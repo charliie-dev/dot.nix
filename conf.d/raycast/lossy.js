@@ -49,17 +49,18 @@ function lostFromPDF(url) {
   return "";
 }
 
-// The type of every field below a node, or "" where it has none. A damaged file may hold a loop.
-function fieldTypes(node, key, depth = 0) {
+// The type of every field below a node, or "" where it has none.
+function fieldTypes(node, key, types = []) {
   const list = Ref();
-  if (depth > 20 || !$.CGPDFDictionaryGetArray(node, key, list)) return [];
-  const types = [];
+  if (!$.CGPDFDictionaryGetArray(node, key, list)) return types;
   for (let i = 0; i < $.CGPDFArrayGetCount(list[0]); i++) {
     const field = Ref();
     if (!$.CGPDFArrayGetDictionary(list[0], i, field)) continue;
     const type = Ref();
     types.push($.CGPDFDictionaryGetName(field[0], "FT", type) ? type[0] : "");
-    types.push(...fieldTypes(field[0], "Kids", depth + 1));
+    // In a damaged file a field can hold itself.
+    if (types.length > 20000) throw new Error("the form has no end");
+    fieldTypes(field[0], "Kids", types);
   }
   return types;
 }
