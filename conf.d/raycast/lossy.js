@@ -6,6 +6,7 @@ ObjC.import("Quartz");
 ObjC.bindFunction("CGPDFDocumentGetCatalog", ["void *", ["void *"]]);
 ObjC.bindFunction("CGPDFDictionaryGetDictionary", ["bool", ["void *", "char *", "void **"]]);
 ObjC.bindFunction("CGPDFDictionaryGetArray", ["bool", ["void *", "char *", "void **"]]);
+ObjC.bindFunction("CGPDFDictionaryGetObject", ["bool", ["void *", "char *", "void **"]]);
 ObjC.bindFunction("CGPDFDictionaryGetName", ["bool", ["void *", "char *", "char **"]]);
 ObjC.bindFunction("CGPDFArrayGetCount", ["unsigned long", ["void *"]]);
 ObjC.bindFunction("CGPDFArrayGetDictionary", ["bool", ["void *", "unsigned long", "void **"]]);
@@ -21,12 +22,14 @@ function lostFromPDF(url) {
   if (!(pdf.pageCount > 0)) return "";
   const catalog = $.CGPDFDocumentGetCatalog(pdf.documentRef);
   // Fields need not show on a page, so the list of the form counts as well as the pages.
-  const fields = Ref();
-  const types = $.CGPDFDictionaryGetDictionary(catalog, "AcroForm", fields)
-    ? fieldTypes(fields[0], "Fields")
-    : [];
-  if (types.includes("Sig")) return "signature";
-  let form = types.length > 0;
+  const acroForm = Ref();
+  let form = false;
+  if ($.CGPDFDictionaryGetDictionary(catalog, "AcroForm", acroForm)) {
+    const types = fieldTypes(acroForm[0], "Fields");
+    if (types.includes("Sig")) return "signature";
+    // An XFA form may list no fields.
+    form = types.length > 0 || $.CGPDFDictionaryGetObject(acroForm[0], "XFA", Ref());
+  }
   for (let i = 0; i < pdf.pageCount; i++) {
     const notes = pdf.pageAtIndex(i).annotations;
     for (let j = 0; j < notes.count; j++) {

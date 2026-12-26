@@ -338,7 +338,7 @@ hidden_field() {
 
 @test "a PDF with a signature that is not on a page is refused" {
 	need gs qpdf
-	hidden_field '<< /T (group) /Kids [ << /FT /Sig /T (name) >> ] >>' signed.pdf
+	hidden_form '/Fields [ << /T (group) /Kids [ << /FT /Sig /T (name) >> ] >> ]' signed.pdf
 
 	compress plain.pdf
 	[ "$status" -eq 0 ]
@@ -346,14 +346,16 @@ hidden_field() {
 	[ "$status" -ne 0 ]
 }
 
-@test "a PDF keeps a form field that is not on a page" {
+@test "a PDF keeps a form that is not on a page" {
 	need gs qpdf
-	hidden_field '<< /FT /Tx /T (name) >>' form.pdf
+	hidden_form '/Fields [ << /FT /Tx /T (name) >> ]' field.pdf
+	hidden_form '/Fields [ ] /XFA [ (template) (data) ]' xfa.pdf
 
-	compress form.pdf
-
-	[ "$status" -eq 0 ]
-	[ "$(lost "$output")" = "form fields" ]
+	for form in field.pdf xfa.pdf; do
+		compress "$form"
+		[ "$status" -eq 0 ]
+		[ "$(lost "$output")" = "form fields" ]
+	done
 }
 
 @test "a PDF that qpdf only warns about is compressed" {
