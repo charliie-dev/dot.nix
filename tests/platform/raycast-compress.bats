@@ -411,6 +411,17 @@ hidden_form() {
 	[ "$status" -eq 0 ]
 }
 
+@test "a video keeps its chapters" {
+	need ffmpeg
+	printf ';FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/10\nSTART=0\nEND=10\ntitle=Intro\n' >chapters.txt
+	picture talk.mp4 -i chapters.txt -map 0 -map_metadata 1 -t 1 -c:v libx264 -crf 1
+
+	compress talk.mp4
+
+	[ "$status" -eq 0 ]
+	[ "$(ffprobe -v error -show_entries chapter_tags=title -of csv=p=0 "$output")" = Intro ]
+}
+
 @test "a copy that cannot be written is not reported as compressed" {
 	need pngquant oxipng
 	icon=/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericDocumentIcon.icns

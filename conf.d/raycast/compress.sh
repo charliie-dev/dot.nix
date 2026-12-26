@@ -41,7 +41,7 @@ compress() {
 			rm "$out"
 			# ffmpeg writes no HEVC to a file named .m4v: that one stays .mp4.
 			[[ $ext == m4v ]] || out="$dir/$name"
-			ffmpeg -nostdin -v error -y -i "$src" -map 0:V:0 -map '0:a?' -map_metadata -1 -c copy "$out" || return 1
+			ffmpeg -nostdin -v error -y -i "$src" -map 0:V:0 -map '0:a?' -map_metadata:g -1 -map_metadata:s -1 -c copy "$out" || return 1
 			;;
 		*)
 			rm "$out"
@@ -110,9 +110,10 @@ compress_video() {
 		[[ $codec == apple_apac ]] || maps+=(-map "0:$index")
 	done < <(ffprobe -v error -select_streams a -show_entries stream=index,codec_name -of csv=p=0 "$1" | sort -t, -k1,1n -u)
 	((audio == 0 || ${#maps[@]} > 2)) || return 1
-	# yuv420p needs even dimensions, which window recordings often lack. The metadata holds the place,
-	# under a key that depends on the camera and its language, so all of it goes.
-	ffmpeg -nostdin -v error -y -i "$1" "${maps[@]}" -map_metadata -1 -vf 'scale=trunc(iw/2)*2:trunc(ih/2)*2' \
+	# yuv420p needs even dimensions, which window recordings often lack. The metadata of the file and its
+	# tracks holds the place, under a key that depends on the camera and its language, so all of it
+	# goes. Chapters keep theirs: that is their title.
+	ffmpeg -nostdin -v error -y -i "$1" "${maps[@]}" -map_metadata:g -1 -map_metadata:s -1 -vf 'scale=trunc(iw/2)*2:trunc(ih/2)*2' \
 		-c:v libx264 -crf 26 -preset fast -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$2"
 }
 
