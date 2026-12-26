@@ -422,6 +422,22 @@ hidden_form() {
 	[ "$(ffprobe -v error -show_entries chapter_tags=title -of csv=p=0 "$output")" = Intro ]
 }
 
+@test "a video whose audio tracks cannot be read is refused, not silenced" {
+	need ffmpeg
+	ffmpeg -v error -f lavfi -i testsrc2=size=320x180:rate=5 -f lavfi -i sine -t 1 talk.mov
+	cat >bin/ffprobe <<-EOS
+		#!/bin/bash
+		case " \$* " in *" -select_streams a "*) exit 1 ;; esac
+		exec "$(command -v ffprobe)" "\$@"
+	EOS
+	chmod +x bin/ffprobe
+	PATH="$PWD/bin:$PATH"
+
+	compress talk.mov
+
+	[ "$status" -ne 0 ]
+}
+
 @test "a copy that cannot be written is not reported as compressed" {
 	need pngquant oxipng
 	icon=/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericDocumentIcon.icns

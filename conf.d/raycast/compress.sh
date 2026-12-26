@@ -89,7 +89,7 @@ compress_pdf() {
 }
 
 compress_video() {
-	local streams index codec audio=0 maps=(-map 0:V:0)
+	local streams tracks index codec audio=0 maps=(-map 0:V:0)
 	streams=$(ffprobe -v error -select_streams V -of default=nw=1 \
 		-show_entries stream=index,pix_fmt,view_ids_available:stream_tags=alpha_mode "$1") || return 1
 	# Only one picture track goes into the copy. V leaves out cover art. ffprobe lists a track again for
@@ -104,11 +104,12 @@ compress_video() {
 	# Without -map only one audio track survives, and recordings may keep microphone and system sound
 	# apart. ffmpeg cannot decode the extra spatial track of iPhone videos: that one is left out.
 	# Subtitle tracks are left out too: many kinds do not fit in an MP4.
+	tracks=$(ffprobe -v error -select_streams a -show_entries stream=index,codec_name -of csv=p=0 "$1") || return 1
 	while IFS=, read -r index codec _; do
 		[[ -n $index ]] || continue
 		audio=$((audio + 1))
 		[[ $codec == apple_apac ]] || maps+=(-map "0:$index")
-	done < <(ffprobe -v error -select_streams a -show_entries stream=index,codec_name -of csv=p=0 "$1" | sort -t, -k1,1n -u)
+	done < <(sort -t, -k1,1n -u <<<"$tracks")
 	((audio == 0 || ${#maps[@]} > 2)) || return 1
 	# yuv420p needs even dimensions, which window recordings often lack. The metadata of the file and its
 	# tracks holds the place, under a key that depends on the camera and its language, so all of it
