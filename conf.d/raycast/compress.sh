@@ -12,7 +12,7 @@ compress() {
 	ext=$(printf %s "${name##*.}" | tr '[:upper:]' '[:lower:]')
 	out="$dir/${name%.*}"
 	case $ext in
-	png | tif | tiff | bmp | pdf)
+	png | tif | tiff | bmp | heic | pdf)
 		lost=$(/usr/bin/osascript -l JavaScript "${BASH_SOURCE[0]%/*}/lossy.js" "$src") && [[ -z $lost ]] || return 1
 		;;
 	esac
@@ -30,14 +30,7 @@ compress() {
 		# turns locked and damaged files into blank pages and still exits 0.
 		gs -q -dNOPAUSE -dBATCH -dSAFER -dPDFSTOPONERROR -sDEVICE=pdfwrite -dPDFSETTINGS=/ebook -sOutputFile="${out//%/%%}" "$src" >/dev/null
 		;;
-	mov | mp4 | m4v | mkv | webm | avi)
-		out+=.mp4
-		# yuv420p needs even dimensions, which window recordings often lack. Without -map only one
-		# audio track survives, and recordings may keep microphone and system sound apart. Subtitle
-		# tracks are left out: many kinds do not fit in an MP4.
-		ffmpeg -nostdin -v error -y -i "$src" -map 0:v:0 -map '0:a?' -vf 'scale=trunc(iw/2)*2:trunc(ih/2)*2' \
-			-c:v libx264 -crf 26 -preset fast -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out"
-		;;
+	mov | mp4 | m4v | mkv | webm | avi) out+=.mp4 && compress_video "$src" "$out" ;;
 	wav | aif | aiff | flac | mp3 | m4a)
 		out+=.m4a && ffmpeg -nostdin -v error -y -i "$src" -vn -c:a aac -b:a 128k "$out"
 		;;
@@ -67,6 +60,27 @@ compress_jpeg() {
 		printf "\\0\\x01\\x01\\x12\\0\\x03\\0\\0\\0\\x01\\0\\x0$turn\\0\\0\\0\\0\\0\\0"
 		tail -c +3 "$2"
 	} >"$2.tmp" && mv "$2.tmp" "$2"
+}
+
+compress_video() {
+	local streams tracks
+	streams=$(ffprobe -v error -select_streams v:0 -of default=nw=1 \
+		-show_entries stream=pix_fmt,view_ids_available:stream_tags=alpha_mode "$1") || return 1
+	# H.264 has neither transparency nor a second layer. WebM tells its transparency by a tag; HEVC
+	# keeps it, or the other eye of a spatial video, in a layer that makes a second view id.
+	case $(printf %s "$streams" | tr '[:upper:]' '[:lower:]') in
+	*=yuva* | *=ayuv* | *=ya[0-9]* | *=rgba* | *=argb* | *=bgra* | *=abgr* | *=gbrap*) return 1 ;;
+	*alpha_mode=1* | *view_ids_available=*,*) return 1 ;;
+	esac
+	# Without -map only one audio track survives, and recordings may keep microphone and system sound
+	# apart. The second try is for iPhone videos: ffmpeg cannot decode their extra spatial audio track.
+	# Subtitle tracks are left out: many kinds do not fit in an MP4.
+	for tracks in '0:a?' '0:a:0?'; do
+		# yuv420p needs even dimensions, which window recordings often lack.
+		ffmpeg -nostdin -v error -y -i "$1" -map 0:v:0 -map "$tracks" -vf 'scale=trunc(iw/2)*2:trunc(ih/2)*2' \
+			-c:v libx264 -crf 26 -preset fast -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$2" && return
+	done
+	return 1
 }
 
 compress_png() {

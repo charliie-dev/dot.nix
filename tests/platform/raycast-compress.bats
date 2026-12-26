@@ -154,3 +154,61 @@ compress() {
 	[ "$status" -eq 0 ]
 	[ "$(ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 "$output" | wc -l)" -eq 2 ]
 }
+
+@test "a PDF with an attached file is refused, the attachment would be gone" {
+	need gs
+	gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -sOutputFile=invoice.pdf -c \
+		'[ /_objdef {fs} /type /stream /OBJ pdfmark [ {fs} (data) /PUT pdfmark
+		[ {fs} << /Type /EmbeddedFile >> /PUT pdfmark [ {fs} /CLOSE pdfmark
+		[ /Name (a.xml) /FS << /Type /Filespec /F (a.xml) /EF << /F {fs} >> >> /EMBED pdfmark showpage'
+
+	compress invoice.pdf
+
+	[ "$status" -ne 0 ]
+}
+
+@test "a HEIC with several images is refused" {
+	need ffmpeg
+	picture photo.png -frames:v 1
+	osascript -l JavaScript - photo.png several.heic <<-'EOS'
+		ObjC.import("ImageIO");
+		function run([from, to]) {
+		  const file = (path) => $.NSURL.fileURLWithPath(path);
+		  const source = $.CGImageSourceCreateWithURL(file(from), $());
+		  const target = $.CGImageDestinationCreateWithURL(file(to), $("public.heic"), 2, $());
+		  for (let i = 0; i < 2; i++) $.CGImageDestinationAddImageFromSource(target, source, 0, $());
+		  if (!$.CGImageDestinationFinalize(target)) throw new Error("no HEIC written");
+		}
+	EOS
+
+	compress several.heic
+
+	[ "$status" -ne 0 ]
+}
+
+@test "a video with transparency is refused, it would come out opaque" {
+	need ffmpeg
+	clear='color=red@0.0:size=320x180:rate=5'
+	ffmpeg -v error -f lavfi -i "$clear,format=yuva444p10le" -t 1 -c:v prores_ks -profile:v 4444 prores.mov
+	ffmpeg -v error -f lavfi -i "$clear,format=yuva420p" -t 1 -c:v libvpx-vp9 vp9.webm
+	ffmpeg -v error -f lavfi -i "$clear,format=bgra" -t 1 -c:v hevc_videotoolbox -alpha_quality 0.8 \
+		-tag:v hvc1 hevc.mov
+
+	for video in prores.mov vp9.webm hevc.mov; do
+		compress "$video"
+		[ "$status" -ne 0 ]
+	done
+}
+
+@test "a video with a spatial audio track is compressed without that track" {
+	need ffmpeg
+	ffmpeg -v error -f lavfi -i sine=sample_rate=48000 -t 1 -ac 2 sound.wav
+	afconvert -f mp4f -d apac sound.wav spatial.mp4
+	ffmpeg -v error -f lavfi -i testsrc2=size=320x180:rate=5 -i sound.wav -i spatial.mp4 \
+		-map 0 -map 1 -map 2 -t 1 -c:a:0 aac -c:a:1 copy iphone.mov
+
+	compress iphone.mov
+
+	[ "$status" -eq 0 ]
+	[ "$(ffprobe -v error -select_streams a -show_entries stream=codec_name -of csv=p=0 "$output")" = aac ]
+}
