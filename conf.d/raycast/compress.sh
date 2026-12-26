@@ -41,12 +41,12 @@ compress() {
 			rm "$out"
 			# ffmpeg writes no HEVC to a file named .m4v: that one stays .mp4.
 			[[ $ext == m4v ]] || out="$dir/$name"
-			ffmpeg -nostdin -v error -y -i "$src" -map 0:v:0 -map '0:a?' -map_metadata:g -1 -c copy "$out" || return 1
+			ffmpeg -nostdin -v error -y -i "$src" -map 0:V:0 -map '0:a?' -map_metadata:g -1 -map_metadata:s -1 -c copy "$out" || return 1
 			;;
 		*)
 			rm "$out"
 			out="$dir/$name"
-			cp "$src" "$out"
+			cp "$src" "$out" || return 1
 			;;
 		esac
 	fi
@@ -89,9 +89,12 @@ compress_pdf() {
 }
 
 compress_video() {
-	local streams tracks
-	streams=$(ffprobe -v error -select_streams v:0 -of default=nw=1 \
-		-show_entries stream=pix_fmt,view_ids_available:stream_tags=alpha_mode "$1") || return 1
+	local streams tracks index codec audio=0 maps=(-map 0:V:0)
+	streams=$(ffprobe -v error -select_streams V -of default=nw=1 \
+		-show_entries stream=index,pix_fmt,view_ids_available:stream_tags=alpha_mode "$1") || return 1
+	# Only one picture track goes into the copy. V leaves out cover art. ffprobe lists a track again for
+	# every group it belongs to, such as the one of a timecode.
+	[[ $(grep '^index=' <<<"$streams" | sort -u | grep -c .) -eq 1 ]] || return 1
 	# H.264 has neither transparency nor a second layer. WebM tells its transparency by a tag; HEVC
 	# keeps it, or the other eye of a spatial video, in a layer that makes a second view id.
 	case $(printf %s "$streams" | tr '[:upper:]' '[:lower:]') in
@@ -99,15 +102,20 @@ compress_video() {
 	*alpha_mode=1* | *view_ids_available=*,*) return 1 ;;
 	esac
 	# Without -map only one audio track survives, and recordings may keep microphone and system sound
-	# apart. The second try is for iPhone videos: ffmpeg cannot decode their extra spatial audio track.
-	# Subtitle tracks are left out: many kinds do not fit in an MP4.
-	for tracks in '0:a?' '0:a:0?'; do
-		# yuv420p needs even dimensions, which window recordings often lack. The global metadata holds
-		# the place, under a key that depends on the camera and its language, so all of it goes.
-		ffmpeg -nostdin -v error -y -i "$1" -map 0:v:0 -map "$tracks" -map_metadata:g -1 -vf 'scale=trunc(iw/2)*2:trunc(ih/2)*2' \
-			-c:v libx264 -crf 26 -preset fast -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$2" && return
-	done
-	return 1
+	# apart. ffmpeg cannot decode the extra spatial track of iPhone videos: that one is left out.
+	# Subtitle tracks are left out too: many kinds do not fit in an MP4.
+	tracks=$(ffprobe -v error -select_streams a -show_entries stream=index,codec_name -of csv=p=0 "$1") || return 1
+	while IFS=, read -r index codec _; do
+		[[ -n $index ]] || continue
+		audio=$((audio + 1))
+		[[ $codec == apple_apac ]] || maps+=(-map "0:$index")
+	done < <(sort -t, -k1,1n -u <<<"$tracks")
+	((audio == 0 || ${#maps[@]} > 2)) || return 1
+	# yuv420p needs even dimensions, which window recordings often lack. The metadata of the file and its
+	# tracks holds the place, under a key that depends on the camera and its language, so all of it
+	# goes. Chapters keep theirs: that is their title.
+	ffmpeg -nostdin -v error -y -i "$1" "${maps[@]}" -map_metadata:g -1 -map_metadata:s -1 -vf 'scale=trunc(iw/2)*2:trunc(ih/2)*2' \
+		-c:v libx264 -crf 26 -preset fast -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$2"
 }
 
 compress_png() {

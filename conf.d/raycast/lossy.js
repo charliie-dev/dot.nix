@@ -5,7 +5,11 @@ ObjC.import("ImageIO");
 ObjC.import("Quartz");
 ObjC.bindFunction("CGPDFDocumentGetCatalog", ["void *", ["void *"]]);
 ObjC.bindFunction("CGPDFDictionaryGetDictionary", ["bool", ["void *", "char *", "void **"]]);
-ObjC.bindFunction("CGPDFDictionaryGetInteger", ["bool", ["void *", "char *", "long *"]]);
+ObjC.bindFunction("CGPDFDictionaryGetArray", ["bool", ["void *", "char *", "void **"]]);
+ObjC.bindFunction("CGPDFDictionaryGetObject", ["bool", ["void *", "char *", "void **"]]);
+ObjC.bindFunction("CGPDFDictionaryGetName", ["bool", ["void *", "char *", "char **"]]);
+ObjC.bindFunction("CGPDFArrayGetCount", ["unsigned long", ["void *"]]);
+ObjC.bindFunction("CGPDFArrayGetDictionary", ["bool", ["void *", "unsigned long", "void **"]]);
 
 function run([path]) {
   const url = $.NSURL.fileURLWithPath(path);
@@ -17,17 +21,15 @@ function lostFromPDF(url) {
   // Ghostscript and qpdf refuse locked and damaged files by themselves.
   if (!(pdf.pageCount > 0)) return "";
   const catalog = $.CGPDFDocumentGetCatalog(pdf.documentRef);
-  // A signature need not show on a page. Bit 1 of SigFlags says that there is one.
-  const fields = Ref();
-  const flags = Ref();
-  if (
-    $.CGPDFDictionaryGetDictionary(catalog, "AcroForm", fields) &&
-    $.CGPDFDictionaryGetInteger(fields[0], "SigFlags", flags) &&
-    flags[0] & 1
-  ) {
-    return "signature";
-  }
+  // Fields need not show on a page, so the list of the form counts as well as the pages.
+  const acroForm = Ref();
   let form = false;
+  if ($.CGPDFDictionaryGetDictionary(catalog, "AcroForm", acroForm)) {
+    const types = fieldTypes(acroForm[0], "Fields");
+    if (types.includes("Sig")) return "signature";
+    // An XFA form may list no fields.
+    form = types.length > 0 || $.CGPDFDictionaryGetObject(acroForm[0], "XFA", Ref());
+  }
   for (let i = 0; i < pdf.pageCount; i++) {
     const notes = pdf.pageAtIndex(i).annotations;
     for (let j = 0; j < notes.count; j++) {
@@ -48,6 +50,22 @@ function lostFromPDF(url) {
     return "attachments";
   }
   return "";
+}
+
+// The type of every field below a node, or "" where it has none.
+function fieldTypes(node, key, types = []) {
+  const list = Ref();
+  if (!$.CGPDFDictionaryGetArray(node, key, list)) return types;
+  for (let i = 0; i < $.CGPDFArrayGetCount(list[0]); i++) {
+    const field = Ref();
+    if (!$.CGPDFArrayGetDictionary(list[0], i, field)) continue;
+    const type = Ref();
+    types.push($.CGPDFDictionaryGetName(field[0], "FT", type) ? type[0] : "");
+    // In a damaged file a field can hold itself.
+    if (types.length > 20000) throw new Error("the form has no end");
+    fieldTypes(field[0], "Kids", types);
+  }
+  return types;
 }
 
 function lostFromImage(url, path) {

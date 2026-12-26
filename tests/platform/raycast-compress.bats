@@ -226,12 +226,12 @@ compress() {
 	ffmpeg -v error -f lavfi -i sine=sample_rate=48000 -t 1 -ac 2 sound.wav
 	afconvert -f mp4f -d apac sound.wav spatial.mp4
 	ffmpeg -v error -f lavfi -i testsrc2=size=320x180:rate=5 -i sound.wav -i spatial.mp4 \
-		-map 0 -map 1 -map 2 -t 1 -c:a:0 aac -c:a:1 copy iphone.mov
+		-map 0 -map 1 -map 1 -map 2 -t 1 -c:a aac -c:a:2 copy iphone.mov
 
 	compress iphone.mov
 
 	[ "$status" -eq 0 ]
-	[ "$(ffprobe -v error -select_streams a -show_entries stream=codec_name -of csv=p=0 "$output")" = aac ]
+	[ "$(ffprobe -v error -select_streams a -show_entries stream=codec_name -of csv=p=0 "$output" | xargs)" = "aac aac" ]
 }
 
 @test "an HDR photo in HEIC stays HDR" {
@@ -320,26 +320,43 @@ compress() {
 	need ffmpeg
 	picture large.mp4 -t 1 -c:v libx264 -crf 1 -metadata location=+25.0330+121.5654/
 	picture small.mp4 -t 1 -c:v libx264 -crf 45 -metadata location=+25.0330+121.5654/
+	picture track.mkv -t 1 -c:v libx264 -crf 45 -metadata:s:v location=+25.0330+121.5654/
 
-	for video in large.mp4 small.mp4; do
-		ffprobe -v error -show_entries format_tags "$video" | grep -q location
+	for video in large.mp4 small.mp4 track.mkv; do
+		ffprobe -v error -show_entries format_tags:stream_tags "$video" | grep -qi location
 		compress "$video"
 		[ "$status" -eq 0 ]
-		[ "$(ffprobe -v error -show_entries format_tags "$output" | grep -c location)" -eq 0 ]
+		[ "$(ffprobe -v error -show_entries format_tags:stream_tags "$output" | grep -ci location)" -eq 0 ]
 	done
+}
+
+# hidden_form <entries> <file>: writes a PDF with a form of which nothing is on a page.
+hidden_form() {
+	gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -sOutputFile=page.pdf -c showpage
+	qpdf --qdf --object-streams=disable page.pdf plain.pdf
+	LC_ALL=C sed "s|/Type /Catalog|/AcroForm << $1 >> /Type /Catalog|" plain.pdf | fix-qdf >"$2"
 }
 
 @test "a PDF with a signature that is not on a page is refused" {
 	need gs qpdf
-	gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -sOutputFile=page.pdf -c showpage
-	qpdf --qdf --object-streams=disable page.pdf plain.pdf
-	form='/AcroForm << /SigFlags 3 /Fields [ << /FT /Sig /T (name) >> ] >>'
-	LC_ALL=C sed "s|/Type /Catalog|$form /Type /Catalog|" plain.pdf | fix-qdf >signed.pdf
+	hidden_form '/Fields [ << /T (group) /Kids [ << /FT /Sig /T (name) >> ] >> ]' signed.pdf
 
 	compress plain.pdf
 	[ "$status" -eq 0 ]
 	compress signed.pdf
 	[ "$status" -ne 0 ]
+}
+
+@test "a PDF keeps a form that is not on a page" {
+	need gs qpdf
+	hidden_form '/Fields [ << /FT /Tx /T (name) >> ]' field.pdf
+	hidden_form '/Fields [ ] /XFA [ (template) (data) ]' xfa.pdf
+
+	for form in field.pdf xfa.pdf; do
+		compress "$form"
+		[ "$status" -eq 0 ]
+		[ "$(lost "$output")" = "form fields" ]
+	done
 }
 
 @test "a PDF that qpdf only warns about is compressed" {
@@ -374,4 +391,67 @@ compress() {
 
 	[ "$status" -eq 0 ]
 	[ "$(ffprobe -v error -show_entries stream=codec_name -of csv=p=0 "$output")" = hevc ]
+}
+
+@test "a video with two picture tracks is refused, one would be gone" {
+	need ffmpeg
+	picture two.mov -f lavfi -i testsrc=size=320x180:rate=5 -map 0 -map 1 -t 1
+
+	compress two.mov
+
+	[ "$status" -ne 0 ]
+}
+
+@test "a video with a timecode is compressed, though ffprobe lists its tracks twice" {
+	need ffmpeg
+	picture camera.mov -t 1 -c:v libx264 -crf 1 -timecode 01:00:00:00
+
+	compress camera.mov
+
+	[ "$status" -eq 0 ]
+}
+
+@test "a video keeps its chapters" {
+	need ffmpeg
+	printf ';FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/10\nSTART=0\nEND=10\ntitle=Intro\n' >chapters.txt
+	picture talk.mp4 -i chapters.txt -map 0 -map_metadata 1 -t 1 -c:v libx264 -crf 1
+
+	compress talk.mp4
+
+	[ "$status" -eq 0 ]
+	[ "$(ffprobe -v error -show_entries chapter_tags=title -of csv=p=0 "$output")" = Intro ]
+}
+
+@test "a video whose audio tracks cannot be read is refused, not silenced" {
+	need ffmpeg
+	ffmpeg -v error -f lavfi -i testsrc2=size=320x180:rate=5 -f lavfi -i sine -t 1 talk.mov
+	cat >bin/ffprobe <<-EOS
+		#!/bin/bash
+		case " \$* " in *" -select_streams a "*) exit 1 ;; esac
+		exec "$(command -v ffprobe)" "\$@"
+	EOS
+	chmod +x bin/ffprobe
+	PATH="$PWD/bin:$PATH"
+
+	compress talk.mov
+
+	[ "$status" -ne 0 ]
+}
+
+@test "a copy that cannot be written is not reported as compressed" {
+	need pngquant oxipng
+	icon=/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericDocumentIcon.icns
+	sips -Z 16 -s format png "$icon" --out icon.png >/dev/null
+	oxipng -q -o max --strip all icon.png
+	cat >bin/cp <<-'EOS'
+		#!/bin/bash
+		case ${!#} in out/*) exit 1 ;; esac
+		exec /bin/cp "$@"
+	EOS
+	chmod +x bin/cp
+	PATH="$PWD/bin:$PATH"
+
+	compress icon.png
+
+	[ "$status" -ne 0 ]
 }
