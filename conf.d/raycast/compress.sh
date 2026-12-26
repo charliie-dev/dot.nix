@@ -1,0 +1,58 @@
+# shellcheck shell=bash
+# Sourced by the Raycast commands in this folder. Raycast finds them once the folder is added by hand
+# under Settings > Script Commands.
+
+# Raycast starts scripts without the login shell's PATH.
+PATH="$PATH:$HOME/.local/state/nix/profile/bin"
+
+# compress <source> <directory>: prints the path of the compressed copy, never writes to <source>.
+compress() {
+	local src=$1 dir=$2 name ext out
+	name=${src##*/}
+	ext=$(printf %s "${name##*.}" | tr '[:upper:]' '[:lower:]')
+	out="$dir/${name%.*}"
+	case $ext in
+	png) out+=.png && compress_png "$src" "$out" ;;
+	tif | tiff | bmp)
+		out+=.png
+		sips -s format png "$src" --out "$out.tmp.png" >/dev/null && compress_png "$out.tmp.png" "$out" && rm "$out.tmp.png"
+		;;
+	jpg | jpeg) out+=.jpg && jpegoptim -q -m85 --strip-all --stdout "$src" >"$out" ;;
+	heic) out+=.jpg && sips -s format jpeg -s formatOptions 85 "$src" --out "$out" >/dev/null ;;
+	pdf)
+		out+=.pdf
+		gs -q -dNOPAUSE -dBATCH -dSAFER -sDEVICE=pdfwrite -dPDFSETTINGS=/ebook -sOutputFile="$out" "$src" >/dev/null
+		;;
+	mov | mp4 | m4v | mkv | webm | avi)
+		out+=.mp4
+		# yuv420p needs even dimensions, which window recordings often lack.
+		ffmpeg -nostdin -v error -y -i "$src" -vf 'scale=trunc(iw/2)*2:trunc(ih/2)*2' \
+			-c:v libx264 -crf 26 -preset fast -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out"
+		;;
+	wav | aif | aiff | flac | mp3 | m4a)
+		out+=.m4a && ffmpeg -nostdin -v error -y -i "$src" -vn -c:a aac -b:a 128k "$out"
+		;;
+	*) return 1 ;;
+	esac || return 1
+	[[ -s $out ]] || return 1
+
+	if (($(size "$out") >= $(size "$src"))); then
+		rm "$out"
+		out="$dir/$name"
+		cp "$src" "$out"
+	fi
+	printf '%s\n' "$out"
+}
+
+compress_png() {
+	# pngquant exits 99 when 256 colours cannot reach the quality floor: stay lossless then.
+	if pngquant --quality 70-95 --speed 3 --strip --force -o "$2" "$1"; then
+		oxipng -q -o 2 --strip safe "$2"
+	else
+		oxipng -q -o 2 --strip safe --out "$2" "$1"
+	fi
+}
+
+size() { /usr/bin/stat -f %z "$1"; }
+
+human() { awk -v n="$1" 'BEGIN { if (n >= 1e6) printf "%.1f MB", n / 1e6; else printf "%.0f KB", n / 1e3 }'; }
