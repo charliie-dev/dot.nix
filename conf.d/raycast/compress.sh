@@ -39,7 +39,8 @@ compress() {
 		jpg | jpeg | heic) ;;
 		mov | mp4 | m4v | mkv | webm | avi)
 			rm "$out"
-			out="$dir/$name"
+			# ffmpeg writes no HEVC to a file named .m4v: that one stays .mp4.
+			[[ $ext == m4v ]] || out="$dir/$name"
 			ffmpeg -nostdin -v error -y -i "$src" -map 0:v:0 -map '0:a?' -map_metadata:g -1 -c copy "$out" || return 1
 			;;
 		*)
@@ -81,8 +82,10 @@ compress_pdf() {
 		gs -q -dNOPAUSE -dBATCH -dSAFER -dPDFSTOPONERROR -sDEVICE=pdfwrite -dPDFSETTINGS=/ebook -sOutputFile="${2//%/%%}" "$1" >/dev/null &&
 		/usr/bin/osascript -l JavaScript "${BASH_SOURCE[0]%/*}/same-text.js" "$1" "$2" >/dev/null &&
 		return
-	# qpdf saves less, as it only packs the file tighter, but it loses nothing.
-	qpdf --object-streams=generate --recompress-flate --compression-level=9 "$1" "$2"
+	# qpdf saves less, as it only packs the file tighter, but it loses nothing. It exits 3 when it has
+	# worked around a defect, which many files have.
+	qpdf --object-streams=generate --recompress-flate --compression-level=9 "$1" "$2" || (($? == 3)) || return 1
+	/usr/bin/osascript -l JavaScript "${BASH_SOURCE[0]%/*}/same-text.js" "$1" "$2" >/dev/null
 }
 
 compress_video() {
@@ -108,9 +111,10 @@ compress_video() {
 }
 
 compress_png() {
-	# pngquant keeps only the first frame of an animation (acTL chunk), and exits 99 when 256 colours
-	# cannot reach the quality floor: stay lossless then.
-	if ! LC_ALL=C grep -q acTL "$1" && pngquant --quality 70-95 --speed 3 --force -o "$2" "$1"; then
+	# pngquant keeps only the first frame of an animation (acTL chunk), shifts the colours of an HDR
+	# picture (cICP chunk with transfer 16 or 18), and exits 99 when 256 colours cannot reach the
+	# quality floor: stay lossless then.
+	if ! LC_ALL=C grep -qE $'acTL|cICP.[\x10\x12]' "$1" && pngquant --quality 70-95 --speed 3 --force -o "$2" "$1"; then
 		oxipng -q -o 2 --strip safe "$2"
 	else
 		oxipng -q -o 2 --strip safe --out "$2" "$1"

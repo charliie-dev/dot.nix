@@ -328,3 +328,50 @@ compress() {
 		[ "$(ffprobe -v error -show_entries format_tags "$output" | grep -c location)" -eq 0 ]
 	done
 }
+
+@test "a PDF with a signature that is not on a page is refused" {
+	need gs qpdf
+	gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -sOutputFile=page.pdf -c showpage
+	qpdf --qdf --object-streams=disable page.pdf plain.pdf
+	form='/AcroForm << /SigFlags 3 /Fields [ << /FT /Sig /T (name) >> ] >>'
+	LC_ALL=C sed "s|/Type /Catalog|$form /Type /Catalog|" plain.pdf | fix-qdf >signed.pdf
+
+	compress plain.pdf
+	[ "$status" -eq 0 ]
+	compress signed.pdf
+	[ "$status" -ne 0 ]
+}
+
+@test "a PDF that qpdf only warns about is compressed" {
+	need gs qpdf
+	folder=/System/Library/ProductDocuments/RegulatoryCertifications
+	name=RegulatoryCertification-A3112-J604-VNM
+	[ -f "$folder/$name.lpdf/Contents/Resources/en.lproj/$name.pdf" ] || skip "this macOS lacks the PDF"
+	cp "$folder/$name.lpdf/Contents/Resources/en.lproj/$name.pdf" .
+
+	compress "$name.pdf"
+
+	[ "$status" -eq 0 ]
+}
+
+@test "an HDR PNG stays HDR" {
+	need ffmpeg pngquant oxipng
+	picture hdr.png -frames:v 1 \
+		-vf format=rgb48be,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=gbr
+	grep -q cICP hdr.png
+
+	compress hdr.png
+
+	[ "$status" -eq 0 ]
+	grep -q cICP "$output"
+}
+
+@test "an HEVC video named .m4v that cannot get smaller is not refused" {
+	need ffmpeg
+	picture small.m4v -t 1 -c:v hevc_videotoolbox -b:v 60k -tag:v hvc1 -f mp4
+
+	compress small.m4v
+
+	[ "$status" -eq 0 ]
+	[ "$(ffprobe -v error -show_entries stream=codec_name -of csv=p=0 "$output")" = hevc ]
+}

@@ -5,6 +5,7 @@ ObjC.import("ImageIO");
 ObjC.import("Quartz");
 ObjC.bindFunction("CGPDFDocumentGetCatalog", ["void *", ["void *"]]);
 ObjC.bindFunction("CGPDFDictionaryGetDictionary", ["bool", ["void *", "char *", "void **"]]);
+ObjC.bindFunction("CGPDFDictionaryGetInteger", ["bool", ["void *", "char *", "long *"]]);
 
 function run([path]) {
   const url = $.NSURL.fileURLWithPath(path);
@@ -15,6 +16,17 @@ function lostFromPDF(url) {
   const pdf = $.PDFDocument.alloc.initWithURL(url);
   // Ghostscript and qpdf refuse locked and damaged files by themselves.
   if (!(pdf.pageCount > 0)) return "";
+  const catalog = $.CGPDFDocumentGetCatalog(pdf.documentRef);
+  // A signature need not show on a page. Bit 1 of SigFlags says that there is one.
+  const fields = Ref();
+  const flags = Ref();
+  if (
+    $.CGPDFDictionaryGetDictionary(catalog, "AcroForm", fields) &&
+    $.CGPDFDictionaryGetInteger(fields[0], "SigFlags", flags) &&
+    flags[0] & 1
+  ) {
+    return "signature";
+  }
   let form = false;
   for (let i = 0; i < pdf.pageCount; i++) {
     const notes = pdf.pageAtIndex(i).annotations;
@@ -29,7 +41,6 @@ function lostFromPDF(url) {
   if (form) return "form fields";
   const names = Ref();
   const files = Ref();
-  const catalog = $.CGPDFDocumentGetCatalog(pdf.documentRef);
   if (
     $.CGPDFDictionaryGetDictionary(catalog, "Names", names) &&
     $.CGPDFDictionaryGetDictionary(names[0], "EmbeddedFiles", files)
