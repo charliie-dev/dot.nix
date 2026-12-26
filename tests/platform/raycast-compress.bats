@@ -226,12 +226,12 @@ compress() {
 	ffmpeg -v error -f lavfi -i sine=sample_rate=48000 -t 1 -ac 2 sound.wav
 	afconvert -f mp4f -d apac sound.wav spatial.mp4
 	ffmpeg -v error -f lavfi -i testsrc2=size=320x180:rate=5 -i sound.wav -i spatial.mp4 \
-		-map 0 -map 1 -map 2 -t 1 -c:a:0 aac -c:a:1 copy iphone.mov
+		-map 0 -map 1 -map 1 -map 2 -t 1 -c:a aac -c:a:2 copy iphone.mov
 
 	compress iphone.mov
 
 	[ "$status" -eq 0 ]
-	[ "$(ffprobe -v error -select_streams a -show_entries stream=codec_name -of csv=p=0 "$output")" = aac ]
+	[ "$(ffprobe -v error -select_streams a -show_entries stream=codec_name -of csv=p=0 "$output" | xargs)" = "aac aac" ]
 }
 
 @test "an HDR photo in HEIC stays HDR" {
@@ -320,20 +320,21 @@ compress() {
 	need ffmpeg
 	picture large.mp4 -t 1 -c:v libx264 -crf 1 -metadata location=+25.0330+121.5654/
 	picture small.mp4 -t 1 -c:v libx264 -crf 45 -metadata location=+25.0330+121.5654/
+	picture track.mkv -t 1 -c:v libx264 -crf 45 -metadata:s:v location=+25.0330+121.5654/
 
-	for video in large.mp4 small.mp4; do
-		ffprobe -v error -show_entries format_tags "$video" | grep -q location
+	for video in large.mp4 small.mp4 track.mkv; do
+		ffprobe -v error -show_entries format_tags:stream_tags "$video" | grep -qi location
 		compress "$video"
 		[ "$status" -eq 0 ]
-		[ "$(ffprobe -v error -show_entries format_tags "$output" | grep -c location)" -eq 0 ]
+		[ "$(ffprobe -v error -show_entries format_tags:stream_tags "$output" | grep -ci location)" -eq 0 ]
 	done
 }
 
-# Writes a PDF whose form lists one field, given as a dictionary, that is not on a page.
-hidden_field() {
+# hidden_form <entries> <file>: writes a PDF with a form of which nothing is on a page.
+hidden_form() {
 	gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -sOutputFile=page.pdf -c showpage
 	qpdf --qdf --object-streams=disable page.pdf plain.pdf
-	LC_ALL=C sed "s|/Type /Catalog|/AcroForm << /Fields [ $1 ] >> /Type /Catalog|" plain.pdf | fix-qdf >"$2"
+	LC_ALL=C sed "s|/Type /Catalog|/AcroForm << $1 >> /Type /Catalog|" plain.pdf | fix-qdf >"$2"
 }
 
 @test "a PDF with a signature that is not on a page is refused" {
@@ -390,4 +391,13 @@ hidden_field() {
 
 	[ "$status" -eq 0 ]
 	[ "$(ffprobe -v error -show_entries stream=codec_name -of csv=p=0 "$output")" = hevc ]
+}
+
+@test "a video with two picture tracks is refused, one would be gone" {
+	need ffmpeg
+	picture two.mov -f lavfi -i testsrc=size=320x180:rate=5 -map 0 -map 1 -t 1
+
+	compress two.mov
+
+	[ "$status" -ne 0 ]
 }
