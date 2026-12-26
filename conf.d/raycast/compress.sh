@@ -23,7 +23,7 @@ compress() {
 		sips -s format png "$src" --out "$out.tmp.png" >/dev/null && compress_png "$out.tmp.png" "$out" && rm "$out.tmp.png"
 		;;
 	jpg | jpeg) out+=.jpg && compress_jpeg "$src" "$out" ;;
-	heic) out+=.heic && sips -s format heic -s formatOptions 60 "$src" --out "$out" >/dev/null ;;
+	heic) out+=.heic && /usr/bin/osascript -l JavaScript "${BASH_SOURCE[0]%/*}/heic.js" "$src" "$out" ;;
 	pdf)
 		out+=.pdf
 		# Ghostscript reads % in the output name as a page number format. Without PDFSTOPONERROR it
@@ -47,8 +47,9 @@ compress() {
 	printf '%s\n' "$out"
 }
 
-# Drops all metadata but the colour profile and the rotation. jpegoptim can only keep or drop the
-# EXIF block as a whole, location included, so a block with nothing but the rotation goes back in.
+# Drops everything but the picture, its colour profile and its rotation, so an HDR photo becomes a
+# normal one. jpegoptim can only keep or drop the EXIF block as a whole, location included, so a
+# block with nothing but the rotation goes back in.
 compress_jpeg() {
 	local turn
 	turn=$(/usr/bin/osascript -l JavaScript "${BASH_SOURCE[0]%/*}/orientation.js" "$1") || return 1

@@ -36,6 +36,6 @@ function lostFromImage(url, path) {
   const image = $.CGImageSourceCreateWithURL(url, $());
   if (/\.(tiff?|heic)$/i.test(path) && $.CGImageSourceGetCount(image) > 1) return "images";
   const properties = ObjC.castRefToObject($.CGImageSourceCopyPropertiesAtIndex(image, 0, $()));
-  // sips keeps the rotation of a HEIC.
+  // heic.js keeps the rotation of a HEIC.
   return !/\.heic$/i.test(path) && ObjC.deepUnwrap(properties).Orientation > 1 ? "rotation" : "";
 }

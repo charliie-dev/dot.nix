@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# ci-covers: conf.d/raycast/compress.sh conf.d/raycast/lossy.js conf.d/raycast/orientation.js
+# ci-covers: conf.d/raycast/*
 # ci-platforms: darwin
 
 setup() {
@@ -211,4 +211,37 @@ compress() {
 
 	[ "$status" -eq 0 ]
 	[ "$(ffprobe -v error -select_streams a -show_entries stream=codec_name -of csv=p=0 "$output")" = aac ]
+}
+
+@test "an HDR photo in HEIC stays HDR" {
+	need ffmpeg
+	picture photo.png -frames:v 1
+	cat >gainmap.js <<-'EOS'
+		ObjC.import("ImageIO");
+		const file = (path) => $.NSURL.fileURLWithPath(path);
+		const kind = $("kCGImageAuxiliaryDataTypeHDRGainMap");
+		function run([from, to]) {
+		  const source = $.CGImageSourceCreateWithURL(file(from), $());
+		  if (!to) {
+		    const map = ObjC.castRefToObject($.CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, 0, kind));
+		    return map.isNil() ? "none" : "HDR";
+		  }
+		  const target = $.CGImageDestinationCreateWithURL(file(to), $("public.heic"), 1, $());
+		  const quality = { kCGImageDestinationLossyCompressionQuality: 0.95 };
+		  $.CGImageDestinationAddImageFromSource(target, source, 0, $(quality));
+		  const map = {
+		    kCGImageAuxiliaryDataInfoData: $.NSMutableData.dataWithLength(320 * 180),
+		    kCGImageAuxiliaryDataInfoDataDescription: { Width: 320, Height: 180, BytesPerRow: 320, PixelFormat: 0x4c303038 },
+		  };
+		  $.CGImageDestinationAddAuxiliaryDataInfo(target, kind, $(map));
+		  if (!$.CGImageDestinationFinalize(target)) throw new Error("no HEIC written");
+		}
+	EOS
+	osascript -l JavaScript gainmap.js photo.png photo.heic
+	[ "$(osascript -l JavaScript gainmap.js photo.heic)" = HDR ]
+
+	compress photo.heic
+
+	[ "$status" -eq 0 ]
+	[ "$(osascript -l JavaScript gainmap.js "$output")" = HDR ]
 }
