@@ -54,7 +54,16 @@ lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
       ln -s ${pkgs.bashInteractive}/bin/bash $out/bin/bash
       ln -s ${pkgs.bashInteractive.man}/share/man/man1/bash.1.gz $out/share/man/man1/bash.1.gz
     '')
-  ];
+  ]
+  # Compressors behind the Raycast script commands in conf.d/raycast.
+  ++ (with pkgs; [
+    ffmpeg
+    ghostscript
+    jpegoptim
+    oxipng
+    pngquant
+    qpdf
+  ]);
 
   targets.darwin = {
     # Homebrew manages all GUI applications.
