@@ -278,3 +278,13 @@ compress() {
 	[ "$status" -eq 0 ]
 	osascript -l JavaScript "$BATS_TEST_DIRNAME/../../conf.d/raycast/same-text.js" licence.pdf "$output"
 }
+
+@test "an audio file keeps all its tracks" {
+	need ffmpeg
+	ffmpeg -v error -f lavfi -i sine=440 -f lavfi -i sine=880 -map 0 -map 1 -t 1 -c:a alac two.m4a
+
+	compress two.m4a
+
+	[ "$status" -eq 0 ]
+	[ "$(ffprobe -v error -show_entries stream=codec_type -of csv=p=0 "$output" | grep -c audio)" -eq 2 ]
+}

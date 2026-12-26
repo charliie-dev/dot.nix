@@ -27,7 +27,7 @@ compress() {
 	pdf) out+=.pdf && compress_pdf "$src" "$out" ;;
 	mov | mp4 | m4v | mkv | webm | avi) out+=.mp4 && compress_video "$src" "$out" ;;
 	wav | aif | aiff | flac | mp3 | m4a)
-		out+=.m4a && ffmpeg -nostdin -v error -y -i "$src" -vn -c:a aac -b:a 128k "$out"
+		out+=.m4a && ffmpeg -nostdin -v error -y -i "$src" -map 0:a -c:a aac -b:a 128k "$out"
 		;;
 	*) return 1 ;;
 	esac || return 1
