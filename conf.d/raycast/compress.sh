@@ -33,11 +33,21 @@ compress() {
 	esac || return 1
 	[[ -s $out ]] || return 1
 
-	# Never hand out the original JPEG: it may hold the place where the photo was taken.
-	if [[ $out != *.jpg ]] && (($(size "$out") >= $(size "$src"))); then
-		rm "$out"
-		out="$dir/$name"
-		cp "$src" "$out"
+	if (($(size "$out") >= $(size "$src"))); then
+		# The original of a photo or video may hold the place where it was taken: never hand it out.
+		case $ext in
+		jpg | jpeg | heic) ;;
+		mov | mp4 | m4v | mkv | webm | avi)
+			rm "$out"
+			out="$dir/$name"
+			ffmpeg -nostdin -v error -y -i "$src" -map 0:v:0 -map '0:a?' -map_metadata:g -1 -c copy "$out" || return 1
+			;;
+		*)
+			rm "$out"
+			out="$dir/$name"
+			cp "$src" "$out"
+			;;
+		esac
 	fi
 	printf '%s\n' "$out"
 }
@@ -89,8 +99,9 @@ compress_video() {
 	# apart. The second try is for iPhone videos: ffmpeg cannot decode their extra spatial audio track.
 	# Subtitle tracks are left out: many kinds do not fit in an MP4.
 	for tracks in '0:a?' '0:a:0?'; do
-		# yuv420p needs even dimensions, which window recordings often lack.
-		ffmpeg -nostdin -v error -y -i "$1" -map 0:v:0 -map "$tracks" -vf 'scale=trunc(iw/2)*2:trunc(ih/2)*2' \
+		# yuv420p needs even dimensions, which window recordings often lack. The global metadata holds
+		# the place, under a key that depends on the camera and its language, so all of it goes.
+		ffmpeg -nostdin -v error -y -i "$1" -map 0:v:0 -map "$tracks" -map_metadata:g -1 -vf 'scale=trunc(iw/2)*2:trunc(ih/2)*2' \
 			-c:v libx264 -crf 26 -preset fast -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$2" && return
 	done
 	return 1

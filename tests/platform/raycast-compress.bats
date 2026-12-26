@@ -288,3 +288,43 @@ compress() {
 	[ "$status" -eq 0 ]
 	[ "$(ffprobe -v error -show_entries stream=codec_type -of csv=p=0 "$output" | grep -c audio)" -eq 2 ]
 }
+
+@test "a HEIC photo loses its location" {
+	need ffmpeg
+	picture photo.png -frames:v 1
+	cat >place.js <<-'EOS'
+		ObjC.import("ImageIO");
+		const file = (path) => $.NSURL.fileURLWithPath(path);
+		function run([from, to]) {
+		  const source = $.CGImageSourceCreateWithURL(file(from), $());
+		  if (!to) {
+		    const all = ObjC.castRefToObject($.CGImageSourceCopyPropertiesAtIndex(source, 0, $()));
+		    return ["{GPS}", "{IPTC}"].filter((key) => !all.objectForKey(key).isNil()).join();
+		  }
+		  const target = $.CGImageDestinationCreateWithURL(file(to), $("public.heic"), 1, $());
+		  const place = { "{GPS}": { Latitude: 25, LatitudeRef: "N" }, "{IPTC}": { City: "Taipei" } };
+		  $.CGImageDestinationAddImageFromSource(target, source, 0, $(place));
+		  if (!$.CGImageDestinationFinalize(target)) throw new Error("no HEIC written");
+		}
+	EOS
+	osascript -l JavaScript place.js photo.png photo.heic
+	[ "$(osascript -l JavaScript place.js photo.heic)" = "{GPS},{IPTC}" ]
+
+	compress photo.heic
+
+	[ "$status" -eq 0 ]
+	[ "$(osascript -l JavaScript place.js "$output")" = "" ]
+}
+
+@test "a video loses its location, also when it cannot get smaller" {
+	need ffmpeg
+	picture large.mp4 -t 1 -c:v libx264 -crf 1 -metadata location=+25.0330+121.5654/
+	picture small.mp4 -t 1 -c:v libx264 -crf 45 -metadata location=+25.0330+121.5654/
+
+	for video in large.mp4 small.mp4; do
+		ffprobe -v error -show_entries format_tags "$video" | grep -q location
+		compress "$video"
+		[ "$status" -eq 0 ]
+		[ "$(ffprobe -v error -show_entries format_tags "$output" | grep -c location)" -eq 0 ]
+	done
+}

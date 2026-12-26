@@ -1,6 +1,6 @@
 // osascript -l JavaScript heic.js <from> <to>
 // Encodes a HEIC again at a lower quality. sips would drop the gain map that makes a photo HDR.
-// Depth data is left out.
+// Depth data and the place where the photo was taken are left out.
 ObjC.import("ImageIO");
 
 function run([from, to]) {
@@ -10,6 +10,9 @@ function run([from, to]) {
   const options = {
     kCGImageDestinationLossyCompressionQuality: 0.6,
     kCGImageDestinationPreserveGainMap: true,
+    kCGImageMetadataShouldExcludeGPS: true,
+    // Photo editors write the name of the place here.
+    "{IPTC}": $.NSNull.null,
   };
   $.CGImageDestinationAddImageFromSource(target, source, 0, $(options));
   if (!$.CGImageDestinationFinalize(target)) throw new Error("could not write the HEIC");
