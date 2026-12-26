@@ -22,10 +22,7 @@ compress() {
 		out+=.png
 		sips -s format png "$src" --out "$out.tmp.png" >/dev/null && compress_png "$out.tmp.png" "$out" && rm "$out.tmp.png"
 		;;
-	jpg | jpeg)
-		# The EXIF block holds the rotation and the ICC profile the colour space.
-		out+=.jpg && jpegoptim -q -m85 --strip-all --keep-exif --keep-icc --stdout "$src" >"$out"
-		;;
+	jpg | jpeg) out+=.jpg && compress_jpeg "$src" "$out" ;;
 	heic) out+=.heic && sips -s format heic -s formatOptions 60 "$src" --out "$out" >/dev/null ;;
 	pdf)
 		out+=.pdf
@@ -48,12 +45,28 @@ compress() {
 	esac || return 1
 	[[ -s $out ]] || return 1
 
-	if (($(size "$out") >= $(size "$src"))); then
+	# Never hand out the original JPEG: it may hold the place where the photo was taken.
+	if [[ $out != *.jpg ]] && (($(size "$out") >= $(size "$src"))); then
 		rm "$out"
 		out="$dir/$name"
 		cp "$src" "$out"
 	fi
 	printf '%s\n' "$out"
+}
+
+# Drops all metadata but the colour profile and the rotation. jpegoptim can only keep or drop the
+# EXIF block as a whole, location included, so a block with nothing but the rotation goes back in.
+compress_jpeg() {
+	local turn
+	turn=$(/usr/bin/osascript -l JavaScript "${BASH_SOURCE[0]%/*}/orientation.js" "$1") || return 1
+	# Without --force jpegoptim prints the untouched original when it cannot make it smaller.
+	jpegoptim -q --force -m85 --strip-all --keep-icc --stdout "$1" >"$2" || return 1
+	((turn > 1)) || return 0
+	{
+		printf '\xff\xd8\xff\xe1\0\x22Exif\0\0MM\0\x2a\0\0\0\x08'
+		printf "\\0\\x01\\x01\\x12\\0\\x03\\0\\0\\0\\x01\\0\\x0$turn\\0\\0\\0\\0\\0\\0"
+		tail -c +3 "$2"
+	} >"$2.tmp" && mv "$2.tmp" "$2"
 }
 
 compress_png() {

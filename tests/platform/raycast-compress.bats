@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# ci-covers: conf.d/raycast/compress.sh conf.d/raycast/lossy.js
+# ci-covers: conf.d/raycast/compress.sh conf.d/raycast/lossy.js conf.d/raycast/orientation.js
 # ci-platforms: darwin
 
 setup() {
@@ -54,21 +54,26 @@ compress() {
 	[ "$status" -ne 0 ]
 }
 
-@test "a JPEG keeps its rotation and colour profile" {
+@test "a JPEG keeps its rotation and colour profile and no other metadata" {
 	need ffmpeg jpegoptim
 	picture plain.png -frames:v 1
 	sips -s format jpeg -s formatOptions 100 -m "/System/Library/ColorSync/Profiles/Display P3.icc" \
 		plain.png --out plain.jpg >/dev/null
-	# An EXIF block that holds only Orientation = 6 (rotate 90 degrees).
-	exif='Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0'
-	{ printf "\xff\xd8\xff\xe1\0\x22$exif" && tail -c +3 plain.jpg; } >photo.jpg
+	# An EXIF block with Make = Cam and Orientation = 6 (rotate 90 degrees).
+	{
+		printf '\xff\xd8\xff\xe1\0\x2eExif\0\0MM\0\x2a\0\0\0\x08\0\x02'
+		printf '\x01\x0f\0\x02\0\0\0\x04Cam\0\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0'
+		tail -c +3 plain.jpg
+	} >photo.jpg
+	grep -q Cam photo.jpg
 
 	compress photo.jpg
 
 	[ "$status" -eq 0 ]
 	[ "$(wc -c <"$output")" -lt "$(wc -c <photo.jpg)" ]
-	xxd -p "$output" | tr -d '\n' | grep -q "$(printf "$exif" | xxd -p | tr -d '\n')"
+	[ "$(osascript -l JavaScript "$BATS_TEST_DIRNAME/../../conf.d/raycast/orientation.js" "$output")" = 6 ]
 	sips -g profile "$output" | grep -q 'Display P3'
+	[ "$(grep -c Cam "$output")" -eq 0 ]
 }
 
 @test "a HEIC photo gets smaller and stays HEIC" {
