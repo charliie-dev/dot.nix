@@ -401,3 +401,21 @@ hidden_form() {
 
 	[ "$status" -ne 0 ]
 }
+
+@test "a copy that cannot be written is not reported as compressed" {
+	need pngquant oxipng
+	icon=/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericDocumentIcon.icns
+	sips -Z 16 -s format png "$icon" --out icon.png >/dev/null
+	oxipng -q -o max --strip all icon.png
+	cat >bin/cp <<-'EOS'
+		#!/bin/bash
+		case ${!#} in out/*) exit 1 ;; esac
+		exec /bin/cp "$@"
+	EOS
+	chmod +x bin/cp
+	PATH="$PWD/bin:$PATH"
+
+	compress icon.png
+
+	[ "$status" -ne 0 ]
+}

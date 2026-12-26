@@ -46,7 +46,7 @@ compress() {
 		*)
 			rm "$out"
 			out="$dir/$name"
-			cp "$src" "$out"
+			cp "$src" "$out" || return 1
 			;;
 		esac
 	fi
