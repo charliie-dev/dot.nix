@@ -62,6 +62,7 @@ lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
     jpegoptim
     oxipng
     pngquant
+    qpdf
   ]);
 
   targets.darwin = {

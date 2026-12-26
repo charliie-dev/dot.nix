@@ -15,6 +15,8 @@ need() {
 
 picture() { ffmpeg -v error -f lavfi -i testsrc2=size=640x360:rate=5 "${@:2}" "$1"; }
 
+lost() { osascript -l JavaScript "$BATS_TEST_DIRNAME/../../conf.d/raycast/lossy.js" "$1"; }
+
 # Runs compress under the bash that Raycast uses and checks that the source stays as it was.
 compress() {
 	cp "$1" before
@@ -24,26 +26,28 @@ compress() {
 }
 
 @test "a PDF with a percent sign in its name is compressed under the same name" {
+	icon=/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericDocumentIcon.icns
+	sips -Z 512 -s format pdf "$icon" --out "100%d off.pdf" >/dev/null
+	sips -Z 16 -s format pdf "$icon" --out small.pdf >/dev/null
 	# Like Ghostscript, the stub expands the output name as a printf format.
 	cat >bin/gs <<-'EOS'
 		#!/bin/bash
 		for arg; do
-			case $arg in -sOutputFile=*) printf small >"$(printf "${arg#*=}" 1)" ;; esac
+			case $arg in -sOutputFile=*) cp small.pdf "$(printf "${arg#*=}" 1)" ;; esac
 		done
 	EOS
 	chmod +x bin/gs
 	PATH="$PWD/bin:$PATH"
-	echo "larger than the stub's output" >"100%d off.pdf"
 
 	compress "100%d off.pdf"
 
 	[ "$status" -eq 0 ]
 	[ "$output" = "out/100%d off.pdf" ]
-	[ "$(cat "$output")" = small ]
+	cmp small.pdf "$output"
 }
 
-@test "a damaged PDF is refused instead of compressed into blank pages" {
-	need gs
+@test "damaged and locked PDFs are refused instead of compressed into blank pages" {
+	need gs qpdf
 	gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -dCompressPages=false -sOutputFile=whole.pdf \
 		-c '0 1 2000 { 72 exch 3 mod 100 mul 72 add moveto 400 400 lineto stroke } for showpage'
 	head -c $(($(wc -c <whole.pdf) / 2)) whole.pdf >half.pdf
@@ -51,6 +55,11 @@ compress() {
 	compress whole.pdf
 	[ "$status" -eq 0 ]
 	compress half.pdf
+	[ "$status" -ne 0 ]
+
+	gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -sUserPassword=user -sOwnerPassword=owner \
+		-sOutputFile=locked.pdf whole.pdf
+	compress locked.pdf
 	[ "$status" -ne 0 ]
 }
 
@@ -120,12 +129,23 @@ compress() {
 	[ "$status" -ne 0 ]
 }
 
-@test "a PDF form is refused, its fields would be gone" {
-	need gs
+@test "a PDF form keeps its fields" {
+	need gs qpdf
 	gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -sOutputFile=form.pdf -c \
 		'[ /Rect [72 72 300 100] /Subtype /Widget /FT /Tx /T (name) /ANN pdfmark showpage'
 
 	compress form.pdf
+
+	[ "$status" -eq 0 ]
+	[ "$(lost "$output")" = "form fields" ]
+}
+
+@test "a PDF with a signature is refused, the signature would no longer be valid" {
+	need gs qpdf
+	gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -sOutputFile=signed.pdf -c \
+		'[ /Rect [72 72 300 100] /Subtype /Widget /FT /Sig /T (name) /ANN pdfmark showpage'
+
+	compress signed.pdf
 
 	[ "$status" -ne 0 ]
 }
@@ -155,8 +175,8 @@ compress() {
 	[ "$(ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 "$output" | wc -l)" -eq 2 ]
 }
 
-@test "a PDF with an attached file is refused, the attachment would be gone" {
-	need gs
+@test "a PDF keeps its attached file" {
+	need gs qpdf
 	gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -sOutputFile=invoice.pdf -c \
 		'[ /_objdef {fs} /type /stream /OBJ pdfmark [ {fs} (data) /PUT pdfmark
 		[ {fs} << /Type /EmbeddedFile >> /PUT pdfmark [ {fs} /CLOSE pdfmark
@@ -164,7 +184,8 @@ compress() {
 
 	compress invoice.pdf
 
-	[ "$status" -ne 0 ]
+	[ "$status" -eq 0 ]
+	[ "$(lost "$output")" = attachments ]
 }
 
 @test "a HEIC with several images is refused" {
@@ -244,4 +265,16 @@ compress() {
 
 	[ "$status" -eq 0 ]
 	[ "$(osascript -l JavaScript gainmap.js "$output")" = HDR ]
+}
+
+@test "a Chinese PDF keeps its text" {
+	need gs qpdf
+	licence=/Library/Documentation/License.lpdf/Contents/Resources/zh_TW.lproj/License.pdf
+	[ -f "$licence" ] || skip "this macOS has no Chinese licence PDF"
+	cp "$licence" licence.pdf
+
+	compress licence.pdf
+
+	[ "$status" -eq 0 ]
+	osascript -l JavaScript "$BATS_TEST_DIRNAME/../../conf.d/raycast/same-text.js" licence.pdf "$output"
 }

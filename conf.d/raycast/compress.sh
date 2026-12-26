@@ -12,7 +12,7 @@ compress() {
 	ext=$(printf %s "${name##*.}" | tr '[:upper:]' '[:lower:]')
 	out="$dir/${name%.*}"
 	case $ext in
-	png | tif | tiff | bmp | heic | pdf)
+	png | tif | tiff | bmp | heic)
 		lost=$(/usr/bin/osascript -l JavaScript "${BASH_SOURCE[0]%/*}/lossy.js" "$src") && [[ -z $lost ]] || return 1
 		;;
 	esac
@@ -24,12 +24,7 @@ compress() {
 		;;
 	jpg | jpeg) out+=.jpg && compress_jpeg "$src" "$out" ;;
 	heic) out+=.heic && /usr/bin/osascript -l JavaScript "${BASH_SOURCE[0]%/*}/heic.js" "$src" "$out" ;;
-	pdf)
-		out+=.pdf
-		# Ghostscript reads % in the output name as a page number format. Without PDFSTOPONERROR it
-		# turns locked and damaged files into blank pages and still exits 0.
-		gs -q -dNOPAUSE -dBATCH -dSAFER -dPDFSTOPONERROR -sDEVICE=pdfwrite -dPDFSETTINGS=/ebook -sOutputFile="${out//%/%%}" "$src" >/dev/null
-		;;
+	pdf) out+=.pdf && compress_pdf "$src" "$out" ;;
 	mov | mp4 | m4v | mkv | webm | avi) out+=.mp4 && compress_video "$src" "$out" ;;
 	wav | aif | aiff | flac | mp3 | m4a)
 		out+=.m4a && ffmpeg -nostdin -v error -y -i "$src" -vn -c:a aac -b:a 128k "$out"
@@ -61,6 +56,23 @@ compress_jpeg() {
 		printf "\\0\\x01\\x01\\x12\\0\\x03\\0\\0\\0\\x01\\0\\x0$turn\\0\\0\\0\\0\\0\\0"
 		tail -c +3 "$2"
 	} >"$2.tmp" && mv "$2.tmp" "$2"
+}
+
+compress_pdf() {
+	local lost
+	lost=$(/usr/bin/osascript -l JavaScript "${BASH_SOURCE[0]%/*}/lossy.js" "$1") || return 1
+	# No tool can rewrite a signed file and keep the signature valid.
+	[[ $lost != signature ]] || return 1
+	# Ghostscript shrinks the pictures. It reads % in the output name as a page number format. Without
+	# PDFSTOPONERROR it turns locked and damaged files into blank pages and still exits 0. It garbles
+	# the text of many Chinese files, such as those set in PingFang: they look fine but cannot be
+	# searched any more.
+	[[ -z $lost ]] &&
+		gs -q -dNOPAUSE -dBATCH -dSAFER -dPDFSTOPONERROR -sDEVICE=pdfwrite -dPDFSETTINGS=/ebook -sOutputFile="${2//%/%%}" "$1" >/dev/null &&
+		/usr/bin/osascript -l JavaScript "${BASH_SOURCE[0]%/*}/same-text.js" "$1" "$2" >/dev/null &&
+		return
+	# qpdf saves less, as it only packs the file tighter, but it loses nothing.
+	qpdf --object-streams=generate --recompress-flate --compression-level=9 "$1" "$2"
 }
 
 compress_video() {

@@ -1,5 +1,6 @@
 // osascript -l JavaScript lossy.js <file>
-// Prints what compress.sh would silently lose from a PNG, TIFF, BMP, HEIC or PDF, or nothing.
+// Prints what the lossy tools in compress.sh would drop from a PNG, TIFF, BMP, HEIC or PDF, or
+// nothing.
 ObjC.import("ImageIO");
 ObjC.import("Quartz");
 ObjC.bindFunction("CGPDFDocumentGetCatalog", ["void *", ["void *"]]);
@@ -12,8 +13,20 @@ function run([path]) {
 
 function lostFromPDF(url) {
   const pdf = $.PDFDocument.alloc.initWithURL(url);
-  // Ghostscript refuses locked and damaged files by itself.
+  // Ghostscript and qpdf refuse locked and damaged files by themselves.
   if (!(pdf.pageCount > 0)) return "";
+  let form = false;
+  for (let i = 0; i < pdf.pageCount; i++) {
+    const notes = pdf.pageAtIndex(i).annotations;
+    for (let j = 0; j < notes.count; j++) {
+      const note = notes.objectAtIndex(j);
+      if (note.type.js !== "Widget") continue;
+      // PDFKit does not tell whether the field has been signed yet.
+      if (note.widgetFieldType.js === "/Sig") return "signature";
+      form = true;
+    }
+  }
+  if (form) return "form fields";
   const names = Ref();
   const files = Ref();
   const catalog = $.CGPDFDocumentGetCatalog(pdf.documentRef);
@@ -22,12 +35,6 @@ function lostFromPDF(url) {
     $.CGPDFDictionaryGetDictionary(names[0], "EmbeddedFiles", files)
   ) {
     return "attachments";
-  }
-  for (let i = 0; i < pdf.pageCount; i++) {
-    const notes = pdf.pageAtIndex(i).annotations;
-    for (let j = 0; j < notes.count; j++) {
-      if (notes.objectAtIndex(j).type.js === "Widget") return "form fields";
-    }
   }
   return "";
 }
