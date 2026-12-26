@@ -16,7 +16,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir "$work/out"
 shot="$work/shot.png"
 
-screencapture -i "$shot" || true
+/usr/sbin/screencapture -i "$shot" || true
 if [[ ! -s $shot ]]; then
 	echo "已取消截圖"
 	exit 0
@@ -26,7 +26,7 @@ if out=$(compress "$shot" "$work/out" 2>/dev/null) &&
 	/usr/bin/osascript -l JavaScript "$here/to-clipboard.js" image "$out"; then
 	echo "已複製截圖 $(human "$(size "$shot")") → $(human "$(size "$out")")"
 else
-	kept="$HOME/Desktop/uncompressed-$(date +%Y%m%d-%H%M%S).png"
+	kept="$HOME/Desktop/uncompressed-$(date +%Y%m%d-%H%M%S)-$$.png"
 	# macOS may deny Raycast access to the Desktop: keep the only copy where it is then.
 	if ! mv "$shot" "$kept"; then
 		trap - EXIT
