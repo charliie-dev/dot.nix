@@ -402,6 +402,15 @@ hidden_form() {
 	[ "$status" -ne 0 ]
 }
 
+@test "a video with a timecode is compressed, though ffprobe lists its tracks twice" {
+	need ffmpeg
+	picture camera.mov -t 1 -c:v libx264 -crf 1 -timecode 01:00:00:00
+
+	compress camera.mov
+
+	[ "$status" -eq 0 ]
+}
+
 @test "a copy that cannot be written is not reported as compressed" {
 	need pngquant oxipng
 	icon=/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericDocumentIcon.icns

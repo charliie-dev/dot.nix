@@ -91,9 +91,10 @@ compress_pdf() {
 compress_video() {
 	local streams index codec audio=0 maps=(-map 0:V:0)
 	streams=$(ffprobe -v error -select_streams V -of default=nw=1 \
-		-show_entries stream=pix_fmt,view_ids_available:stream_tags=alpha_mode "$1") || return 1
-	# Only one picture track goes into the copy. V leaves out cover art.
-	[[ $(grep -c pix_fmt <<<"$streams") -eq 1 ]] || return 1
+		-show_entries stream=index,pix_fmt,view_ids_available:stream_tags=alpha_mode "$1") || return 1
+	# Only one picture track goes into the copy. V leaves out cover art. ffprobe lists a track again for
+	# every group it belongs to, such as the one of a timecode.
+	[[ $(grep '^index=' <<<"$streams" | sort -u | grep -c .) -eq 1 ]] || return 1
 	# H.264 has neither transparency nor a second layer. WebM tells its transparency by a tag; HEVC
 	# keeps it, or the other eye of a spatial video, in a layer that makes a second view id.
 	case $(printf %s "$streams" | tr '[:upper:]' '[:lower:]') in
@@ -107,7 +108,7 @@ compress_video() {
 		[[ -n $index ]] || continue
 		audio=$((audio + 1))
 		[[ $codec == apple_apac ]] || maps+=(-map "0:$index")
-	done < <(ffprobe -v error -select_streams a -show_entries stream=index,codec_name -of csv=p=0 "$1")
+	done < <(ffprobe -v error -select_streams a -show_entries stream=index,codec_name -of csv=p=0 "$1" | sort -t, -k1,1n -u)
 	((audio == 0 || ${#maps[@]} > 2)) || return 1
 	# yuv420p needs even dimensions, which window recordings often lack. The metadata holds the place,
 	# under a key that depends on the camera and its language, so all of it goes.
