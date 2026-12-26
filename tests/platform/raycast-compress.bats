@@ -329,17 +329,31 @@ compress() {
 	done
 }
 
-@test "a PDF with a signature that is not on a page is refused" {
-	need gs qpdf
+# Writes a PDF whose form lists one field, given as a dictionary, that is not on a page.
+hidden_field() {
 	gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -sOutputFile=page.pdf -c showpage
 	qpdf --qdf --object-streams=disable page.pdf plain.pdf
-	form='/AcroForm << /SigFlags 3 /Fields [ << /FT /Sig /T (name) >> ] >>'
-	LC_ALL=C sed "s|/Type /Catalog|$form /Type /Catalog|" plain.pdf | fix-qdf >signed.pdf
+	LC_ALL=C sed "s|/Type /Catalog|/AcroForm << /Fields [ $1 ] >> /Type /Catalog|" plain.pdf | fix-qdf >"$2"
+}
+
+@test "a PDF with a signature that is not on a page is refused" {
+	need gs qpdf
+	hidden_field '<< /T (group) /Kids [ << /FT /Sig /T (name) >> ] >>' signed.pdf
 
 	compress plain.pdf
 	[ "$status" -eq 0 ]
 	compress signed.pdf
 	[ "$status" -ne 0 ]
+}
+
+@test "a PDF keeps a form field that is not on a page" {
+	need gs qpdf
+	hidden_field '<< /FT /Tx /T (name) >>' form.pdf
+
+	compress form.pdf
+
+	[ "$status" -eq 0 ]
+	[ "$(lost "$output")" = "form fields" ]
 }
 
 @test "a PDF that qpdf only warns about is compressed" {

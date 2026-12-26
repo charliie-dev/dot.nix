@@ -5,7 +5,10 @@ ObjC.import("ImageIO");
 ObjC.import("Quartz");
 ObjC.bindFunction("CGPDFDocumentGetCatalog", ["void *", ["void *"]]);
 ObjC.bindFunction("CGPDFDictionaryGetDictionary", ["bool", ["void *", "char *", "void **"]]);
-ObjC.bindFunction("CGPDFDictionaryGetInteger", ["bool", ["void *", "char *", "long *"]]);
+ObjC.bindFunction("CGPDFDictionaryGetArray", ["bool", ["void *", "char *", "void **"]]);
+ObjC.bindFunction("CGPDFDictionaryGetName", ["bool", ["void *", "char *", "char **"]]);
+ObjC.bindFunction("CGPDFArrayGetCount", ["unsigned long", ["void *"]]);
+ObjC.bindFunction("CGPDFArrayGetDictionary", ["bool", ["void *", "unsigned long", "void **"]]);
 
 function run([path]) {
   const url = $.NSURL.fileURLWithPath(path);
@@ -17,17 +20,13 @@ function lostFromPDF(url) {
   // Ghostscript and qpdf refuse locked and damaged files by themselves.
   if (!(pdf.pageCount > 0)) return "";
   const catalog = $.CGPDFDocumentGetCatalog(pdf.documentRef);
-  // A signature need not show on a page. Bit 1 of SigFlags says that there is one.
+  // Fields need not show on a page, so the list of the form counts as well as the pages.
   const fields = Ref();
-  const flags = Ref();
-  if (
-    $.CGPDFDictionaryGetDictionary(catalog, "AcroForm", fields) &&
-    $.CGPDFDictionaryGetInteger(fields[0], "SigFlags", flags) &&
-    flags[0] & 1
-  ) {
-    return "signature";
-  }
-  let form = false;
+  const types = $.CGPDFDictionaryGetDictionary(catalog, "AcroForm", fields)
+    ? fieldTypes(fields[0], "Fields")
+    : [];
+  if (types.includes("Sig")) return "signature";
+  let form = types.length > 0;
   for (let i = 0; i < pdf.pageCount; i++) {
     const notes = pdf.pageAtIndex(i).annotations;
     for (let j = 0; j < notes.count; j++) {
@@ -48,6 +47,21 @@ function lostFromPDF(url) {
     return "attachments";
   }
   return "";
+}
+
+// The type of every field below a node, or "" where it has none. A damaged file may hold a loop.
+function fieldTypes(node, key, depth = 0) {
+  const list = Ref();
+  if (depth > 20 || !$.CGPDFDictionaryGetArray(node, key, list)) return [];
+  const types = [];
+  for (let i = 0; i < $.CGPDFArrayGetCount(list[0]); i++) {
+    const field = Ref();
+    if (!$.CGPDFArrayGetDictionary(list[0], i, field)) continue;
+    const type = Ref();
+    types.push($.CGPDFDictionaryGetName(field[0], "FT", type) ? type[0] : "");
+    types.push(...fieldTypes(field[0], "Kids", depth + 1));
+  }
+  return types;
 }
 
 function lostFromImage(url, path) {
