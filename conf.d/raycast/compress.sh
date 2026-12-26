@@ -21,7 +21,8 @@ compress() {
 	heic) out+=.jpg && sips -s format jpeg -s formatOptions 85 "$src" --out "$out" >/dev/null ;;
 	pdf)
 		out+=.pdf
-		gs -q -dNOPAUSE -dBATCH -dSAFER -sDEVICE=pdfwrite -dPDFSETTINGS=/ebook -sOutputFile="$out" "$src" >/dev/null
+		# Ghostscript reads % in the output name as a page number format.
+		gs -q -dNOPAUSE -dBATCH -dSAFER -sDEVICE=pdfwrite -dPDFSETTINGS=/ebook -sOutputFile="${out//%/%%}" "$src" >/dev/null
 		;;
 	mov | mp4 | m4v | mkv | webm | avi)
 		out+=.mp4
