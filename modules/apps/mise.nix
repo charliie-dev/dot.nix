@@ -120,6 +120,7 @@ in
         # arbitre steps; also lints composite actions and dependabot.yml. Replaces
         # actionlint here; a repo that still calls actionlint declares it itself.
         "packslip:github.com/jdx/arbitre" = "latest";
+        "packslip:github.com/charliie-dev/rotter" = "latest"; # extracts changed code and its comments for an agent to check; ships the rotter-comment-review skill
         # ruby = "latest";
         # Interactive CLIs nothing invokes on PATH except a human: lazy, so a
         # fresh machine does not download them until first use. Non-registry
