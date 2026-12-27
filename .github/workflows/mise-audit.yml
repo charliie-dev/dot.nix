@@ -47,7 +47,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Nix
-        uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f # v3
+        uses: DeterminateSystems/determinate-nix-action@d7938fe2aac02e4b32c5bbe01c7d508b2479ecdb # v3
         with:
           extra-conf: |
             extra-substituters = https://catppuccin.cachix.org
@@ -55,9 +55,9 @@ jobs:
 
       # nixpkgs' mise lags the release that has `mise audit --format sarif`.
       - name: Install mise
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          version: 2026.12.13
+          version: 2026.12.16
           install: false
 
       - name: Audit rendered mise configs
