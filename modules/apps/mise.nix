@@ -126,13 +126,16 @@ in
         # fresh machine does not download them until first use. Non-registry
         # backends must name their commands in lazy_bins.
         "github:dmtrKovalenko/bashka" = "latest"; # kura bashka plugin (bin/agent-run) runs this mise path; keep it installed
+        # Pinned: while a go tool is not installed, mise looks up its "latest" online on every
+        # `mise run`: about 3 s for bumblebee, 0.2 s for quien. Renovate does not manage this file,
+        # so raise them by hand. The security:audit task asks for the latest bumblebee itself.
         "go:github.com/perplexityai/bumblebee/cmd/bumblebee" = {
-          version = "latest";
+          version = "0.2.1";
           lazy = true;
           lazy_bins = [ "bumblebee" ];
         };
         "go:github.com/retlehs/quien" = {
-          version = "latest";
+          version = "0.13.0";
           lazy = true;
           lazy_bins = [ "quien" ];
         };
