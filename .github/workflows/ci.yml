@@ -137,3 +137,33 @@ jobs:
           nix shell --inputs-from . nixpkgs#mise nixpkgs#python3 nixpkgs#jq nixpkgs#zsh \
             nixpkgs#lua5_4 nixpkgs#nodejs nixpkgs#uv nixpkgs#git nixpkgs#gnupg nixpkgs#bashInteractive \
             -c mise run ci:bats -- "${suites[@]}"
+
+  # The one check the ruleset on main requires besides flake-check: the names of the affected jobs
+  # change with the matrix, and a skipped job counts as passed.
+  ci-gate:
+    if: always() && github.event_name == 'pull_request'
+    needs: [flake-check, select, eval-affected, bats-affected]
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    permissions: {}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check that every selected job passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r '
+            .select.outputs as $plan
+            | {
+                "eval-affected": ($plan.eval == "true"),
+                "bats-affected": ($plan.matrix != "[]")
+              } as $selected
+            | to_entries[]
+            | select(.value.result != "success")
+            | select((.value.result == "skipped" and $selected[.key] == false) | not)
+            | "::error::\(.key): \(.value.result)"
+          ' <<< "$NEEDS" > failures.txt
+          cat failures.txt
+          [ ! -s failures.txt ]
