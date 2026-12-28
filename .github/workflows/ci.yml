@@ -88,8 +88,8 @@ jobs:
             extra-substituters = https://catppuccin.cachix.org
             extra-trusted-public-keys = catppuccin.cachix.org-1:noG/4HkbhJb+lUAdKrph6LaozJvAeEEZj4N732IysmU=
 
-      # Same scripts as `mise run ci:eval` / `ci:mise-schema`: this runner's system only. macOS
-      # hosts are evaluated by the hk pre-push hook and by full.yml.
+      # Same scripts as `mise run ci:eval` / `ci:mise-schema`: this runner's system only. The
+      # macOS hosts are evaluated in the macOS leg of bats-affected.
       - name: Evaluate this system's homeConfigurations
         run: nix shell --inputs-from . nixpkgs#jq -c .mise/tasks/ci/eval
 
@@ -127,6 +127,12 @@ jobs:
           extra-conf: |
             extra-substituters = https://catppuccin.cachix.org
             extra-trusted-public-keys = catppuccin.cachix.org-1:noG/4HkbhJb+lUAdKrph6LaozJvAeEEZj4N732IysmU=
+
+      # Not a job of its own: GitHub often has no second macOS runner and cancels the job after 15
+      # minutes. A change that selects no macOS suite is evaluated by the hk pre-push hook only.
+      - name: Evaluate the macOS homeConfigurations
+        if: runner.os == 'macOS' && needs.select.outputs.eval == 'true'
+        run: nix shell --inputs-from . nixpkgs#jq -c .mise/tasks/ci/eval
 
       - name: Run affected Bats suites
         env:
