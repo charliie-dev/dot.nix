@@ -65,7 +65,7 @@ Managed settings 會蓋過 overlay，launcher 因此只讀固定的 managed 位�
 也不再稽核 runtime 路徑是否位於 `/nix/store`（實際 client 由 Homebrew Caskroom 解析）。
 
 AWS user／policy／boundary 與手動部署步驟位於
-`/Users/charles/Work/aws/infra/README.md`。部署前仍須完成該文件的 CloudFormation
+`/Users/charles/Work/nics-dp/aws/infra/README.md`。部署前仍須完成該文件的 CloudFormation
 schema、policy simulation 與 change-set 審查；離線契約測試不能替代 AWS 端驗證。
 
 ## 公開程式檢查
