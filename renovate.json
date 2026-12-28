@@ -6,8 +6,9 @@
     "enabled": true
   },
   "lockFileMaintenance": {
-    "description": "A lock-file refresh has no release date, so the preset minimumReleaseAge would hold its stability check pending forever. It already runs only once a week.",
+    "description": "A lock-file refresh has no release date, so the preset minimumReleaseAge would hold its stability check pending forever. It already runs only once a week. It is automerged only because the ruleset on main requires ci-gate, which covers the host evaluation and the Bats suites.",
     "enabled": true,
+    "automerge": true,
     "minimumReleaseAge": null
   }
 }

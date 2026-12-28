@@ -88,8 +88,8 @@ jobs:
             extra-substituters = https://catppuccin.cachix.org
             extra-trusted-public-keys = catppuccin.cachix.org-1:noG/4HkbhJb+lUAdKrph6LaozJvAeEEZj4N732IysmU=
 
-      # Same scripts as `mise run ci:eval` / `ci:mise-schema`: this runner's system only. macOS
-      # hosts are evaluated by the hk pre-push hook and by full.yml.
+      # Same scripts as `mise run ci:eval` / `ci:mise-schema`: this runner's system only. The
+      # macOS hosts are evaluated in the macOS leg of bats-affected.
       - name: Evaluate this system's homeConfigurations
         run: nix shell --inputs-from . nixpkgs#jq -c .mise/tasks/ci/eval
 
@@ -128,6 +128,13 @@ jobs:
             extra-substituters = https://catppuccin.cachix.org
             extra-trusted-public-keys = catppuccin.cachix.org-1:noG/4HkbhJb+lUAdKrph6LaozJvAeEEZj4N732IysmU=
 
+      # Not a job of its own: GitHub often has no second macOS runner and cancels the job after 15
+      # minutes. Before a merge, only the hk pre-push hook evaluates a change that selects no
+      # macOS suite; full.yml does so later.
+      - name: Evaluate the macOS homeConfigurations
+        if: runner.os == 'macOS' && needs.select.outputs.eval == 'true'
+        run: nix shell --inputs-from . nixpkgs#jq -c .mise/tasks/ci/eval
+
       - name: Run affected Bats suites
         env:
           HM_CONFIG: ${{ matrix.host }}
@@ -137,3 +144,33 @@ jobs:
           nix shell --inputs-from . nixpkgs#mise nixpkgs#python3 nixpkgs#jq nixpkgs#zsh \
             nixpkgs#lua5_4 nixpkgs#nodejs nixpkgs#uv nixpkgs#git nixpkgs#gnupg nixpkgs#bashInteractive \
             -c mise run ci:bats -- "${suites[@]}"
+
+  # The one check the ruleset on main requires besides flake-check: the names of the affected jobs
+  # change with the matrix, and a skipped job counts as passed.
+  ci-gate:
+    if: always() && github.event_name == 'pull_request'
+    needs: [flake-check, select, eval-affected, bats-affected]
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    permissions: {}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check that every selected job passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r '
+            .select.outputs as $plan
+            | {
+                "eval-affected": ($plan.eval == "true"),
+                "bats-affected": ($plan.matrix != "[]")
+              } as $selected
+            | to_entries[]
+            | select(.value.result != "success")
+            | select((.value.result == "skipped" and $selected[.key] == false) | not)
+            | "::error::\(.key): \(.value.result)"
+          ' <<< "$NEEDS" > failures.txt
+          cat failures.txt
+          [ ! -s failures.txt ]
