@@ -343,18 +343,15 @@ in
         };
 
         # Config files under these prefixes are trusted without `mise trust`. Only own
-        # checkouts: ~/Work also holds third-party clones (Vencord), so list own repos
-        # there one by one; a new one needs an entry or a `mise trust`.
+        # checkouts: ~/Work/personal holds the charliie-dev repos, while third-party
+        # clones live in ~/Work/oss and stay outside this list.
         trusted_config_paths = [
           "~/.config/mise"
           "~/.config/nvim"
           "~/.config/home-manager"
           "/opt/stacks"
           "~/Workspace"
-          "~/Work/kura"
-          "~/Work/paravo"
-          "~/Work/rotter"
-          "~/Work/tailscale-acl"
+          "~/Work/personal"
         ];
 
         # configure messages displayed when entering directories with config files
