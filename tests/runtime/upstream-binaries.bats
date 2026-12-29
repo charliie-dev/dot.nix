@@ -246,3 +246,21 @@ SH
 	[ "$status" -eq 0 ]
 	[ "$(wc -c <"$CURL_CALLS" | tr -d ' ')" -eq 1 ]
 }
+
+@test "mise stub runs the native binary with the caller's umask" {
+	package=$(nix build --no-link --print-out-paths --impure --expr "$(package_expr mise)")
+	home="$TEST_ROOT/home"
+	data="$home/.local/share"
+	mkdir -p "$data/mise/bin"
+	printf '#!/bin/sh\numask\n' >"$data/mise/bin/mise"
+	chmod +x "$data/mise/bin/mise"
+	curl() { return 1; }
+	export -f curl
+
+	run --separate-stderr env HOME="$home" XDG_DATA_HOME="$data" XDG_STATE_HOME="$home/.local/state" \
+		bash -c 'umask 027; exec "$1" doctor' _ "$package/bin/mise"
+	[ "$status" -eq 0 ]
+	[ "$output" = "0027" ]
+	# The bootstrap's own files stay private whatever the caller's umask is.
+	[ -n "$(find "$home/.local/state/home-manager/locks/mise-bootstrap.lock" -perm 600)" ]
+}
