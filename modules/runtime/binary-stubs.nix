@@ -55,6 +55,8 @@ let
             assets_retry="$state_home/home-manager/${name}-assets-retry"
             man_path="$data_home/man/man1/${name}.1"
           ''}
+                    # Restored before exec: the tool and everything it runs would inherit 077.
+                    caller_umask=$(umask)
                     umask 077
                     sync_archive() (
                       set -e
@@ -336,6 +338,7 @@ let
               "            generate_asset ${lib.escapeShellArg asset.path} ${lib.escapeShellArgs asset.args}"
             ) generatedAssets}
           ''}
+                    umask "$caller_umask"
                     exec -a "$(basename "$0")" "$target" "$@"
         '';
       };
