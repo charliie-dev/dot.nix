@@ -261,4 +261,6 @@ SH
 		bash -c 'umask 027; exec "$1" doctor' _ "$package/bin/mise"
 	[ "$status" -eq 0 ]
 	[ "$output" = "0027" ]
+	# The bootstrap's own files stay private whatever the caller's umask is.
+	[ -n "$(find "$home/.local/state/home-manager/locks/mise-bootstrap.lock" -perm 600)" ]
 }
