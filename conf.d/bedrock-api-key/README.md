@@ -130,13 +130,13 @@ launcher 不強制版本下限。
 overlay 與 `runtime.json`，`claude.py` 從 `runtime.json` 讀取，不另存一份。
 Claude 只固定 Haiku 的版本，寫在 `runtime.nix` 的 `ANTHROPIC_DEFAULT_HAIKU_MODEL`：產生標題這類
 背景工作會用它，沒有設定時會改用 session 的主模型與費率。其他系列不固定：overlay 把
-`ANTHROPIC_DEFAULT_{FABLE,OPUS,SONNET}_MODEL` 與四個 `_MODEL_NAME` 設為空字串（同時蓋掉使用者 settings `env` 裡的同名變數，shell 內的
-同名變數也會被 launcher 移除），並設定 `ANTHROPIC_BEDROCK_REGION_PREFIX=global`。Client 因此對
+`ANTHROPIC_DEFAULT_{FABLE,OPUS,SONNET}_MODEL` 與四個 `_MODEL_NAME` 設為空字串（同時蓋掉使用者
+settings `env` 裡的同名變數，shell 內的同名變數也會被 launcher 移除），並設定 `ANTHROPIC_BEDROCK_REGION_PREFIX=global`。Client 因此對
 這些 alias 使用自己內建的預設版本，優先走 `global.*` profile；帳號沒有列出該 profile 時會改用
 其他 prefix。允許哪些版本由 AWS IAM 決定。
 內建預設不一定是最新版；要用較新的版本就以 `--model` 指定完整 ID。
-Client 啟動時會檢查 Opus 與 Sonnet 的預設模型，不能用就改用同系列較舊的版本，Opus 全都不能用時
-改用 Sonnet，結果在本機記住最多一天。Fable 沒有這種替代，被 IAM 拒絕就直接失敗。
+預設模型被 IAM 拒絕時，client 會改用同系列較舊的版本或 `sonnet` fallback 繼續執行，`-p` 仍以 0
+結束；exit code 不能證明用的是指定的模型，要看回報的 model ID。
 較新的版本可能有不同的資料保留條款；在 IAM 開放前先確認，開放後預設 alias 會自動改用它。
 `--model` 接受 `fable`、`opus`、`sonnet`、`haiku`、`fable[1m]`、`opus[1m]`，或完整的
 `global.anthropic.claude-<fable|opus|sonnet|haiku>-<version>`；`--fallback-model` 接受
@@ -342,8 +342,8 @@ expected_hash=$(printf '%s' "$review" | jq -r .sha256)
 "$grok_config" disable --expected-sha256 "$expected_hash"
 ```
 
-若舊 generation 的 Grok alias 名稱帶版本，執行 `disable` 後要先把設定裡的 alias 改回舊名稱，
-否則舊工具會停止。
+若舊 generation 的 Grok alias 名稱帶版本，執行 `disable` 後要先把設定裡的 alias 名稱與
+model ID 都改回該 generation 的值，否則舊工具會停止。
 
 之後由使用者切回原 Claude provider、關閉 Bedrock shell／IDE，再執行記錄的上一代
 `/nix/store/...-home-manager-generation/activate`。所有受影響 client 在配對恢復完成後才重開。

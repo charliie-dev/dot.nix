@@ -82,6 +82,7 @@ let
     ANTHROPIC_BEDROCK_REGION_PREFIX = "global";
     # The only pinned version: without it background requests such as session titles go to
     # the session's main model, and the client's own Haiku default on Bedrock is older.
+    # Needs Claude Code 2.1.293 or later.
     ANTHROPIC_DEFAULT_HAIKU_MODEL = "global.anthropic.claude-haiku-5-5";
   }
   // lib.genAttrs neutralisedEnv (_: "");

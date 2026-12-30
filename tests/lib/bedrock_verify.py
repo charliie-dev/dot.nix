@@ -209,6 +209,7 @@ class VerifyContracts(unittest.TestCase):
             (plain + "-v1:0", plain + "-v1:0", True),
             (plain + "-v1:0", "claude-haiku-9-9", True),
             (plain + "-v1:0", plain + "-v2:0", False),
+            ("global.xai.grok-9.9", "global.xai.grok-9x9", False),
         ):
             concrete = VERIFY["staged_identity"](staged)
             events = self.grok_events(reported, reported)

@@ -349,7 +349,9 @@ class EnvironmentAndArguments(Fixture):
         for model in (
             "fable",
             "fable[1m]",
+            "opus",
             "opus[1m]",
+            "sonnet",
             "haiku",
             "global.anthropic.claude-haiku-9-9",
             "global.anthropic.claude-fable-9-9",
