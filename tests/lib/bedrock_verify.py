@@ -76,6 +76,7 @@ class VerifyContracts(unittest.TestCase):
     def test_actual_round_trip_is_required(self):
         result = self.verify(self.events)
         self.assertTrue(result["tool_round_trip"])
+        self.assertTrue(result["client_model_label_verified"])
         self.assertTrue(result["response_model_verified"])
         self.assertFalse(result["wire_model_id_verified"])
         self.assertEqual(result["reported_context_windows"], [1000000])
@@ -219,6 +220,9 @@ class VerifyContracts(unittest.TestCase):
     def test_unexpected_file_or_tool_fails(self):
         events = copy.deepcopy(self.events)
         events[0]["message"]["content"][0]["input"]["file_path"] = "/tmp/other"
+        self.assertRaises(ValueError, self.verify, events)
+        events = copy.deepcopy(self.events)
+        events[0]["message"]["content"][0]["input"] = {"path": str(self.fixture)}
         self.assertRaises(ValueError, self.verify, events)
         events = copy.deepcopy(self.events)
         events[0]["message"]["content"][0]["name"] = "Bash"
@@ -456,7 +460,13 @@ class VerifyContracts(unittest.TestCase):
             "process_control": "synthetic-control",
         }
         profile = "global.anthropic.claude-haiku-9-9"
-        credentials = ("INPUT_AWS_BEARER_TOKEN_BEDROCK", "OPENAI_API_KEY")
+        credentials = (
+            "AWS_PROFILE",
+            "ANTHROPIC_API_KEY",
+            "AZURE_OPENAI_API_KEY",
+            "INPUT_AWS_BEARER_TOKEN_BEDROCK",
+            "OPENAI_API_KEY",
+        )
 
         def captured(command, env, cwd, _control, **kwargs):
             for name in credentials:
@@ -584,6 +594,10 @@ class VerifyContracts(unittest.TestCase):
                 VERIFY["test_model"]("opus", runtime)
             report = VERIFY["failure_report"](raised.exception)
             self.assertEqual(report["reason"], expected_reason)
+            if expected_reason == "response-model-mismatch":
+                self.assertEqual(
+                    report["diagnostics"]["model_identity"]["expected"], "opus"
+                )
             self.assertEqual(report["phase"], "stream")
             self.assertEqual(report["returncode"], 0)
             self.assertTrue(report["diagnostics"]["stdout_received"])
