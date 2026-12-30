@@ -97,7 +97,6 @@ AUTH_PREFIXES = (
     "OPENAI_",
     "DOPPLER_",
     "__DOPPLER_RUN_",
-    "GROK_AUTH_PROVIDER_",
     "CLAUDE_CODE_OAUTH_",
     "CLAUDE_CODE_USE_",
     "CLAUDE_CODE_API_",

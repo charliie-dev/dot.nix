@@ -296,7 +296,6 @@ class EnvironmentAndArguments(Fixture):
             "AWS_PROFILE": CANARY,
             "AWS_ENDPOINT_URL_BEDROCK": CANARY,
             "DOPPLER_TOKEN": CANARY,
-            "GROK_AUTH_PROVIDER_TOKEN": CANARY,
             "ANTHROPIC_SMALL_FAST_MODEL": CANARY,
             "GOOGLE_APPLICATION_CREDENTIALS": CANARY,
             "AZURE_OPENAI_API_KEY": CANARY,

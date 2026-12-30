@@ -5,7 +5,7 @@ load "../lib/home-config"
 
 setup_file() {
 	TEST_PYTHON_ROOT=$(nix build --no-link --print-out-paths --impure --expr \
-		"let f = builtins.getFlake \"git+file://$REPO\"; p = import f.inputs.nixpkgs { system = builtins.currentSystem; }; in p.python3.withPackages (ps: [ ps.tomlkit ])")
+		"let f = builtins.getFlake \"git+file://$REPO\"; p = import f.inputs.nixpkgs { system = builtins.currentSystem; }; in p.python3")
 	export TEST_PYTHON="$TEST_PYTHON_ROOT/bin/python3"
 }
 
@@ -136,7 +136,7 @@ from unittest.mock import patch
 script = re.search(r"exec python3 -I (/nix/store/\S+doppler-run\.py)", Path(sys.argv[1]).read_text()).group(1)
 ns = runpy.run_path(script)
 enabled = sys.argv[2] == "true"
-profiles = ("bedrock-grok-token", "bedrock-claude")
+profiles = ("bedrock-claude",)
 assert all((p in ns["PROFILES"]) == enabled for p in profiles)
 assert ("AWS_BEARER_TOKEN_BEDROCK" in ns["SENSITIVE"]) == enabled
 if enabled:
@@ -205,8 +205,8 @@ PY
 	fi
 }
 
-@test "offline Python contracts cover Grok Claude and Doppler administration" {
-	for script in bedrock_grok.py bedrock_claude.py bedrock_key_admin.py bedrock_verify.py bedrock_process.py; do
+@test "offline Python contracts cover Claude and Doppler administration" {
+	for script in bedrock_claude.py bedrock_key_admin.py bedrock_verify.py bedrock_process.py; do
 		run "$TEST_PYTHON" -I -W error::ResourceWarning "$REPO/tests/lib/$script"
 		if [ "$status" -ne 0 ]; then
 			printf '%s\n' "$output" >&2

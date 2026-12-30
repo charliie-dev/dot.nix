@@ -187,10 +187,6 @@
       esac
     '';
 
-    grok = ''
-      command grok-azure "$@"
-    '';
-
     # macOS sessions leave out Grep and Glob unless --allowedTools names them (either
     # one restores both; both are named so this does not rest on that), and a settings
     # allow rule does not restore them. Subcommands (mcp, plugin, doctor)

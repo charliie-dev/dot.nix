@@ -5,7 +5,7 @@
 
 ## Agent tooling
 
-The Claude Code / Grok hooks (bashka, agent-guard, agent-hooks), the reviewer agents and the agent
+The Claude Code hooks (bashka, agent-guard, agent-hooks), the reviewer agents and the agent
 skills moved to the kura plugin repository and are enabled there as plugins. This repo keeps only
 the Bashka binary in `modules/apps/mise.nix` (kura's bashka plugin runs it) and
 `~/.config/agent-guard/prod-targets.toml` (`modules/runtime/agent-guard.nix`, read by kura's

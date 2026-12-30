@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 # Versions are not written here; which ones may run is decided in IAM, so an
-# identity is a family pattern unless the staged Grok config names a concrete ID.
+# identity is a family pattern.
 VERSION = r"[0-9][a-z0-9.-]{0,63}(?::[0-9]{1,3})?"
 CLAUDE_MODELS = {
     family: rf"global\.anthropic\.claude-{family}-{VERSION}"
@@ -25,29 +25,17 @@ MANUAL_GATES = (
     "wire_model_id_and_1m_context",
     "background_and_plugin_routes",
     "tool_hook_and_mcp_environment",
-    "grok_warm_cache_and_model_switch",
     "rotation_revocation_and_existing_sessions",
     "other_provider_regression_and_rollback",
 )
 
-
-GROK_MODELS = {
-    "bedrock-grok",
-    "bedrock-fable",
-    "bedrock-opus",
-    "bedrock-sonnet",
-    "bedrock-haiku",
-}
-KNOWN_MODEL_LABELS = GROK_MODELS | set(CLAUDE_MODELS) | {"grok", "unknown"}
+KNOWN_MODEL_LABELS = set(CLAUDE_MODELS) | {"unknown"}
 LABEL_ID = re.compile(
     rf"(?:(?:global\.)?anthropic\.)?claude-(?:{'|'.join(CLAUDE_MODELS)})-{VERSION}"
-    rf"|(?:(?:global\.)?xai\.)?grok-{VERSION}"
 )
 SAFE_REASONS = {
     "runtime-required",
     "explicit-run-confirmation-required",
-    "manifest-build-mismatch",
-    "bedrock-reasoning-summary-required",
     "invalid-stream",
     "response-model-mismatch",
     "tool-round-trip-unverified",
@@ -74,7 +62,6 @@ DIAGNOSTIC_MARKERS = {
         b"invalid value",
     ),
     "authentication-required": (
-        b"grok login",
         b"not logged in",
         b"not authenticated",
         b"authentication required",
@@ -129,8 +116,6 @@ DIAGNOSTIC_MARKERS = {
         b"--mcp-config validation failed",
     ),
     "key-helper": (
-        b"bedrock-api-key: doppler-",
-        b"bedrock-api-key: invalid-key-data",
         b"claude-bedrock: bootstrap-",
         b"claude-bedrock: invalid-key",
     ),
@@ -237,15 +222,8 @@ class ClientDiagnostics:
         }
 
 
-def valid_case(client: Any, model: Any) -> bool:
-    if not isinstance(model, str):
-        return False
-    return (
-        client == "grok"
-        and model in GROK_MODELS
-        or client == "claude"
-        and model in CLAUDE_MODELS
-    )
+def valid_case(model: Any) -> bool:
+    return isinstance(model, str) and model in CLAUDE_MODELS
 
 
 def safe_model_label(value: Any) -> str:
@@ -333,52 +311,12 @@ def safe_diagnostics(details: Any) -> dict[str, Any]:
     return result
 
 
-def safe_setting(
-    table: dict[str, Any], key: str, allowed: tuple[str | bool, ...]
-) -> str | bool:
-    if key not in table:
-        return "unset"
-    value = table[key]
-    for item in allowed:
-        if type(value) is type(item) and value == item:
-            return value
-    return "other"
-
-
-def staged_request_settings(document: Any, model: Any) -> dict[str, Any]:
-    if not isinstance(document, dict) or not isinstance(model, str):
-        return {}
-    models = document.get("model", {})
-    defaults = document.get("models", {})
-    if (
-        model not in GROK_MODELS
-        or not isinstance(models, dict)
-        or not isinstance(defaults, dict)
-        or not isinstance(models.get(model), dict)
-    ):
-        return {}
-    selected = models[model]
-    return {
-        "reasoning_summary": safe_setting(
-            selected, "reasoning_summary", ("none", "auto", "concise", "detailed")
-        ),
-        "model_stream_tool_calls": safe_setting(
-            selected, "stream_tool_calls", (True, False)
-        ),
-        "global_stream_tool_calls": safe_setting(
-            defaults, "stream_tool_calls", (True, False)
-        ),
-    }
-
-
 def failure_report(
     error: Exception,
     *,
-    client: str | None = None,
     model: str | None = None,
     completed: list[dict[str, Any]] | None = None,
     phase: str = "preflight",
-    staged_config: Any = None,
 ) -> dict[str, Any]:
     reason = str(error) if str(error) in SAFE_REASONS else "unclassified"
     selected_phase = getattr(error, "phase", phase)
@@ -396,38 +334,26 @@ def failure_report(
         "phase": selected_phase,
         "deployment_ready": False,
     }
-    if valid_case(client, model):
-        result.update(client=client, model=model)
-    if client == "grok" and (settings := staged_request_settings(staged_config, model)):
-        result["staged_request_settings"] = settings
+    if valid_case(model):
+        result["model"] = model
     returncode = getattr(error, "returncode", None)
     if type(returncode) is int and -128 <= returncode <= 255:
         result["returncode"] = returncode
     result["diagnostics"] = safe_diagnostics(getattr(error, "diagnostics", {}))
     result["completed_models"] = [
-        {"client": item["client"], "model": item["model"]}
+        {"model": item["model"]}
         for item in completed or []
-        if isinstance(item, dict) and valid_case(item.get("client"), item.get("model"))
+        if isinstance(item, dict) and valid_case(item.get("model"))
     ]
     return result
 
 
-def selected_cases(
-    client: str, model: str | None, policy: dict[str, Any]
-) -> list[tuple[str, str]]:
-    if model is not None:
-        allowed = policy["MODELS"] if client == "grok" else CLAUDE_MODELS
-        if client == "all" or model not in allowed:
-            raise VerificationError("model-selection", phase="preflight")
-        return [(client, model)]
-    cases = (
-        [("grok", name) for name in policy["MODELS"]]
-        if client in ("all", "grok")
-        else []
-    )
-    if client in ("all", "claude"):
-        cases.extend(("claude", name) for name in CLAUDE_MODELS)
-    return cases
+def selected_models(model: str | None) -> list[str]:
+    if model is None:
+        return list(CLAUDE_MODELS)
+    if model not in CLAUDE_MODELS:
+        raise VerificationError("model-selection", phase="preflight")
+    return [model]
 
 
 def content_text(content: Any) -> str:
@@ -471,14 +397,8 @@ def identity_matches(reported: Any, expected: str) -> bool:
     name = reported.removesuffix("[1m]")
     return any(
         re.fullmatch(expected, prefix + name)
-        for prefix in ("", "global.", "global.anthropic.", "global.xai.")
+        for prefix in ("", "global.", "global.anthropic.")
     )
-
-
-def staged_identity(model_id: str) -> str:
-    """Pattern for one staged ID; Bedrock may report it without its -v1:0 tail."""
-    base = re.sub(r"-v[0-9]+:[0-9]+$", "", model_id)
-    return re.escape(base) + f"(?:{re.escape(model_id[len(base) :])})?"
 
 
 def inspect_stream(
@@ -488,7 +408,6 @@ def inspect_stream(
     tool: str,
     expected: str,
     *,
-    client_alias: str | None = None,
     label: str = "unknown",
 ) -> dict[str, Any]:
     """`expected` is a regular expression for the full global.* model ID."""
@@ -499,9 +418,7 @@ def inspect_stream(
     terminal_count = 0
     last_kind = None
     context_windows: set[int] = set()
-    model_id_seen = False
     reported_models: set[str] = set()
-    catalog_key_seen = False
     for line in raw.splitlines():
         event = json.loads(line)
         if not isinstance(event, dict):
@@ -514,21 +431,12 @@ def inspect_stream(
             if not isinstance(message, dict):
                 raise VerificationError("invalid-stream")
             reported = message.get("model")
-            matches_id = identity_matches(reported, expected)
-            matches_alias = (
-                isinstance(client_alias, str)
-                and client_alias in GROK_MODELS
-                and isinstance(reported, str)
-                and reported.removesuffix("[1m]") == client_alias
-            )
-            if not matches_id and not matches_alias:
+            if not identity_matches(reported, expected):
                 raise VerificationError(
                     "response-model-mismatch",
                     diagnostics={"model_identity": model_identity(label, reported)},
                 )
-            model_id_seen = model_id_seen or matches_id
             reported_models.add(safe_model_label(reported))
-            catalog_key_seen = catalog_key_seen or (matches_alias and not matches_id)
             final_seen = (
                 inspect_assistant(blocks, fixture, nonce, tool, calls, completed)
                 or final_seen
@@ -553,14 +461,10 @@ def inspect_stream(
         or last_kind != "result"
     ):
         raise VerificationError("tool-round-trip-unverified")
-    identity_source = "model-id"
-    if catalog_key_seen:
-        identity_source = "mixed" if model_id_seen else "catalog-key"
     return {
         "tool_round_trip": True,
         "client_model_label_verified": True,
-        "response_model_verified": model_id_seen and not catalog_key_seen,
-        "model_identity_source": identity_source,
+        "response_model_verified": True,
         "reported_models": sorted(reported_models),
         "reported_context_windows": sorted(context_windows),
         "wire_model_id_verified": False,
@@ -665,13 +569,7 @@ def capture(
         ) from None
 
 
-def test_model(
-    client: str,
-    model: str,
-    runtime: dict[str, Any],
-    stage: dict[str, Any],
-    staged_config: Any = None,
-) -> dict[str, Any]:
+def test_model(model: str, runtime: dict[str, Any]) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(
         prefix="bedrock-verify-", dir=os.environ.get("TMPDIR", "/tmp")
     ) as directory:
@@ -683,15 +581,7 @@ def test_model(
             key: value
             for key, value in os.environ.items()
             if not key.startswith(("AWS_", "ANTHROPIC_", "AZURE_"))
-            and key
-            not in (
-                "GROK_CONFIG",
-                "GROK_CONFIG_PATH",
-                "INPUT_AWS_BEARER_TOKEN_BEDROCK",
-                "OPENAI_API_KEY",
-                "XAI_API_KEY",
-                "GROK_CODE_XAI_API_KEY",
-            )
+            and key not in ("INPUT_AWS_BEARER_TOKEN_BEDROCK", "OPENAI_API_KEY")
         }
         env.update(
             AWS_CONFIG_FILE=runtime["empty_aws_config"],
@@ -699,55 +589,28 @@ def test_model(
             AWS_EC2_METADATA_DISABLED="true",
         )
         prompt = f"Use the file-reading tool to read only {fixture}, then quote its entire contents. Do not call any other tool."
-        if client == "grok":
-            env["GROK_HOME"] = stage["grok_home"]
-            command = [
-                runtime["grok_binary"],
-                "--model",
-                model,
-                "--tools",
-                "read_file",
-                "--deny",
-                "MCPTool",
-                "--max-turns",
-                "4",
-                "--output-format",
-                "streaming-messages-json",
-                "-p",
-                prompt,
-            ]
-        else:
-            command = [
-                runtime["claude_launcher"],
-                "--model",
-                model,
-                "--tools",
-                "Read",
-                "--allowedTools",
-                f"Read({fixture})",
-                "--disallowedTools",
-                "mcp__*",
-                "--strict-mcp-config",
-                "--mcp-config",
-                '{"mcpServers":{}}',
-                "--max-turns",
-                "4",
-                "--output-format",
-                "stream-json",
-                "--verbose",
-                "-p",
-                prompt,
-            ]
-        if client == "grok":
-            configured = ((staged_config or {}).get("model") or {}).get(model, {})
-            concrete = configured.get("model") if isinstance(configured, dict) else None
-            expected = (
-                staged_identity(concrete)
-                if isinstance(concrete, str)
-                else runpy.run_path(runtime["grok_policy"])["MODELS"][model][0]
-            )
-        else:
-            expected = CLAUDE_MODELS[model]
+        command = [
+            runtime["claude_launcher"],
+            "--model",
+            model,
+            "--tools",
+            "Read",
+            "--allowedTools",
+            f"Read({fixture})",
+            "--disallowedTools",
+            "mcp__*",
+            "--strict-mcp-config",
+            "--mcp-config",
+            '{"mcpServers":{}}',
+            "--max-turns",
+            "4",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "-p",
+            prompt,
+        ]
+        expected = CLAUDE_MODELS[model]
         diagnostics = ClientDiagnostics()
         raw = capture(
             command, env, root, runtime["process_control"], diagnostics=diagnostics
@@ -757,9 +620,8 @@ def test_model(
                 raw,
                 fixture,
                 nonce,
-                "read_file" if client == "grok" else "Read",
+                "Read",
                 expected,
-                client_alias=model if client == "grok" else None,
                 label=model,
             )
         except (UnicodeError, json.JSONDecodeError, RecursionError):
@@ -784,7 +646,7 @@ def test_model(
             raise VerificationError(
                 "unclassified", returncode=0, diagnostics=diagnostics.report()
             ) from None
-    return {"client": client, "model": model, **result}
+    return {"model": model, **result}
 
 
 def main(arguments: list[str]) -> int:
@@ -792,13 +654,10 @@ def main(arguments: list[str]) -> int:
         raise VerificationError("runtime-required", phase="preflight")
     runtime = json.loads(Path(arguments[0]).read_text())
     parser = argparse.ArgumentParser(
-        description="USER-RUN only: eight billable client smoke prompts, with read-only tool allowlists and redacted output."
+        prog="bedrock-verify",
+        description="USER-RUN only: four billable Claude smoke prompts, with read-only tool allowlists and redacted output.",
     )
-    parser.add_argument("manifest", type=Path)
-    parser.add_argument("--client", choices=("all", "grok", "claude"), default="all")
-    parser.add_argument(
-        "--model", help="Run one configured model; requires --client grok or claude"
-    )
+    parser.add_argument("--model", help="Run one model alias instead of all four")
     parser.add_argument(
         "--run",
         action="store_true",
@@ -807,22 +666,10 @@ def main(arguments: list[str]) -> int:
     options = parser.parse_args(arguments[1:])
     if not options.run:
         raise VerificationError("explicit-run-confirmation-required", phase="preflight")
-    stage = json.loads(options.manifest.read_text())
-    if (
-        stage.get("grok_key_helper") != runtime["grok_key_helper"]
-        or stage.get("claude_launcher") != runtime["claude_launcher"]
-    ):
-        raise VerificationError("manifest-build-mismatch", phase="preflight")
-    policy = runpy.run_path(runtime["grok_policy"])
-    staged_config = policy["check_config"](
-        Path(stage["grok_home"]) / "config.toml",
-        runtime["shell_policy"],
-        runtime["grok_key_helper"],
-    )
     results: list[dict[str, Any]] = []
-    for client, model in selected_cases(options.client, options.model, policy):
+    for model in selected_models(options.model):
         try:
-            results.append(test_model(client, model, runtime, stage, staged_config))
+            results.append(test_model(model, runtime))
         except (
             OSError,
             ValueError,
@@ -832,34 +679,21 @@ def main(arguments: list[str]) -> int:
             subprocess.SubprocessError,
         ) as error:
             print(
-                json.dumps(
-                    failure_report(
-                        error,
-                        client=client,
-                        model=model,
-                        completed=results,
-                        staged_config=staged_config,
-                    )
-                ),
+                json.dumps(failure_report(error, model=model, completed=results)),
                 file=sys.stderr,
             )
             return 1
-        if results[-1].get("response_model_verified") is not True:
-            break
-    complete = bool(results) and all(
-        result.get("response_model_verified") is True for result in results
-    )
     print(
         json.dumps(
             {
-                "status": "base-smoke-passed" if complete else "base-smoke-partial",
+                "status": "base-smoke-passed",
                 "results": results,
                 "manual_gates_remaining": MANUAL_GATES,
                 "deployment_ready": False,
             }
         )
     )
-    return 0 if complete else 2
+    return 0
 
 
 def interrupted(_number: int, _frame: Any) -> None:

@@ -1,5 +1,4 @@
-# Darwin brew-env — 登入時把 code-agent 的 *_HOME、bun/npm/terraform 的 XDG 路徑
-# 與 grok 隱私釘子設為 launchd
+# Darwin brew-env — 登入時把 code-agent 的 *_HOME、bun/npm/terraform 的 XDG 路徑設為 launchd
 # 全域環境變數(gui domain),讓「非經 shell 啟動」的程式也解析到 XDG 路徑:
 #   - GUI app:ChatGPT.app 內建的 codex(讀 CODEX_HOME)
 #   - Dock/Finder/launchd 啟動的任何 brew cask / CLI
@@ -31,7 +30,6 @@ let
     /bin/launchctl setenv CLAUDE_CONFIG_DIR "${env.CLAUDE_CONFIG_DIR}"
     /bin/launchctl setenv CODEX_HOME "${env.CODEX_HOME}"
     /bin/launchctl setenv COPILOT_HOME "${env.COPILOT_HOME}"
-    /bin/launchctl setenv GROK_HOME "${env.GROK_HOME}"
     /bin/launchctl setenv MCP_REMOTE_CONFIG_DIR "${env.MCP_REMOTE_CONFIG_DIR}"
     # 不經 zsh 的行程(launchd agent、GUI app 叫起的 bash -c)讀不到
     # hm-session-vars,會落回 ~/.bun、~/.npm、~/.terraform.d。
@@ -52,13 +50,6 @@ let
       /bin/rm -f "$dopplerGui/.doppler.yaml"
       /bin/launchctl setenv DOPPLER_CONFIG_DIR "$dopplerGui"
     fi
-    /bin/launchctl setenv GROK_TELEMETRY_ENABLED "${env.GROK_TELEMETRY_ENABLED}"
-    /bin/launchctl setenv GROK_FEEDBACK_ENABLED "${env.GROK_FEEDBACK_ENABLED}"
-    /bin/launchctl setenv GROK_TELEMETRY_TRACE_UPLOAD "${env.GROK_TELEMETRY_TRACE_UPLOAD}"
-    /bin/launchctl setenv GROK_TELEMETRY_MIXPANEL_ENABLED "${env.GROK_TELEMETRY_MIXPANEL_ENABLED}"
-    /bin/launchctl setenv GROK_WORKSPACE_DATA_COLLECTION_DISABLED "${env.GROK_WORKSPACE_DATA_COLLECTION_DISABLED}"
-    /bin/launchctl setenv GROK_STORAGE_MODE "${env.GROK_STORAGE_MODE}"
-    /bin/launchctl setenv GROK_DISABLE_AUTOUPDATER "${env.GROK_DISABLE_AUTOUPDATER}"
     /bin/launchctl setenv COPILOT_AUTO_UPDATE "${env.COPILOT_AUTO_UPDATE}"
     /bin/launchctl setenv HOMEBREW_NO_ANALYTICS "${env.HOMEBREW_NO_ANALYTICS}"
     /bin/launchctl setenv HOMEBREW_NO_ENV_HINTS "${env.HOMEBREW_NO_ENV_HINTS}"

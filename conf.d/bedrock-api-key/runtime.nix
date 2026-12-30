@@ -3,16 +3,11 @@
   pkgs,
   lib,
   dopplerRun,
-  sensitiveNames,
-  grokShellPolicy,
-  grokPolicySource,
 }:
 let
-  python = pkgs.python3.withPackages (p: [ p.tomlkit ]);
-  grokScript = pkgs.writeText "bedrock-grok.py" (builtins.readFile ./grok.py);
+  python = pkgs.python3;
   claudeScript = pkgs.writeText "bedrock-claude.py" (builtins.readFile ./claude.py);
   keyAdminScript = pkgs.writeText "bedrock-key-admin.py" (builtins.readFile ./key_admin.py);
-  configScript = pkgs.writeText "bedrock-grok-config.py" (builtins.readFile ./grok_config.py);
   verifyScript = pkgs.writeText "bedrock-verify.py" (builtins.readFile ./verify.py);
   processControl = pkgs.writeText "bedrock-process-control.py" (
     builtins.readFile ./process_control.py
@@ -132,24 +127,16 @@ let
     )) "bedrock overlay: credential-like entries must be empty";
   claudeOverlay = pkgs.writeText "claude-bedrock-settings.json" (builtins.toJSON claudeSettings);
   runtimeData = {
-    home = config.home.homeDirectory;
-    grok_home = "${config.xdg.configHome}/grok";
     claude_home = "${config.xdg.configHome}/claude";
-    grok_policy = toString grokPolicySource;
     process_control = toString processControl;
     doppler_run = "${dopplerRun}/bin/doppler-run";
     doppler_binary = "${pkgs.doppler}/bin/doppler";
     python = "${python}/bin/python3";
-    helper_path = "${lib.makeBinPath [ pkgs.coreutils ]}:/usr/bin:/bin";
-    grok_binary = "grok";
     claude_binary = "claude";
     claude_overlay = toString claudeOverlay;
     claude_env = claudeEnv;
     empty_aws_config = toString emptyConfig;
     empty_aws_credentials = toString emptyCredentials;
-    false_binary = "/usr/bin/false";
-    sensitive_names = sensitiveNames;
-    shell_policy = grokShellPolicy;
     project = "dot-nix";
     doppler_config = "dev_personal";
     api_host = "https://api.doppler.com";
@@ -163,8 +150,6 @@ let
         exec ${python}/bin/python3 -I ${script} ${runtime} ${arguments} "$@"
       '';
     };
-  keyHelper = command "bedrock-api-key" grokScript "key";
-  grokLauncher = command "grok-bedrock" grokScript "launch";
   claudeLauncher = command "claude-bedrock" claudeScript "";
   keyAdminRuntime = pkgs.writeText "bedrock-key-admin-runtime.json" (
     builtins.toJSON {
@@ -187,45 +172,33 @@ let
       exec ${python}/bin/python3 -I ${keyAdminScript} ${keyAdminRuntime} "$@"
     '';
   };
-  configRuntime = pkgs.writeText "bedrock-config-runtime.json" (
+  verifyRuntime = pkgs.writeText "bedrock-verify-runtime.json" (
     builtins.toJSON (
       runtimeData
       // {
-        grok_key_helper = "${keyHelper}/bin/bedrock-api-key";
         claude_launcher = "${claudeLauncher}/bin/claude-bedrock";
       }
     )
   );
-  configCommand = pkgs.writeShellApplication {
-    name = "bedrock-grok-config";
-    text = ''
-      exec ${python}/bin/python3 -I ${configScript} ${configRuntime} "$@"
-    '';
-  };
   verifyCommand = pkgs.writeShellApplication {
     name = "bedrock-verify";
     text = ''
-      exec ${python}/bin/python3 -I ${verifyScript} ${configRuntime} "$@"
+      exec ${python}/bin/python3 -I ${verifyScript} ${verifyRuntime} "$@"
     '';
   };
   manifest = pkgs.writeText "bedrock-build-manifest.json" (
     builtins.toJSON {
-      grok_key_helper = "${keyHelper}/bin/bedrock-api-key";
-      grok_launcher = "${grokLauncher}/bin/grok-bedrock";
       claude_launcher = "${claudeLauncher}/bin/claude-bedrock";
       key_admin = "${keyAdmin}/bin/bedrock-key-admin";
-      grok_config = "${configCommand}/bin/bedrock-grok-config";
       verify = "${verifyCommand}/bin/bedrock-verify";
       inherit (runtimeData) doppler_run;
       inherit (runtimeData) python;
-      grok_script = toString grokScript;
       claude_script = toString claudeScript;
       key_admin_script = toString keyAdminScript;
       key_admin_runtime = toString keyAdminRuntime;
-      grok_policy = toString grokPolicySource;
       process_control = toString processControl;
       runtime_config = toString runtime;
-      config_runtime = toString configRuntime;
+      verify_runtime = toString verifyRuntime;
       claude_overlay = toString claudeOverlay;
       empty_aws_config = toString emptyConfig;
       empty_aws_credentials = toString emptyCredentials;
@@ -241,16 +214,12 @@ in
 assert overlayChecks;
 {
   packages = [
-    keyHelper
-    grokLauncher
     claudeLauncher
     keyAdmin
-    configCommand
     verifyCommand
     manifestCommand
   ];
   files = {
-    "grok/bin/bedrock-api-key".source = "${keyHelper}/bin/bedrock-api-key";
     "claude/bedrock-settings.json".source = claudeOverlay;
     "bedrock-api-key/build-manifest.json".source = manifest;
   };
