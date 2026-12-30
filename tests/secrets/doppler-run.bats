@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# ci-covers: conf.d/bedrock-api-key/grok_policy.py modules/secrets/doppler.nix
+# ci-covers: modules/secrets/doppler.nix
 
 load "../lib/home-config"
 
@@ -191,40 +191,10 @@ PY
 	[ "$output" = positive-control-ok ]
 }
 
-@test "Grok shell policy validation accepts only the exact policy" {
-	run launcher_case <<'PY'
-exact = g["GROK_SHELL_POLICY"]
-assert exact["include_only"][-1] == "TYPESAFE_API_KEY" and "DOPPLER_TOKEN" in exact["exclude"]
-g["GROK_CONFIG"] = os.path.join(root, "config.toml")
-def write(policy):
-    with open(g["GROK_CONFIG"], "w") as handle:
-        handle.write("[shell_environment_policy]\n")
-        handle.writelines(f"{key} = {json.dumps(value)}\n" for key, value in policy.items())
-write(exact)
-g["validate_grok_policy"]()
-for drift in ({**exact, "extra": True}, {**exact, "ignore_default_excludes": False},
-              {**exact, "include_only": exact["include_only"] + ["AWS_PROFILE"]},
-              {**exact, "exclude": exact["exclude"][1:]},
-              {k: v for k, v in exact.items() if k != "include_only"}):
-    write(drift)
-    rejected(g["validate_grok_policy"], "Grok shell environment policy has drifted")
-print("grok-policy-ok")
-PY
-	[ "$status" -eq 0 ]
-	[ "$output" = grok-policy-ok ]
-}
-
-@test "azure-grok pins GROK_HOME and azure-codex pins CODEX_HOME" {
+@test "azure-codex pins CODEX_HOME" {
 	run launcher_case "$(configured_xdg_config_home)" <<'PY'
 fake_doppler(SECRETS)
-g["GROK_CONFIG"] = os.path.join(root, "config.toml")
-with open(g["GROK_CONFIG"], "w") as handle:
-    handle.write("[shell_environment_policy]\n")
-    handle.writelines(f"{key} = {json.dumps(value)}\n" for key, value in g["GROK_SHELL_POLICY"].items())
-caller = {"GROK_CONFIG": "x", "GROK_CONFIG_PATH": "x", "GROK_HOME": "x", "CODEX_HOME": "x"}
-grok = launched("azure-grok", caller)
-assert grok["GROK_HOME"] == sys.argv[2] + "/grok" and "GROK_CONFIG" not in grok and "GROK_CONFIG_PATH" not in grok
-assert launched("azure-codex", caller)["CODEX_HOME"] == sys.argv[2] + "/codex"
+assert launched("azure-codex", {"CODEX_HOME": "x"})["CODEX_HOME"] == sys.argv[2] + "/codex"
 print("homes-ok")
 PY
 	[ "$status" -eq 0 ]

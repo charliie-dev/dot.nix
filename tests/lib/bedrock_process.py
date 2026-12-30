@@ -88,40 +88,27 @@ class ProcessContracts(unittest.TestCase):
             before, {number: signal.getsignal(number) for number in before}
         )
 
-    def test_cancelling_grok_and_verify_callers_kills_the_group(self):
-        runtime = self.root / "runtime.json"
-        runtime.write_text(json.dumps({
-            "doppler_run": str(self.leader), "python": PYTHON, "home": str(self.root),
-            "helper_path": "/usr/bin:/bin", "process_control": str(SCRIPTS / "process_control.py"),
-        }))  # fmt: skip
+    def test_cancelling_the_verify_caller_kills_the_group(self):
         verify = (
             f"import runpy,sys\nfrom pathlib import Path\nv=runpy.run_path({str(SCRIPTS / 'verify.py')!r})\n"
             f"try: v['capture']([{str(self.leader)!r}],{self.env!r},Path({str(self.root)!r}),{str(SCRIPTS / 'process_control.py')!r})\n"
             "except KeyboardInterrupt: sys.exit(130)\n"
         )
-        callers = {
-            "grok": [PYTHON, "-I", str(SCRIPTS / "grok.py"), str(runtime), "key"],
-            "verify": [PYTHON, "-I", "-c", verify],
-        }
-        for (name, command), number in zip(
-            callers.items(), (signal.SIGTERM, signal.SIGHUP)
-        ):
-            with self.subTest(caller=name):
-                self.ready.unlink(missing_ok=True)
-                process = subprocess.Popen(
-                    command,
-                    env=self.env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                )
-                deadline = time.monotonic() + 8
-                while not self.ready.exists() and time.monotonic() < deadline:
-                    time.sleep(0.02)
-                pids = json.loads(self.ready.read_text())
-                process.send_signal(number)
-                stdout, _stderr = process.communicate(timeout=8)
-                self.assertEqual((process.returncode, stdout), (130, b""))
-                self.assertTrue(all(gone(pid) for pid in pids))
+        self.ready.unlink(missing_ok=True)
+        process = subprocess.Popen(
+            [PYTHON, "-I", "-c", verify],
+            env=self.env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        deadline = time.monotonic() + 8
+        while not self.ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        pids = json.loads(self.ready.read_text())
+        process.send_signal(signal.SIGHUP)
+        stdout, _stderr = process.communicate(timeout=8)
+        self.assertEqual((process.returncode, stdout), (130, b""))
+        self.assertTrue(all(gone(pid) for pid in pids))
 
 
 if __name__ == "__main__":

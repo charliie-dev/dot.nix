@@ -318,7 +318,6 @@ in
         skills = {
           global_dirs = map (agent: "${config.xdg.configHome}/${agent}/skills") [
             "claude" # CLAUDE_CONFIG_DIR
-            "grok" # GROK_HOME
             "pi" # PI_CODING_AGENT_DIR
           ];
           auto_sync = true;

@@ -17,8 +17,6 @@ SOURCE = Path(__file__).resolve().parents[2] / "conf.d/bedrock-api-key/verify.py
 VERIFY = runpy.run_path(str(SOURCE))
 REPORTED = "global.anthropic.claude-opus-9-9"
 PROFILE = VERIFY["CLAUDE_MODELS"]["opus"]
-GROK_PATTERN = r"global\.xai\.grok-[0-9][a-z0-9.-]*"
-GROK_REPORTED = "global.xai.grok-9-9"
 NONCE = "synthetic-nonce"
 
 
@@ -78,28 +76,10 @@ class VerifyContracts(unittest.TestCase):
     def test_actual_round_trip_is_required(self):
         result = self.verify(self.events)
         self.assertTrue(result["tool_round_trip"])
+        self.assertTrue(result["client_model_label_verified"])
         self.assertTrue(result["response_model_verified"])
         self.assertFalse(result["wire_model_id_verified"])
         self.assertEqual(result["reported_context_windows"], [1000000])
-
-    def grok_events(self, first="bedrock-grok", last="bedrock-grok"):
-        events = copy.deepcopy(self.events)
-        events[0]["message"]["model"] = first
-        events[0]["message"]["content"][0]["name"] = "read_file"
-        events[2]["message"]["model"] = last
-        events[-1]["modelUsage"] = {"bedrock-grok": {"contextWindow": 500000}}
-        return events
-
-    def verify_grok(self, events, alias="bedrock-grok"):
-        raw = b"\n".join(json.dumps(event).encode() for event in events)
-        return VERIFY["inspect_stream"](
-            raw,
-            self.fixture,
-            NONCE,
-            "read_file",
-            GROK_PATTERN,
-            client_alias=alias,
-        )
 
     def test_family_pattern_accepts_any_version_of_its_own_family_only(self):
         profile = VERIFY["CLAUDE_MODELS"]["sonnet"]
@@ -129,7 +109,6 @@ class VerifyContracts(unittest.TestCase):
             "global.anthropic.claude-sonnet-9-9:x",
             "global.anthropic.claude-sonnet-9-9-extra!",
             "eu.anthropic.claude-sonnet-9-9",
-            "global.xai.grok-9-9",
             "sonnet",
             "bedrock-sonnet",
         ):
@@ -149,144 +128,19 @@ class VerifyContracts(unittest.TestCase):
         self.assertEqual(
             VERIFY["safe_model_label"]("global.other.opus-9"), "unrecognized"
         )
-        for tool, alias in (("Read", None), ("read_file", "bedrock-haiku")):
-            events = (
-                copy.deepcopy(self.events)
-                if alias is None
-                else self.grok_events(other, other)
+        events = copy.deepcopy(self.events)
+        events[0]["message"]["model"] = other
+        raw = b"\n".join(json.dumps(event).encode() for event in events)
+        with self.assertRaises(VERIFY["VerificationError"]) as raised:
+            VERIFY["inspect_stream"](
+                raw, self.fixture, NONCE, "Read", profile, label="haiku"
             )
-            events[0]["message"]["model"] = other
-            raw = b"\n".join(json.dumps(event).encode() for event in events)
-            with self.assertRaises(VERIFY["VerificationError"]) as raised:
-                VERIFY["inspect_stream"](
-                    raw,
-                    self.fixture,
-                    NONCE,
-                    tool,
-                    profile,
-                    client_alias=alias,
-                    label="haiku",
-                )
-            report = VERIFY["failure_report"](raised.exception)
-            self.assertEqual(report["reason"], "response-model-mismatch")
-            self.assertEqual(
-                report["diagnostics"]["model_identity"],
-                {"expected": "haiku", "reported": other, "reported_type": "string"},
-            )
-
-    def test_grok_catalog_and_model_id_evidence_remain_distinct(self):
-        alias = "bedrock-haiku"
-        profile = VERIFY["CLAUDE_MODELS"]["haiku"]
-        policy = runpy.run_path(str(SOURCE.parent / "grok_policy.py"))
-        self.assertEqual(VERIFY["GROK_MODELS"], set(policy["MODELS"]))
+        report = VERIFY["failure_report"](raised.exception)
+        self.assertEqual(report["reason"], "response-model-mismatch")
         self.assertEqual(
-            VERIFY["selected_cases"]("grok", alias, policy), [("grok", alias)]
+            report["diagnostics"]["model_identity"],
+            {"expected": "haiku", "reported": other, "reported_type": "string"},
         )
-        for reported in (
-            alias,
-            alias + "[1m]",
-            "global.anthropic.claude-haiku-9-9",
-            "anthropic.claude-haiku-9-9",
-            "claude-haiku-9-9",
-        ):
-            events = self.grok_events(reported, reported)
-            events[-1]["modelUsage"] = {reported: {"contextWindow": 1000000}}
-            raw = b"\n".join(json.dumps(event).encode() for event in events)
-            result = VERIFY["inspect_stream"](
-                raw, self.fixture, NONCE, "read_file", profile, client_alias=alias
-            )
-            catalog = reported.startswith(alias)
-            self.assertTrue(result["client_model_label_verified"])
-            self.assertEqual(result["response_model_verified"], not catalog)
-            self.assertFalse(result["wire_model_id_verified"])
-            self.assertEqual(
-                result["model_identity_source"],
-                "catalog-key" if catalog else "model-id",
-            )
-            self.assertEqual(result["reported_context_windows"], [1000000])
-
-    def test_concrete_staged_id_is_matched_exactly(self):
-        plain = "global.anthropic.claude-haiku-9-9"
-        for staged, reported, ok in (
-            (plain, plain, True),
-            (plain, "claude-haiku-9-9", True),
-            (plain, "global.anthropic.claude-haiku-9-8", False),
-            (plain, plain + "-v1:0", False),
-            (plain + "-v1:0", plain + "-v1:0", True),
-            (plain + "-v1:0", "claude-haiku-9-9", True),
-            (plain + "-v1:0", plain + "-v2:0", False),
-            ("global.xai.grok-9.9", "global.xai.grok-9x9", False),
-        ):
-            concrete = VERIFY["staged_identity"](staged)
-            events = self.grok_events(reported, reported)
-            raw = b"\n".join(json.dumps(event).encode() for event in events)
-            call = (
-                VERIFY["inspect_stream"],
-                raw,
-                self.fixture,
-                NONCE,
-                "read_file",
-                concrete,
-            )
-            if ok:
-                self.assertTrue(call[0](*call[1:])["response_model_verified"])
-            else:
-                self.assertRaisesRegex(ValueError, "response-model-mismatch", *call)
-
-    def test_grok_catalog_key_only_verifies_the_client_label(self):
-        result = self.verify_grok(self.grok_events())
-        self.assertTrue(result["tool_round_trip"])
-        self.assertTrue(result["client_model_label_verified"])
-        self.assertFalse(result["response_model_verified"])
-        self.assertFalse(result["wire_model_id_verified"])
-        self.assertEqual(result["model_identity_source"], "catalog-key")
-        result = self.verify_grok(self.grok_events("bedrock-grok[1m]", "bedrock-grok"))
-        self.assertTrue(result["client_model_label_verified"])
-        self.assertFalse(result["response_model_verified"])
-        self.assertEqual(result["model_identity_source"], "catalog-key")
-
-    def test_grok_id_and_mixed_identity_evidence_stay_distinct(self):
-        profile = GROK_REPORTED
-        result = self.verify_grok(self.grok_events(profile, "grok-9-9"))
-        self.assertTrue(result["response_model_verified"])
-        self.assertEqual(result["model_identity_source"], "model-id")
-        result = self.verify_grok(self.grok_events("bedrock-grok", profile))
-        self.assertFalse(result["response_model_verified"])
-        self.assertEqual(result["model_identity_source"], "mixed")
-
-    def test_catalog_key_mode_still_rejects_other_models_and_placeholders(self):
-        for other in (
-            "bedrock-sonnet",
-            "global.anthropic.claude-sonnet-9-9",
-            "unknown",
-            "grok",
-        ):
-            self.assertRaisesRegex(
-                ValueError,
-                "response-model-mismatch",
-                self.verify_grok,
-                self.grok_events("bedrock-grok", other),
-            )
-        self.assertRaisesRegex(
-            ValueError,
-            "response-model-mismatch",
-            self.verify_grok,
-            self.grok_events("SYNTHETIC_PRIVATE_ALIAS", "SYNTHETIC_PRIVATE_ALIAS"),
-            "SYNTHETIC_PRIVATE_ALIAS",
-        )
-
-    def test_catalog_key_mode_keeps_all_tool_round_trip_requirements(self):
-        events = self.grok_events()
-        for indexes in ((2, 3), (0, 2, 3), (0, 1, 3)):
-            self.assertRaises(
-                ValueError, self.verify_grok, [events[i] for i in indexes]
-            )
-        events[1]["message"]["content"][0]["content"] = "wrong-nonce"
-        self.assertRaises(ValueError, self.verify_grok, events)
-        events = self.grok_events()
-        events[-1]["is_error"] = True
-        self.assertRaises(ValueError, self.verify_grok, events)
-        self.assertRaises(ValueError, self.verify_grok, [*events, events[-1]])
 
     def test_relative_tool_paths_use_the_client_fixture_directory(self):
         for path in ("fixture.txt", "./fixture.txt", str(self.fixture)):
@@ -310,9 +164,8 @@ class VerifyContracts(unittest.TestCase):
     def test_model_identity_diagnostics_preserve_strict_matching(self):
         canary = "SYNTHETIC_SECRET_NEVER_OUTPUT"
         for value, label, kind in (
-            ("bedrock-opus", "bedrock-opus", "string"),
+            ("opus", "opus", "string"),
             ("unknown", "unknown", "string"),
-            ("grok", "grok", "string"),
             (canary, "unrecognized", "string"),
             (None, "unrecognized", "missing"),
             ({"private": canary}, "unrecognized", "non-string"),
@@ -369,6 +222,9 @@ class VerifyContracts(unittest.TestCase):
         events[0]["message"]["content"][0]["input"]["file_path"] = "/tmp/other"
         self.assertRaises(ValueError, self.verify, events)
         events = copy.deepcopy(self.events)
+        events[0]["message"]["content"][0]["input"] = {"path": str(self.fixture)}
+        self.assertRaises(ValueError, self.verify, events)
+        events = copy.deepcopy(self.events)
         events[0]["message"]["content"][0]["name"] = "Bash"
         self.assertRaises(ValueError, self.verify, events)
 
@@ -395,34 +251,26 @@ class VerifyContracts(unittest.TestCase):
             events[0]["message"]["content"].append({"type": kind, "name": "web_search"})
             self.assertRaises(ValueError, self.verify, events)
 
-    def test_single_model_selection_is_bounded_to_requested_client(self):
-        policy = {"MODELS": {"bedrock-grok": (), "bedrock-opus": ()}}
+    def test_single_model_selection_is_bounded_to_known_models(self):
+        self.assertEqual(VERIFY["selected_models"]("sonnet"), ["sonnet"])
         self.assertEqual(
-            VERIFY["selected_cases"]("grok", "bedrock-grok", policy),
-            [("grok", "bedrock-grok")],
+            VERIFY["selected_models"](None), ["fable", "opus", "sonnet", "haiku"]
         )
-        self.assertRaises(
-            ValueError, VERIFY["selected_cases"], "grok", "unknown", policy
-        )
-        self.assertRaises(
-            ValueError, VERIFY["selected_cases"], "all", "bedrock-grok", policy
-        )
+        for model in ("unknown", "bedrock-opus", "global.anthropic.claude-opus-9-9"):
+            self.assertRaises(ValueError, VERIFY["selected_models"], model)
 
     def test_failure_summary_redacts_unknown_fields(self):
         canary = "SYNTHETIC_SECRET_NEVER_OUTPUT"
-        report = VERIFY["failure_report"](
-            ValueError(canary), client=canary, model=canary
-        )
+        report = VERIFY["failure_report"](ValueError(canary), model=canary)
         self.assertEqual(report["reason"], "unclassified")
         self.assertNotIn(canary.lower(), json.dumps(report).lower())
         report = VERIFY["failure_report"](
-            VERIFY["VerificationError"]("response-model-mismatch"),
-            client="grok",
-            model="bedrock-grok",
+            VERIFY["VerificationError"]("response-model-mismatch"), model="opus"
         )
         self.assertEqual(report["reason"], "response-model-mismatch")
         self.assertEqual(report["phase"], "stream")
-        self.assertEqual(report["model"], "bedrock-grok")
+        self.assertEqual(report["model"], "opus")
+        self.assertNotIn("client", report)
         error = VERIFY["VerificationError"](
             canary,
             phase=canary,
@@ -440,11 +288,9 @@ class VerifyContracts(unittest.TestCase):
         self.assertEqual(report["diagnostics"]["parameters"], ["model"])
         self.assertFalse(report["diagnostics"]["stdout_received"])
 
-    def test_summary_configuration_failure_keeps_its_safe_reason(self):
-        report = VERIFY["failure_report"](
-            ValueError("bedrock-reasoning-summary-required")
-        )
-        self.assertEqual(report["reason"], "bedrock-reasoning-summary-required")
+    def test_preflight_failure_keeps_its_safe_reason(self):
+        report = VERIFY["failure_report"](ValueError("runtime-required"))
+        self.assertEqual(report["reason"], "runtime-required")
         self.assertEqual(report["phase"], "preflight")
         self.assertFalse(report["deployment_ready"])
 
@@ -500,7 +346,7 @@ class VerifyContracts(unittest.TestCase):
                     "type": "invalid_request_error",
                     "code": "unsupported_parameter",
                     "message": canary,
-                    "param": "reasoning.summary",
+                    "param": "reasoning.effort",
                 }
             }
         )
@@ -510,7 +356,7 @@ class VerifyContracts(unittest.TestCase):
                 observer.observe("stderr", raw[:split])
                 observer.observe("stderr", raw[split:])
                 report = observer.report()
-                self.assertEqual(report["parameters"], ["reasoning.summary"])
+                self.assertEqual(report["parameters"], ["reasoning.effort"])
                 self.assertIn("request-validation", report["codes"])
                 self.assertIn("unsupported", report["codes"])
                 self.assertNotIn(canary.lower(), json.dumps(report).lower())
@@ -541,7 +387,7 @@ class VerifyContracts(unittest.TestCase):
         observer = VERIFY["ClientDiagnostics"]()
         canary = "SYNTHETIC_SECRET_NEVER_OUTPUT"
         text = (
-            "Unsupported field: 'stream_tool_calls'. "
+            "Unsupported field: 'parallel_tool_calls'. "
             '"param": "tools[0].parameters.properties.' + canary + '" '
             '"param": "' + canary + '" '
             '"param": "model-' + canary + '" '
@@ -549,52 +395,13 @@ class VerifyContracts(unittest.TestCase):
         )
         observer.observe("stdout", text.encode())
         report = observer.report()
-        self.assertEqual(report["parameters"], ["stream_tool_calls", "tools"])
+        self.assertEqual(report["parameters"], ["parallel_tool_calls", "tools"])
         self.assertNotIn(canary.lower(), json.dumps(report).lower())
         self.assertEqual(
             VERIFY["safe_diagnostics"]({"parameters": [canary, {}, "model", "model"]})[
                 "parameters"
             ],
             ["model"],
-        )
-
-    def test_staged_settings_are_allowlisted_and_type_sensitive(self):
-        canary = "SYNTHETIC_SECRET_NEVER_OUTPUT"
-        document: dict[str, Any] = {
-            "model": {"bedrock-grok": {"reasoning_summary": "none", "api_key": canary}},
-            "models": {"stream_tool_calls": False, "api_key": canary},
-        }
-        report = VERIFY["failure_report"](
-            VERIFY["VerificationError"]("client-failed", phase="client"),
-            client="grok",
-            model="bedrock-grok",
-            staged_config=document,
-        )
-        self.assertEqual(
-            report["staged_request_settings"],
-            {
-                "reasoning_summary": "none",
-                "model_stream_tool_calls": "unset",
-                "global_stream_tool_calls": False,
-            },
-        )
-        self.assertNotIn(canary.lower(), json.dumps(report).lower())
-        for value in (canary, {}, [], None, 0, 1):
-            document["model"]["bedrock-grok"]["reasoning_summary"] = value
-            document["model"]["bedrock-grok"]["stream_tool_calls"] = value
-            document["models"]["stream_tool_calls"] = value
-            settings = VERIFY["staged_request_settings"](document, "bedrock-grok")
-            self.assertEqual(set(settings.values()), {"other"})
-            self.assertNotIn(canary, json.dumps(settings))
-        for malformed in ({}, [], {"model": []}, {"model": {"bedrock-grok": []}}):
-            self.assertEqual(
-                VERIFY["staged_request_settings"](malformed, "bedrock-grok"), {}
-            )
-        self.assertNotIn(
-            "staged_request_settings",
-            VERIFY["failure_report"](
-                ValueError(canary), client=canary, model=canary, staged_config=document
-            ),
         )
 
     def test_client_failure_preserves_reason_and_exit_code(self):
@@ -616,9 +423,7 @@ class VerifyContracts(unittest.TestCase):
             VERIFY["capture"](
                 ["synthetic-client"], {}, self.fixture.parent, "synthetic-control"
             )
-        report = VERIFY["failure_report"](
-            raised.exception, client="grok", model="bedrock-grok"
-        )
+        report = VERIFY["failure_report"](raised.exception, model="opus")
         self.assertEqual(report["phase"], "client")
         self.assertEqual(report["reason"], "client-failed")
         self.assertEqual(report["returncode"], 2)
@@ -647,87 +452,6 @@ class VerifyContracts(unittest.TestCase):
         self.assertTrue(observer.report()["stdout_received"])
         self.assertTrue(observer.report()["stderr_received"])
 
-    def test_grok_client_path_cleans_credentials_and_keeps_partial_evidence(self):
-        extra_names = (
-            "INPUT_AWS_BEARER_TOKEN_BEDROCK",
-            "OPENAI_API_KEY",
-            "XAI_API_KEY",
-            "GROK_CODE_XAI_API_KEY",
-        )
-        runtime = {
-            "empty_aws_config": "synthetic-config",
-            "empty_aws_credentials": "synthetic-credentials",
-            "grok_binary": "synthetic-client",
-            "grok_policy": "synthetic-policy",
-            "process_control": "synthetic-control",
-        }
-
-        reported = ["bedrock-grok"]
-
-        def captured(command, env, cwd, _control, **kwargs):
-            self.assertEqual(command[command.index("--model") + 1], "bedrock-grok")
-            for name in extra_names:
-                self.assertNotIn(name, env)
-            self.assertEqual(env["TYPESAFE_API_KEY"], "SYNTHETIC_ALLOWED_TYPESAFE")
-            self.assertEqual(cwd.parent, self.fixture.parent)
-            nonce = (cwd / "fixture.txt").read_text()
-            events = self.grok_events(reported[0], reported[0])
-            events[0]["message"]["content"][0]["input"]["file_path"] = "fixture.txt"
-            events[1]["message"]["content"][0]["content"] = nonce
-            events[2]["message"]["content"][0]["text"] = nonce
-            events[-1]["result"] = nonce
-            raw = b"\n".join(json.dumps(event).encode() for event in events)
-            kwargs["diagnostics"].observe("stdout", raw)
-            return raw
-
-        with (
-            mock.patch.object(
-                runpy,
-                "run_path",
-                return_value={"MODELS": {"bedrock-grok": (GROK_PATTERN,)}},
-            ),
-            mock.patch.dict(VERIFY["test_model"].__globals__, capture=captured),
-            mock.patch.dict(
-                os.environ,
-                {
-                    "PATH": "/usr/bin:/bin",
-                    "TMPDIR": str(self.fixture.parent),
-                    "TYPESAFE_API_KEY": "SYNTHETIC_ALLOWED_TYPESAFE",
-                    **dict.fromkeys(extra_names, "SYNTHETIC_EXTRA_CREDENTIAL"),
-                },
-                clear=True,
-            ),
-        ):
-            result = VERIFY["test_model"](
-                "grok", "bedrock-grok", runtime, {"grok_home": str(self.fixture.parent)}
-            )
-            reported[0] = GROK_REPORTED
-            with self.assertRaisesRegex(
-                VERIFY["VerificationError"], "response-model-mismatch"
-            ) as raised:
-                VERIFY["test_model"](
-                    "grok",
-                    "bedrock-grok",
-                    runtime,
-                    {"grok_home": str(self.fixture.parent)},
-                    {"model": {"bedrock-grok": {"model": "global.xai.grok-9-8"}}},
-                )
-            self.assertEqual(
-                VERIFY["failure_report"](raised.exception)["diagnostics"][
-                    "model_identity"
-                ],
-                {
-                    "expected": "bedrock-grok",
-                    "reported": GROK_REPORTED,
-                    "reported_type": "string",
-                },
-            )
-        self.assertTrue(result["tool_round_trip"])
-        self.assertTrue(result["client_model_label_verified"])
-        self.assertFalse(result["response_model_verified"])
-        self.assertFalse(result["wire_model_id_verified"])
-        self.assertEqual(result["model_identity_source"], "catalog-key")
-
     def test_claude_client_path_uses_a_valid_empty_mcp_configuration(self):
         runtime = {
             "empty_aws_config": "synthetic-config",
@@ -736,8 +460,17 @@ class VerifyContracts(unittest.TestCase):
             "process_control": "synthetic-control",
         }
         profile = "global.anthropic.claude-haiku-9-9"
+        credentials = (
+            "AWS_PROFILE",
+            "ANTHROPIC_API_KEY",
+            "AZURE_OPENAI_API_KEY",
+            "INPUT_AWS_BEARER_TOKEN_BEDROCK",
+            "OPENAI_API_KEY",
+        )
 
-        def captured(command, _env, cwd, _control, **kwargs):
+        def captured(command, env, cwd, _control, **kwargs):
+            for name in credentials:
+                self.assertNotIn(name, env)
             self.assertEqual(command[0], "synthetic-claude")
             self.assertEqual(command[command.index("--model") + 1], "haiku")
             self.assertIn("--strict-mcp-config", command)
@@ -770,11 +503,15 @@ class VerifyContracts(unittest.TestCase):
             mock.patch.dict(VERIFY["test_model"].__globals__, capture=captured),
             mock.patch.dict(
                 os.environ,
-                {"PATH": "/usr/bin:/bin", "TMPDIR": str(self.fixture.parent)},
+                {
+                    "PATH": "/usr/bin:/bin",
+                    "TMPDIR": str(self.fixture.parent),
+                    **dict.fromkeys(credentials, "SYNTHETIC_EXTRA_CREDENTIAL"),
+                },
                 clear=True,
             ),
         ):
-            result = VERIFY["test_model"]("claude", "haiku", runtime, {})
+            result = VERIFY["test_model"]("haiku", runtime)
         self.assertTrue(result["tool_round_trip"])
         self.assertTrue(result["response_model_verified"])
         self.assertFalse(result["wire_model_id_verified"])
@@ -782,12 +519,11 @@ class VerifyContracts(unittest.TestCase):
 
     def test_stream_failures_keep_observations_and_client_exit_code(self):
         canary = "SYNTHETIC_SECRET_NEVER_OUTPUT"
-        profile = GROK_REPORTED
+        profile = REPORTED
         runtime = {
             "empty_aws_config": "synthetic-config",
             "empty_aws_credentials": "synthetic-credentials",
-            "grok_binary": "synthetic-client",
-            "grok_policy": "synthetic-policy",
+            "claude_launcher": "synthetic-client",
             "process_control": "synthetic-control",
         }
         # The stdlib fallback's recursion limit is independent of the C decoder.
@@ -828,8 +564,8 @@ class VerifyContracts(unittest.TestCase):
                                 {
                                     "type": "tool_use",
                                     "id": "call",
-                                    "name": "read_file",
-                                    "input": {"path": "\u0000" + canary},
+                                    "name": "Read",
+                                    "input": {"file_path": "\u0000" + canary},
                                 }
                             ],
                         },
@@ -846,11 +582,6 @@ class VerifyContracts(unittest.TestCase):
                 return _raw
 
             with (
-                mock.patch.object(
-                    runpy,
-                    "run_path",
-                    return_value={"MODELS": {"bedrock-grok": (GROK_PATTERN,)}},
-                ),
                 mock.patch.dict(VERIFY["test_model"].__globals__, capture=captured),
                 mock.patch.object(json, "loads", side_effect=decode),
                 mock.patch.dict(
@@ -860,14 +591,13 @@ class VerifyContracts(unittest.TestCase):
                 ),
                 self.assertRaises(VERIFY["VerificationError"]) as raised,
             ):
-                VERIFY["test_model"](
-                    "grok",
-                    "bedrock-grok",
-                    runtime,
-                    {"grok_home": str(self.fixture.parent)},
-                )
+                VERIFY["test_model"]("opus", runtime)
             report = VERIFY["failure_report"](raised.exception)
             self.assertEqual(report["reason"], expected_reason)
+            if expected_reason == "response-model-mismatch":
+                self.assertEqual(
+                    report["diagnostics"]["model_identity"]["expected"], "opus"
+                )
             self.assertEqual(report["phase"], "stream")
             self.assertEqual(report["returncode"], 0)
             self.assertTrue(report["diagnostics"]["stdout_received"])
@@ -877,94 +607,43 @@ class VerifyContracts(unittest.TestCase):
     def test_failed_model_keeps_completed_model_labels(self):
         with tempfile.TemporaryDirectory() as root:
             runtime_path = Path(root) / "runtime.json"
-            stage_path = Path(root) / "manifest.json"
-            runtime = {
-                "grok_key_helper": "synthetic-helper",
-                "claude_launcher": "synthetic-claude",
-                "grok_policy": "synthetic-policy",
-                "shell_policy": {},
-            }
-            stage = {**runtime, "grok_home": root}
-            runtime_path.write_text(json.dumps(runtime))
-            stage_path.write_text(json.dumps(stage))
-            policy = {
-                "MODELS": {"bedrock-grok": (), "bedrock-opus": ()},
-                "check_config": mock.Mock(
-                    return_value={
-                        "model": {"bedrock-opus": {"reasoning_summary": "none"}},
-                        "models": {"stream_tool_calls": False},
-                    }
-                ),
-            }
+            runtime_path.write_text(json.dumps({"claude_launcher": "synthetic-claude"}))
             stderr = io.StringIO()
             cases = mock.Mock(
                 side_effect=[
-                    {
-                        "client": "grok",
-                        "model": "bedrock-grok",
-                        "response_model_verified": True,
-                    },
+                    {"model": "fable", "response_model_verified": True},
                     VERIFY["VerificationError"]("response-model-mismatch"),
                 ]
             )
             with (
-                mock.patch.object(runpy, "run_path", return_value=policy),
                 mock.patch.dict(VERIFY["main"].__globals__, test_model=cases),
                 redirect_stderr(stderr),
             ):
-                status = VERIFY["main"](
-                    [str(runtime_path), str(stage_path), "--client", "grok", "--run"]
-                )
+                status = VERIFY["main"]([str(runtime_path), "--run"])
             self.assertEqual(status, 1)
             self.assertEqual(
-                cases.call_args.args[4], policy["check_config"].return_value
+                cases.call_args.args,
+                ("opus", {"claude_launcher": "synthetic-claude"}),
             )
             report = json.loads(stderr.getvalue())
-            self.assertEqual(report["model"], "bedrock-opus")
-            self.assertEqual(
-                report["completed_models"],
-                [{"client": "grok", "model": "bedrock-grok"}],
-            )
+            self.assertEqual(report["model"], "opus")
+            self.assertEqual(report["completed_models"], [{"model": "fable"}])
             self.assertEqual(report["phase"], "stream")
-            self.assertEqual(
-                report["staged_request_settings"],
-                {
-                    "reasoning_summary": "none",
-                    "model_stream_tool_calls": "unset",
-                    "global_stream_tool_calls": False,
-                },
-            )
 
-    def test_partial_identity_stops_the_batch_with_a_distinct_status(self):
-        for verified, expected_status, expected_exit, expected_calls in (
-            (False, "base-smoke-partial", 2, 1),
-            (True, "base-smoke-passed", 0, 2),
+    def test_summary_lists_every_model_and_the_remaining_manual_gates(self):
+        runtime_path = self.fixture.parent / "runtime.json"
+        runtime_path.write_text("{}")
+        for extra, models in (
+            ([], ["fable", "opus", "sonnet", "haiku"]),
+            (["--model", "sonnet"], ["sonnet"]),
         ):
-            runtime_path = self.fixture.parent / "runtime.json"
-            stage_path = self.fixture.parent / "manifest.json"
-            runtime = {
-                "grok_key_helper": "synthetic-helper",
-                "claude_launcher": "synthetic-claude",
-                "grok_policy": "synthetic-policy",
-                "shell_policy": {},
-            }
-            runtime_path.write_text(json.dumps(runtime))
-            stage_path.write_text(
-                json.dumps({**runtime, "grok_home": str(self.fixture.parent)})
-            )
-            models = ("bedrock-grok", "bedrock-opus")
-            policy = {
-                "MODELS": dict.fromkeys(models),
-                "check_config": mock.Mock(return_value={}),
-            }
             cases = mock.Mock(
                 side_effect=[
                     {
-                        "client": "grok",
                         "model": model,
                         "tool_round_trip": True,
                         "client_model_label_verified": True,
-                        "response_model_verified": verified,
+                        "response_model_verified": True,
                         "wire_model_id_verified": False,
                     }
                     for model in models
@@ -972,19 +651,14 @@ class VerifyContracts(unittest.TestCase):
             )
             output = io.StringIO()
             with (
-                mock.patch.object(runpy, "run_path", return_value=policy),
                 mock.patch.dict(VERIFY["main"].__globals__, test_model=cases),
                 redirect_stdout(output),
             ):
-                status = VERIFY["main"](
-                    [str(runtime_path), str(stage_path), "--client", "grok", "--run"]
-                )
+                status = VERIFY["main"]([str(runtime_path), *extra, "--run"])
             report = json.loads(output.getvalue())
-            self.assertEqual(status, expected_exit)
-            self.assertEqual(report["status"], expected_status)
-            self.assertEqual(cases.call_count, expected_calls)
-            self.assertEqual(len(report["results"]), expected_calls)
-            self.assertIs(report["results"][-1]["response_model_verified"], verified)
+            self.assertEqual(status, 0)
+            self.assertEqual(report["status"], "base-smoke-passed")
+            self.assertEqual([item["model"] for item in report["results"]], models)
             self.assertFalse(report["deployment_ready"])
             self.assertEqual(
                 report["manual_gates_remaining"], list(VERIFY["MANUAL_GATES"])
@@ -998,7 +672,7 @@ class VerifyContracts(unittest.TestCase):
                 self.assertRaises(
                     ValueError,
                     VERIFY["main"],
-                    [str(runtime), str(Path(root) / "stage.json")],
+                    [str(runtime)],
                 )
             process.assert_not_called()
 

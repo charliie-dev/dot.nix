@@ -40,7 +40,7 @@ nix eval --json --impure --expr '
   let f = builtins.getFlake (toString ./.);
       names = map (p: p.name or "") f.homeConfigurations."charles@RDSrv01".config.home.packages;
   in assert !(builtins.elem "doppler-run" names);
-     assert !(builtins.elem "bedrock-api-key" names);
+     assert !(builtins.elem "claude-bedrock" names);
      true' | jq -e . >/dev/null
 
 temporary=$(mktemp -d "${TMPDIR:-/tmp}/bedrock-ci.XXXXXX")

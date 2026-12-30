@@ -15,7 +15,6 @@ let
   # profile → 要注入的 secret 名字。fetch 的 --only-secrets、Codex 的 exclude 與
   # 下面的 assertions 都從這裡取。
   profiles = {
-    azure-grok = [ "AZURE_OPENAI_API_KEY" ];
     azure-codex = [ "AZURE_OPENAI_API_KEY" ];
     azure-pi = [
       "AZURE_OPENAI_API_KEY"
@@ -27,10 +26,9 @@ let
     cloudflare-anmo = [ "CF_TOKEN_ANMO_RO" ];
   }
   // lib.optionalAttrs enableSecrets {
-    bedrock-grok-token = [ "AWS_BEARER_TOKEN_BEDROCK" ];
     bedrock-claude = [ "AWS_BEARER_TOKEN_BEDROCK" ];
   };
-  unixCoreEnvironmentNames = [
+  agentShellEnvironmentNames = [
     "PATH"
     "SHELL"
     "TMPDIR"
@@ -43,10 +41,6 @@ let
     "LOGNAME"
     "USER"
   ];
-  agentShellEnvironmentNames = unixCoreEnvironmentNames;
-  # grok 的 shell tool 額外放行 TYPESAFE_API_KEY(sops 解密、.zshenv 常駐的 key,
-  # 見 modules/secrets/sops.nix)。codex-azure 維持 agentShellEnvironmentNames。
-  grokShellEnvironmentNames = unixCoreEnvironmentNames ++ [ "TYPESAFE_API_KEY" ];
   baseSensitiveNames = [
     "DOPPLER_TOKEN"
     "DOPPLER_PROJECT"
@@ -68,24 +62,12 @@ let
     "CF_ZONE_NAME"
   ];
   sensitiveNames = baseSensitiveNames ++ lib.optional enableSecrets "AWS_BEARER_TOKEN_BEDROCK";
-  grokShellPolicy = {
-    "inherit" = "all";
-    ignore_default_excludes = true;
-    exclude = sensitiveNames;
-    include_only = grokShellEnvironmentNames;
-  };
-  grokPolicySource = pkgs.writeText "bedrock-grok-policy.py" (
-    builtins.readFile ../../conf.d/bedrock-api-key/grok_policy.py
-  );
   bedrockRuntime = import ../../conf.d/bedrock-api-key/runtime.nix {
     inherit
       config
       pkgs
       lib
       dopplerRun
-      sensitiveNames
-      grokShellPolicy
-      grokPolicySource
       ;
   };
   dopplerRun = pkgs.writeShellApplication {
@@ -98,7 +80,6 @@ let
         import json
         import os
         import re
-        import runpy
         import subprocess
         import sys
         from urllib.parse import urlsplit
@@ -110,11 +91,7 @@ let
         HOME = ${builtins.toJSON config.home.homeDirectory}
         TOKEN_PATH = ${builtins.toJSON dopplerTokenPath}
         RUN_CONFIG_DIR = ${builtins.toJSON dopplerRunConfigDir}
-        GROK_CONFIG = ${builtins.toJSON "${config.xdg.configHome}/grok/config.toml"}
-        GROK_HOME = ${builtins.toJSON "${config.xdg.configHome}/grok"}
         CODEX_HOME = ${builtins.toJSON "${config.xdg.configHome}/codex"}
-        GROK_POLICY = runpy.run_path(${builtins.toJSON (toString grokPolicySource)})
-        GROK_SHELL_POLICY = json.loads(${builtins.toJSON (builtins.toJSON grokShellPolicy)})
         SENSITIVE = set(${builtins.toJSON sensitiveNames})
         PROFILES = json.loads(${builtins.toJSON (builtins.toJSON profiles)})
         CF = {
@@ -170,14 +147,6 @@ let
                 fail("isolated config file cannot be reset")
             finally:
                 os.close(fd)
-
-        def validate_grok_policy():
-            # read_config 自己做 O_NOFOLLOW + fstat 的型別與 owner 檢查。
-            try:
-                document, _ = GROK_POLICY["read_config"](GROK_CONFIG)
-                GROK_POLICY["validate_shell_policy"](document, GROK_SHELL_POLICY)
-            except ValueError:
-                fail("Grok shell environment policy has drifted")
 
         def clean_environment(source):
             # 前綴清除:doppler 有 40 幾個可經 DOPPLER_* 覆寫的全域選項,逐一列舉
@@ -262,10 +231,6 @@ let
             if secrets.get("DOPPLER_PROJECT") != PROJECT or secrets.get("DOPPLER_CONFIG") != CONFIG:
                 fail("Doppler source metadata does not match the pinned project and config")
             final = clean_environment(os.environ)
-            if profile == "azure-grok":
-                final.pop("GROK_CONFIG", None)
-                final.pop("GROK_CONFIG_PATH", None)
-                final["GROK_HOME"] = GROK_HOME
             if profile == "azure-codex":
                 final["CODEX_HOME"] = CODEX_HOME
             final["DOPPLER_CONFIG_DIR"] = RUN_CONFIG_DIR
@@ -295,8 +260,6 @@ let
             if len(sys.argv) < 4 or sys.argv[2] != "--" or sys.argv[1] not in PROFILES:
                 fail("usage: doppler-run <fixed-profile> -- <command> [args...]")
             profile, command = sys.argv[1], sys.argv[3:]
-            if profile == "azure-grok":
-                validate_grok_policy()
             token = read_token()
             ensure_run_config_dir()
             launch(profile, command, fetch(profile, token))
@@ -345,8 +308,8 @@ lib.mkMerge [
     # 這些清單的關係在 eval 時檢查;homeConfigurations 的 activationPackage 會失敗。
     assertions = [
       {
-        assertion = lib.intersectLists sensitiveNames grokShellEnvironmentNames == [ ];
-        message = "doppler-run: Grok include_only must not pass a sensitive name";
+        assertion = lib.intersectLists sensitiveNames agentShellEnvironmentNames == [ ];
+        message = "doppler-run: Codex include_only must not pass a sensitive name";
       }
       {
         assertion = lib.all (name: lib.elem name sensitiveNames) (
@@ -357,9 +320,9 @@ lib.mkMerge [
       {
         assertion = lib.all (names: lib.unique names == names) [
           sensitiveNames
-          grokShellEnvironmentNames
+          agentShellEnvironmentNames
         ];
-        message = "doppler-run: Grok shell policy lists must not repeat a name";
+        message = "doppler-run: the sensitive and agent environment lists must not repeat a name";
       }
     ];
     home.activation.dopplerLegacyCleanup = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
@@ -382,7 +345,6 @@ lib.mkMerge [
     home.packages = [
       pkgs.doppler
       dopplerRun
-      (wrapper "grok-azure" "azure-grok" "grok" "")
       (wrapper "pi-azure" "azure-pi" "pi" "")
       (wrapper "claude-oauth" "claude-oauth" "claude" "")
       codexAzure
