@@ -19,21 +19,9 @@ let
   );
   emptyConfig = pkgs.writeText "bedrock-empty-aws-config" "";
   emptyCredentials = pkgs.writeText "bedrock-empty-aws-credentials" "";
-  # Single source for the Claude overlay: claude.py reads region, pins and the
+  # Single source for the Claude overlay: claude.py reads region and the
   # whole env from runtime.json instead of keeping its own copy.
   region = "ap-northeast-1";
-  modelPins = {
-    FABLE = "global.anthropic.claude-fable-5-2";
-    OPUS = "global.anthropic.claude-opus-5-5";
-    SONNET = "global.anthropic.claude-sonnet-5-5";
-    HAIKU = "global.anthropic.claude-haiku-5-5";
-  };
-  modelNames = {
-    FABLE = "Bedrock Claude Fable 5.2";
-    OPUS = "Bedrock Claude Opus 5.5";
-    SONNET = "Bedrock Claude Sonnet 5.5";
-    HAIKU = "Bedrock Claude Haiku 5.5";
-  };
   # --settings outranks user, project and local settings, so an empty value here
   # neutralises the same key from any of them (managed settings still win; claude.py
   # stops when a managed source sets env, a URL, a proxy or an auth helper). Checked
@@ -67,6 +55,15 @@ let
     "ANTHROPIC_AUTH_TOKEN"
     "ANTHROPIC_AWS_API_KEY"
     "ANTHROPIC_CUSTOM_HEADERS"
+    # Empty so the client uses its own default model per alias instead of a pin from a
+    # user's settings env; which versions may run is decided in IAM.
+    "ANTHROPIC_DEFAULT_FABLE_MODEL"
+    "ANTHROPIC_DEFAULT_OPUS_MODEL"
+    "ANTHROPIC_DEFAULT_SONNET_MODEL"
+    "ANTHROPIC_DEFAULT_FABLE_MODEL_NAME"
+    "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME"
+    "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME"
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME"
     "CLAUDE_CODE_OAUTH_TOKEN"
     "GOOGLE_APPLICATION_CREDENTIALS"
   ];
@@ -82,9 +79,12 @@ let
     AWS_CONFIG_FILE = toString emptyConfig;
     AWS_SHARED_CREDENTIALS_FILE = toString emptyCredentials;
     AWS_EC2_METADATA_DISABLED = "true";
+    ANTHROPIC_BEDROCK_REGION_PREFIX = "global";
+    # The only pinned version: without it background requests such as session titles go to
+    # the session's main model, and the client's own Haiku default on Bedrock is older.
+    # Needs Claude Code 2.1.293 or later.
+    ANTHROPIC_DEFAULT_HAIKU_MODEL = "global.anthropic.claude-haiku-5-5";
   }
-  // lib.mapAttrs' (name: lib.nameValuePair "ANTHROPIC_DEFAULT_${name}_MODEL") modelPins
-  // lib.mapAttrs' (name: lib.nameValuePair "ANTHROPIC_DEFAULT_${name}_MODEL_NAME") modelNames
   // lib.genAttrs neutralisedEnv (_: "");
   claudeSettings = {
     model = "opus";
@@ -104,6 +104,21 @@ let
       "ANTHROPIC_BASE_URL"
       "ANTHROPIC_BEDROCK_BASE_URL"
     ]) "bedrock overlay: endpoint and profile keys must be neutralised with empty values"
+    && lib.assertMsg (lib.all (name: claudeEnv."ANTHROPIC_DEFAULT_${name}" or null == "") [
+      "FABLE_MODEL"
+      "OPUS_MODEL"
+      "SONNET_MODEL"
+      "FABLE_MODEL_NAME"
+      "OPUS_MODEL_NAME"
+      "SONNET_MODEL_NAME"
+      "HAIKU_MODEL_NAME"
+    ]) "bedrock overlay: model pins must be neutralised with empty values"
+    && lib.assertMsg (lib.hasPrefix "global.anthropic.claude-haiku-" (
+      claudeEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL or ""
+    )) "bedrock overlay: background work needs a global Haiku model"
+    && lib.assertMsg (
+      claudeEnv.ANTHROPIC_BEDROCK_REGION_PREFIX or null == "global"
+    ) "bedrock overlay: the client must prefer global inference profiles"
     && lib.assertMsg (lib.all (name: claudeSettings.${name} or null == "") [
       "apiKeyHelper"
       "awsAuthRefresh"
@@ -130,7 +145,6 @@ let
     claude_binary = "claude";
     claude_overlay = toString claudeOverlay;
     claude_env = claudeEnv;
-    model_pins = modelPins;
     empty_aws_config = toString emptyConfig;
     empty_aws_credentials = toString emptyCredentials;
     false_binary = "/usr/bin/false";

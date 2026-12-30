@@ -1,6 +1,7 @@
 """Non-secret Grok configuration checks shared by launch and staging."""
 
 import os
+import re
 import stat
 import tomllib
 from pathlib import Path
@@ -11,28 +12,18 @@ PROVIDER = "bedrock-doppler"
 DISABLED_PROVIDER = "bedrock-disabled"
 REGION = "ap-northeast-1"
 RUNTIME_URL = f"https://bedrock-runtime.{REGION}.amazonaws.com"
+CLAUDE_ID = r"global\.anthropic\.claude-{}-[0-9][a-z0-9.-]*(?::[0-9]+)?"
+# Versions are not written here; which ones may run is decided in IAM.
 MODELS = {
-    "bedrock-grok": ("global.xai.grok-4.6", "responses", "/openai/v1"),
-    "bedrock-fable-5.1": (
-        "global.anthropic.claude-fable-5-1",
-        "messages",
-        "/anthropic/v1",
+    "bedrock-grok": (
+        r"global\.xai\.grok-[0-9][a-z0-9.-]*(?::[0-9]+)?",
+        "responses",
+        "/openai/v1",
     ),
-    "bedrock-opus-5.5": (
-        "global.anthropic.claude-opus-5-5",
-        "messages",
-        "/anthropic/v1",
-    ),
-    "bedrock-sonnet-5": (
-        "global.anthropic.claude-sonnet-5",
-        "messages",
-        "/anthropic/v1",
-    ),
-    "bedrock-haiku-5.5": (
-        "global.anthropic.claude-haiku-5-5",
-        "messages",
-        "/anthropic/v1",
-    ),
+    **{
+        f"bedrock-{family}": (CLAUDE_ID.format(family), "messages", "/anthropic/v1")
+        for family in ("fable", "opus", "sonnet", "haiku")
+    },
 }
 GLOBAL_MODEL_DEFAULTS = (
     "temperature",
@@ -93,12 +84,17 @@ def validate_models(
     models = document.get("model")
     if not isinstance(models, dict):
         raise PolicyError("bedrock-models-missing")
-    for alias, (model_id, backend, suffix) in MODELS.items():
+    for alias, (pattern, backend, suffix) in MODELS.items():
         model = models.get(alias)
         if not isinstance(model, dict):
             raise PolicyError("bedrock-models-missing")
-        actual = (model.get("model"), model.get("api_backend"), model.get("base_url"))
-        if actual != (model_id, backend, RUNTIME_URL + suffix):
+        model_id = model.get("model")
+        if (
+            not isinstance(model_id, str)
+            or re.fullmatch(pattern, model_id) is None
+            or (model.get("api_backend"), model.get("base_url"))
+            != (backend, RUNTIME_URL + suffix)
+        ):
             raise PolicyError("bedrock-model-routing-drift")
         if model.get("auth_provider") not in providers:
             raise PolicyError("bedrock-provider-drift")

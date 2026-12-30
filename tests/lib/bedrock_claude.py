@@ -22,12 +22,6 @@ SOURCE = Path(__file__).resolve().parents[2] / "conf.d/bedrock-api-key/claude.py
 PYTHON = str(Path(sys.executable).resolve())
 FAKE_KEY = "synthetic-bedrock-key-never-a-real-secret"
 CANARY = "synthetic-secret-must-not-appear-in-errors"
-PINS = {
-    "FABLE": "global.anthropic.claude-fable-5-2",
-    "OPUS": "global.anthropic.claude-opus-5-5",
-    "SONNET": "global.anthropic.claude-sonnet-5-5",
-    "HAIKU": "global.anthropic.claude-haiku-5-5",
-}
 
 
 def load_module(name: str = "bedrock_claude_launcher") -> Any:
@@ -100,9 +94,11 @@ class Fixture(unittest.TestCase):
                 "AWS_CONFIG_FILE": str(self.store / "aws-config"),
                 "AWS_PROFILE": "",
                 "ANTHROPIC_API_KEY": "",
-                **{f"ANTHROPIC_DEFAULT_{k}_MODEL": v for k, v in PINS.items()},
+                **{
+                    f"ANTHROPIC_DEFAULT_{k}_MODEL": ""
+                    for k in ("FABLE", "OPUS", "SONNET", "HAIKU")
+                },
             },
-            "model_pins": PINS,
         }
         Path(self.runtime["process_control"]).write_bytes(
             (SOURCE.parent / "process_control.py").read_bytes()
@@ -193,15 +189,12 @@ class Runtime(Fixture):
         write_json(self.runtime_path, self.runtime)
         loaded = L.load_runtime(str(self.runtime_path))
         self.assertEqual(loaded["claude_binary"], "claude")
-        self.assertEqual(loaded["model_pins"], PINS)
 
     def test_runtime_rejects_missing_or_drifted_fields(self):
         cases = [
             {"claude_env": None},
             {"claude_env": {"AWS_REGION": "ap-northeast-1", L.KEY_NAME: ""}},
             {"claude_env": {"CLAUDE_CODE_USE_BEDROCK": "1"}},
-            {"model_pins": {k: v for k, v in PINS.items() if k != "HAIKU"}},
-            {"model_pins": PINS | {"HAIKU_45": "legacy"}},
             {"process_control": "relative.py"},
             {"claude_overlay": None},
         ]
@@ -212,7 +205,7 @@ class Runtime(Fixture):
         self.reject("runtime", L.load_runtime, str(self.root / "absent.json"))
 
     def test_runtime_errors_reach_main_without_bootstrap(self):
-        write_json(self.runtime_path, self.runtime | {"model_pins": {}})
+        write_json(self.runtime_path, self.runtime | {"claude_env": {}})
         status, stdout, stderr, execute = self.run_main()
         self.assertEqual((status, stdout), (1, ""))
         self.assertIn("runtime", stderr)
@@ -344,30 +337,54 @@ class EnvironmentAndArguments(Fixture):
 
     def test_config_flags_stop_in_both_forms_but_not_after_delimiter(self):
         for flag in L.CONFIG_FLAGS:
-            self.reject("arguments", L.validate_arguments, [flag, CANARY], PINS)
-            self.reject("arguments", L.validate_arguments, [flag + "=" + CANARY], PINS)
+            self.reject("arguments", L.validate_arguments, [flag, CANARY])
+            self.reject("arguments", L.validate_arguments, [flag + "=" + CANARY])
         self.assertEqual(
-            L.validate_arguments(["--", "--settings=" + CANARY], PINS),
+            L.validate_arguments(["--", "--settings=" + CANARY]),
             ("opus", ["sonnet"]),
         )
 
-    def test_model_aliases_pins_and_fallback(self):
-        self.assertEqual(L.validate_arguments([], PINS), ("opus", ["sonnet"]))
-        for model in ("fable", "fable[1m]", "opus[1m]", "haiku", PINS["HAIKU"]):
+    def test_model_aliases_ids_and_fallback(self):
+        self.assertEqual(L.validate_arguments([]), ("opus", ["sonnet"]))
+        for model in (
+            "fable",
+            "fable[1m]",
+            "opus",
+            "opus[1m]",
+            "sonnet",
+            "haiku",
+            "global.anthropic.claude-haiku-9-9",
+            "global.anthropic.claude-fable-9-9",
+            "global.anthropic.claude-haiku-9-9-20990101-v1:0",
+        ):
             self.assertEqual(
-                L.validate_arguments(
-                    ["--model", model, "--fallback-model=sonnet"], PINS
-                ),
+                L.validate_arguments(["--model", model, "--fallback-model=sonnet"]),
                 (model, ["sonnet"]),
             )
+        sonnet = "global.anthropic.claude-sonnet-9-9"
+        self.assertEqual(
+            L.validate_arguments(["--fallback-model", sonnet]), ("opus", [sonnet])
+        )
         for args in (
             ["--model"],
             ["--model=" + CANARY],
             ["--model=haiku", "--model=sonnet"],
             ["--fallback-model=haiku"],
-            ["--model", "global.anthropic.claude-haiku-4-5-20251001-v1:0"],
+            ["--fallback-model=global.anthropic.claude-opus-9-9"],
+            ["--fallback-model=global.anthropic.claude-sonnet-9-9,haiku"],
+            ["--model=global.anthropic.claude-gemini-9-9"],
+            ["--model=us.anthropic.claude-opus-9-9"],
+            ["--model=anthropic.claude-opus-9-9"],
+            ["--model=global.anthropic.claude-opus-9-9 "],
+            ["--model=global.anthropic.claude-opus-9 9"],
+            ["--model=global.anthropic.claude-opus-9-9/x"],
+            ["--model=global.anthropic.claude-opus-9-9\n"],
+            ["--model=global.anthropic.claude-opus-"],
+            ["--model=global.anthropic.claude-opus-9-9:x"],
+            ["--model=global.anthropic.claude-opus-9-9,haiku"],
+            ["--model=arn:aws:bedrock:::global.anthropic.claude-opus-9-9"],
         ):
-            self.reject("arguments", L.validate_arguments, args, PINS)
+            self.reject("arguments", L.validate_arguments, args)
 
     def test_invalid_arguments_stop_before_settings_or_bootstrap(self):
         with mock.patch.object(L, "check_managed", side_effect=AssertionError):
@@ -538,7 +555,7 @@ class BootstrapAndLaunch(Fixture):
         status, stdout, stderr, execute = self.run_main(["--bedrock-preflight"])
         self.assertEqual((status, stderr), (0, ""))
         report = json.loads(stdout)
-        self.assertEqual(report["model_pins"], PINS)
+        self.assertNotIn("model_pins", report)
         self.assertEqual(report["region"], "ap-northeast-1")
         self.assertFalse(self.runner_log.exists())
         execute.assert_not_called()
