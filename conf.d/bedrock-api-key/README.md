@@ -84,8 +84,8 @@ CI 使用明確的 Mac／Linux fixtures，檢查兩個 Bats suites 的執行數�
 
 以下各段在同一個使用者 shell 執行。Build、staging 與 Claude preflight 可在 IAM
 更新前完成；它們檢查本機程式與設定。進入秘密操作、真實模型驗收或正式切換前，
-須完成 AWS 文件中的 IAM 部署與權限核對，並確認寫入者與 runtime 的 Doppler
-讀取身分屬於同一 workplace／project／config。
+須確認 AWS 專案的 Terraform 已套用且 `terraform plan` 沒有變更，並確認寫入者與
+runtime 的 Doppler 讀取身分屬於同一 workplace／project／config。
 
 ```sh
 umask 077
@@ -128,7 +128,7 @@ Client 及其升級來源仍須可信任；新版的原生認證與子程序環�
 overlay 與 `runtime.json`，`claude.py` 從 `runtime.json` 讀取，不另存一份。
 共用 Sonnet pin 為 `global.anthropic.claude-sonnet-5-5`；官方要求 Claude Code
 2.1.284 以上才能使用 Sonnet 5.5，此為相容性資訊，launcher 不強制版本下限。
-Grok 的 `bedrock-sonnet-5` 維持 Sonnet 5，IAM 模板同時保留兩個 Sonnet 版本。
+Grok 的 `bedrock-sonnet-5` 維持 Sonnet 5，IAM policy 同時保留兩個 Sonnet 版本。
 Claude Haiku pin 與 Grok `bedrock-haiku-5.5` 共用 `global.anthropic.claude-haiku-5-5`；
 Claude 顯示名稱為 `Bedrock Claude Haiku 5.5`。官方要求 Claude Code 2.1.293 以上，
 版本下限仍僅作相容性資訊。Opus 預設、Sonnet fallback 與所有既有 effort 選值不變。
