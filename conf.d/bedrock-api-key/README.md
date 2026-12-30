@@ -59,8 +59,8 @@ Managed settings 會蓋過 overlay，launcher 因此只讀固定的 managed 位�
 設定，雙重檢查關不掉這段時間差，且一般的 `.claude.json` 改寫會使它拒絕啟動），
 也不再稽核 runtime 路徑是否位於 `/nix/store`（實際 client 由 Homebrew Caskroom 解析）。
 
-AWS user／policy／boundary 由 Terraform 管理，步驟位於
-`/Users/charles/Work/nics-dp/aws/README.md`。套用前仍須審查 `terraform plan`；
+AWS user／policy／boundary 由 AWS 專案的 Terraform 管理，步驟寫在該專案的 README。
+套用前仍須審查 `terraform plan`；
 離線契約測試不能替代 AWS 端驗證。
 
 ## 公開程式檢查
