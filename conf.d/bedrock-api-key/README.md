@@ -112,7 +112,8 @@ stage=$(mktemp -d "${TMPDIR:-/tmp}/bedrock-stage.XXXXXX")
 缺少任一個（包括仍用帶版本的舊名稱）就會停止，不會代為新增：`bedrock-grok-config` 回報
 `configuration-operation-failed`，`grok-bedrock` 回報 `grok-configuration-preflight-failed`。各 alias 的 model ID
 須完整符合其系列的 `global.*` 形式（版本不寫死，准入版本由 AWS IAM 決定），
-並使用 Tokyo endpoint 與對應 backend；既有 alias 的自訂欄位保留，routing／認證衝突
+並使用 Tokyo endpoint 與對應 backend；四個 Claude alias 還要在 `extra_headers` 設定
+`anthropic-version = "2023-06-01"`；既有 alias 的自訂欄位保留，routing／認證衝突
 仍會停止。
 `stage` 與 `publish` 會把 `model.bedrock-grok.reasoning_summary` 設為 `"none"`，
 讓 Grok 省略 Bedrock 拒絕的 `reasoning.summary` 請求欄位。受控 Grok launcher 與
