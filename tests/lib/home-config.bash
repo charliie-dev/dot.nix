@@ -23,6 +23,7 @@ require_home_config() {
 
 build_home_package() {
 	local name="$1"
-	nix build --no-link --print-out-paths --impure --expr \
+	# --quiet: "will be built" lines on stderr would end up in the $output of a surrounding `run`.
+	nix build --quiet --no-link --print-out-paths --impure --expr \
 		"let f = builtins.getFlake \"git+file://$REPO\"; ps = f.homeConfigurations.\"$(home_config_name)\".config.home.packages; in builtins.head (builtins.filter (p: (p.name or \"\") == \"$name\") ps)"
 }
