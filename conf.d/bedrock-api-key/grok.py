@@ -97,9 +97,7 @@ def model_arguments(arguments: list[str], allowed: set[str]) -> list[str]:
         selected = value if value is not None else selected
         index += consumed
     return (
-        arguments
-        if selected is not None
-        else ["--model", "bedrock-opus-5.5", *arguments]
+        arguments if selected is not None else ["--model", "bedrock-opus", *arguments]
     )
 
 

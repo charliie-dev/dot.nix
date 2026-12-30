@@ -13,11 +13,12 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+# Versions are not written here; which ones may run is decided in IAM, so an
+# identity is a family pattern unless the staged Grok config names a concrete ID.
+VERSION = r"[0-9][a-z0-9.-]*(?::[0-9]+)?"
 CLAUDE_MODELS = {
-    "fable": "global.anthropic.claude-fable-5-2",
-    "opus": "global.anthropic.claude-opus-5-5",
-    "sonnet": "global.anthropic.claude-sonnet-5-5",
-    "haiku": "global.anthropic.claude-haiku-5-5",
+    family: rf"global\.anthropic\.claude-{family}-{VERSION}"
+    for family in ("fable", "opus", "sonnet", "haiku")
 }
 MANUAL_GATES = (
     "native_discovery_and_counting",
@@ -32,26 +33,15 @@ MANUAL_GATES = (
 
 GROK_MODELS = {
     "bedrock-grok",
-    "bedrock-fable-5.1",
-    "bedrock-opus-5.5",
-    "bedrock-sonnet-5",
-    "bedrock-haiku-5.5",
+    "bedrock-fable",
+    "bedrock-opus",
+    "bedrock-sonnet",
+    "bedrock-haiku",
 }
-KNOWN_MODEL_LABELS = (
-    GROK_MODELS
-    | set(CLAUDE_MODELS)
-    | {"grok", "unknown"}
-    | {
-        profile.removeprefix(prefix)
-        for profile in {
-            *CLAUDE_MODELS.values(),
-            "global.xai.grok-4.6",
-            "global.anthropic.claude-fable-5-1",
-            "global.anthropic.claude-sonnet-5",
-            "global.anthropic.claude-haiku-4-5-20251001-v1:0",
-        }
-        for prefix in ("", "global.", "global.anthropic.", "global.xai.")
-    }
+KNOWN_MODEL_LABELS = GROK_MODELS | set(CLAUDE_MODELS) | {"grok", "unknown"}
+LABEL_ID = re.compile(
+    rf"(?:(?:global\.)?anthropic\.)?claude-(?:{'|'.join(CLAUDE_MODELS)})-{VERSION}"
+    rf"|(?:(?:global\.)?xai\.)?grok-{VERSION}"
 )
 SAFE_REASONS = {
     "runtime-required",
@@ -264,7 +254,9 @@ def safe_model_label(value: Any) -> str:
     if value in KNOWN_MODEL_LABELS:
         return value
     normalized = value.removesuffix("[1m]")
-    return normalized if normalized in KNOWN_MODEL_LABELS else "unrecognized"
+    if normalized in KNOWN_MODEL_LABELS or LABEL_ID.fullmatch(normalized):
+        return value if value in KNOWN_MODEL_LABELS else normalized
+    return "unrecognized"
 
 
 def model_identity(expected: str, reported: Any) -> dict[str, str]:
@@ -473,21 +465,27 @@ def tool_matches(block: dict[str, Any], fixture: Path, tool: str) -> bool:
     return True
 
 
+def identity_matches(reported: Any, expected: str) -> bool:
+    if not isinstance(reported, str):
+        return False
+    name = reported.removesuffix("[1m]")
+    return any(
+        re.fullmatch(expected, prefix + name)
+        for prefix in ("", "global.", "global.anthropic.", "global.xai.")
+    )
+
+
 def inspect_stream(
     raw: bytes,
     fixture: Path,
     nonce: str,
     tool: str,
-    profile: str,
+    expected: str,
     *,
     client_alias: str | None = None,
+    label: str = "unknown",
 ) -> dict[str, Any]:
-    qualified = profile.removeprefix("global.")
-    identities = {
-        profile,
-        qualified,
-        qualified.removeprefix("anthropic.").removeprefix("xai."),
-    }
+    """`expected` is a regular expression for the full global.* model ID."""
     calls: set[str] = set()
     completed: set[str] = set()
     final_seen = False
@@ -509,10 +507,7 @@ def inspect_stream(
             if not isinstance(message, dict):
                 raise VerificationError("invalid-stream")
             reported = message.get("model")
-            matches_id = (
-                isinstance(reported, str)
-                and reported.removesuffix("[1m]") in identities
-            )
+            matches_id = identity_matches(reported, expected)
             matches_alias = (
                 isinstance(client_alias, str)
                 and client_alias in GROK_MODELS
@@ -522,7 +517,7 @@ def inspect_stream(
             if not matches_id and not matches_alias:
                 raise VerificationError(
                     "response-model-mismatch",
-                    diagnostics={"model_identity": model_identity(profile, reported)},
+                    diagnostics={"model_identity": model_identity(label, reported)},
                 )
             model_id_seen = model_id_seen or matches_id
             catalog_key_seen = catalog_key_seen or (matches_alias and not matches_id)
@@ -662,7 +657,11 @@ def capture(
 
 
 def test_model(
-    client: str, model: str, runtime: dict[str, Any], stage: dict[str, Any]
+    client: str,
+    model: str,
+    runtime: dict[str, Any],
+    stage: dict[str, Any],
+    staged_config: Any = None,
 ) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(
         prefix="bedrock-verify-", dir=os.environ.get("TMPDIR", "/tmp")
@@ -730,11 +729,16 @@ def test_model(
                 "-p",
                 prompt,
             ]
-        expected = (
-            runpy.run_path(runtime["grok_policy"])["MODELS"][model][0]
-            if client == "grok"
-            else CLAUDE_MODELS[model]
-        )
+        if client == "grok":
+            configured = ((staged_config or {}).get("model") or {}).get(model, {})
+            concrete = configured.get("model") if isinstance(configured, dict) else None
+            expected = (
+                re.escape(concrete)
+                if isinstance(concrete, str)
+                else runpy.run_path(runtime["grok_policy"])["MODELS"][model][0]
+            )
+        else:
+            expected = CLAUDE_MODELS[model]
         diagnostics = ClientDiagnostics()
         raw = capture(
             command, env, root, runtime["process_control"], diagnostics=diagnostics
@@ -747,6 +751,7 @@ def test_model(
                 "read_file" if client == "grok" else "Read",
                 expected,
                 client_alias=model if client == "grok" else None,
+                label=model,
             )
         except (UnicodeError, json.JSONDecodeError, RecursionError):
             raise VerificationError(
@@ -808,7 +813,7 @@ def main(arguments: list[str]) -> int:
     results: list[dict[str, Any]] = []
     for client, model in selected_cases(options.client, options.model, policy):
         try:
-            results.append(test_model(client, model, runtime, stage))
+            results.append(test_model(client, model, runtime, stage, staged_config))
         except (
             OSError,
             ValueError,

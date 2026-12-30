@@ -22,6 +22,13 @@ POLICY = runpy.run_path(str(SCRIPTS / "grok_policy.py"))
 GROK = runpy.run_path(str(SCRIPTS / "grok.py"))
 CONFIG = runpy.run_path(str(SCRIPTS / "grok_config.py"))
 FAKE_KEY = "SYNTHETIC_BEDROCK_KEY+/="
+MODEL_IDS = {
+    "bedrock-grok": "global.xai.grok-9-9",
+    "bedrock-fable": "global.anthropic.claude-fable-9-9",
+    "bedrock-opus": "global.anthropic.claude-opus-9-9",
+    "bedrock-sonnet": "global.anthropic.claude-sonnet-9-9",
+    "bedrock-haiku": "global.anthropic.claude-haiku-9-9",
+}
 SHELL_POLICY = {
     "inherit": "all",
     "ignore_default_excludes": True,
@@ -64,9 +71,9 @@ class GrokContracts(unittest.TestCase):
 
     def model_document(self) -> dict[str, Any]:
         models: dict[str, Any] = {}
-        for alias, (model_id, backend, suffix) in POLICY["MODELS"].items():
+        for alias, (_pattern, backend, suffix) in POLICY["MODELS"].items():
             models[alias] = {
-                "model": model_id,
+                "model": MODEL_IDS[alias],
                 "base_url": POLICY["RUNTIME_URL"] + suffix,
                 "api_backend": backend,
                 "auth_provider": "bedrock",
@@ -190,21 +197,20 @@ class GrokContracts(unittest.TestCase):
         allowed = set(POLICY["MODELS"])
         for args in (
             ["-m", "bedrock-grok"],
-            ["--model=bedrock-sonnet-5"],
-            ["--model", "bedrock-haiku-5.5"],
-            ["--model=bedrock-haiku-5.5"],
+            ["--model=bedrock-sonnet"],
+            ["--model", "bedrock-haiku"],
+            ["--model=bedrock-haiku"],
             ["-mbedrock-grok"],
         ):
             self.assertEqual(GROK["model_arguments"](list(args), allowed), args)
         self.assertEqual(
             GROK["model_arguments"](["--", "--model=other"], allowed),
-            ["--model", "bedrock-opus-5.5", "--", "--model=other"],
+            ["--model", "bedrock-opus", "--", "--model=other"],
         )
         invalid = (
             ["-m"],
             ["-m", "azure"],
-            ["--model", "global.anthropic.claude-haiku-5-5"],
-            ["--model", "global.anthropic.claude-haiku-4-5-20251001-v1:0"],
+            ["--model", "global.anthropic.claude-haiku-9-9"],
             ["--config=x"],
             ["-m", "bedrock-grok", "-m", "bedrock-grok"],
         )
@@ -306,9 +312,8 @@ class GrokContracts(unittest.TestCase):
                 ValueError, POLICY["validate_models"], document, ("bedrock",)
             )
 
-    def test_legacy_catalog_stages_and_publishes_only_missing_haiku(self):
-        alias = "bedrock-haiku-5.5"
-        self.document["model"].pop(alias)
+    def test_catalog_stages_and_publishes_without_adding_models(self):
+        alias = "bedrock-haiku"
         self.document["model"]["unrelated"] = {"model": "synthetic-other"}
         self.document["models"] = {"default_reasoning_effort": "low"}
         self.save(self.document)
@@ -316,26 +321,14 @@ class GrokContracts(unittest.TestCase):
             stream.write("\n# synthetic preserved comment\n")
         original = self.path.read_bytes()
         review = CONFIG["main"]([str(self.runtime_path), "check"])
-        self.assertEqual(review["models_to_add"], [alias])
-        self.assertEqual(set(review["providers"]), set(POLICY["MODELS"]) - {alias})
-        self.assertRaises(
-            ValueError, POLICY["validate_models"], self.document, ("bedrock",)
-        )
+        self.assertNotIn("models_to_add", review)
+        self.assertEqual(set(review["providers"]), set(POLICY["MODELS"]))
         stage_root = self.root / "legacy-stage"
         stage_root.mkdir(mode=0o700)
         CONFIG["stage"](self.runtime, stage_root)
         self.assertEqual(self.path.read_bytes(), original)
         staged, _ = POLICY["read_config"](stage_root / "grok/config.toml")
-        expected = {
-            "model": "global.anthropic.claude-haiku-5-5",
-            "api_backend": "messages",
-            "base_url": "https://bedrock-runtime.ap-northeast-1.amazonaws.com/anthropic/v1",
-            "auth_provider": "bedrock-doppler",
-            "extra_headers": {"anthropic-version": "2023-06-01"},
-            "context_window": 1000000,
-            "max_completion_tokens": 8192,
-        }
-        self.assertEqual(staged["model"][alias], expected)
+        self.assertEqual(staged["model"][alias]["model"], MODEL_IDS[alias])
         self.assertEqual(staged["models"], self.document["models"])
         self.assertEqual(set(staged["model"]), set(POLICY["MODELS"]))
         manifest = json.loads((stage_root / "manifest.json").read_text())
@@ -349,11 +342,9 @@ class GrokContracts(unittest.TestCase):
             False,
         )
         result = CONFIG["migrate"](self.runtime, review["sha256"], False)
-        self.assertNotIn(alias, result["previous_providers"])
+        self.assertIn(alias, result["previous_providers"])
         published, raw = POLICY["read_config"](self.path)
-        self.assertEqual(published["model"][alias], expected)
         expected_document = copy.deepcopy(self.document)
-        expected_document["model"][alias] = expected
         for name in POLICY["MODELS"]:
             expected_document["model"][name]["auth_provider"] = "bedrock-doppler"
         expected_document["model"]["bedrock-grok"]["reasoning_summary"] = "none"
@@ -371,32 +362,74 @@ class GrokContracts(unittest.TestCase):
         with mock.patch.object(os, "execvpe") as execute:
             GROK["launch"](self.runtime, ["--model", alias])
         self.assertEqual(execute.call_args.args[1], ["grok", "--model", alias])
-        self.assertEqual(
-            CONFIG["main"]([str(self.runtime_path), "check"])["models_to_add"], []
-        )
         CONFIG["migrate"](self.runtime, CONFIG["fingerprint"](raw), False)
         self.assertEqual(self.path.read_bytes(), raw)
 
-    def test_missing_haiku_is_migration_only_not_runtime_compatible(self):
-        active = CONFIG["updated_document"](
-            self.runtime, self.path.read_bytes(), POLICY, disable=False
-        )
-        del active["model"]["bedrock-haiku-5.5"]
-        self.save(active)
-        CONFIG["baseline"](self.runtime)
-        with mock.patch.object(os, "execvpe") as execute:
-            self.assertRaisesRegex(
-                ValueError,
-                "grok-configuration-preflight-failed",
-                GROK["launch"],
-                self.runtime,
-                [],
-            )
-        execute.assert_not_called()
+    def test_missing_model_alias_is_not_invented(self):
+        for alias in POLICY["MODELS"]:
+            document = copy.deepcopy(self.document)
+            document["model"].pop(alias)
+            self.save(document)
+            raw = self.path.read_bytes()
+            digest = CONFIG["fingerprint"](raw)
+            for action, *args in (
+                (CONFIG["baseline"], self.runtime),
+                (CONFIG["main"], [str(self.runtime_path), "check"]),
+                (CONFIG["migrate"], self.runtime, digest, False),
+                (CONFIG["migrate"], self.runtime, digest, True),
+            ):
+                self.assertRaisesRegex(
+                    ValueError, "bedrock-models-missing", action, *args
+                )
+            self.assertEqual(self.path.read_bytes(), raw)
+            with mock.patch.object(os, "execvpe") as execute:
+                self.assertRaisesRegex(
+                    ValueError,
+                    "grok-configuration-preflight-failed",
+                    GROK["launch"],
+                    self.runtime,
+                    [],
+                )
+            execute.assert_not_called()
 
-    def test_migration_does_not_repair_conflicting_or_missing_legacy_models(self):
+    def test_model_id_must_fully_match_its_family_pattern(self):
+        wrong = {
+            "bedrock-opus": (
+                "global.anthropic.claude-sonnet-9-9",
+                "global.anthropic.claude-opus-",
+                "global.anthropic.claude-opus-9-9 ",
+                "global.anthropic.claude-opus-9-9/x",
+                "global.anthropic.claude-opus-9-9\n",
+                "us.anthropic.claude-opus-9-9",
+                "anthropic.claude-opus-9-9",
+                "xglobal.anthropic.claude-opus-9-9",
+                "global.anthropic.claude-opus-9-9!",
+                "",
+                None,
+            ),
+            "bedrock-grok": (
+                "global.anthropic.claude-opus-9-9",
+                "global.xai.grok-",
+                "global.xai.grok-9-9 ",
+                "xai.grok-9-9",
+            ),
+        }
+        for alias, values in wrong.items():
+            for value in values:
+                document = copy.deepcopy(self.document)
+                document["model"][alias]["model"] = value
+                with self.subTest(alias=alias, value=value):
+                    self.assertRaisesRegex(
+                        ValueError,
+                        "bedrock-model-routing-drift",
+                        POLICY["validate_models"],
+                        document,
+                        ("bedrock",),
+                    )
+
+    def test_migration_does_not_repair_conflicting_models(self):
         for field, value in (
-            ("model", "global.anthropic.claude-haiku-4-5-20251001-v1:0"),
+            ("model", "global.anthropic.claude-opus-9-9"),
             ("base_url", "https://invalid.example"),
             ("api_backend", "responses"),
             ("auth_provider", "other"),
@@ -408,7 +441,7 @@ class GrokContracts(unittest.TestCase):
             ("query_params", {"api-key": FAKE_KEY}),
         ):
             document = copy.deepcopy(self.document)
-            document["model"]["bedrock-haiku-5.5"][field] = value
+            document["model"]["bedrock-haiku"][field] = value
             self.save(document)
             raw = self.path.read_bytes()
             self.assertRaises(ValueError, CONFIG["baseline"], self.runtime)
@@ -420,28 +453,6 @@ class GrokContracts(unittest.TestCase):
                 False,
             )
             self.assertEqual(self.path.read_bytes(), raw)
-        for alias in POLICY["MODELS"]:
-            if alias == "bedrock-haiku-5.5":
-                continue
-            document = copy.deepcopy(self.document)
-            document["model"].pop(alias)
-            self.save(document)
-            self.assertRaises(ValueError, CONFIG["baseline"], self.runtime)
-
-    def test_disable_legacy_catalog_does_not_add_haiku(self):
-        self.document["model"].pop("bedrock-haiku-5.5")
-        self.save(self.document)
-        CONFIG["migrate"](
-            self.runtime, CONFIG["fingerprint"](self.path.read_bytes()), True
-        )
-        disabled, _ = POLICY["read_config"](self.path)
-        self.assertNotIn("bedrock-haiku-5.5", disabled["model"])
-        self.assertTrue(
-            all(
-                model["auth_provider"] == "bedrock-disabled"
-                for model in disabled["model"].values()
-            )
-        )
 
     def test_staging_preserves_nonsecret_inference_defaults(self):
         defaults = {

@@ -1,6 +1,6 @@
 """USER-RUN Claude preflight and launch; importing this module reads no settings.
 
-Region, model pins and the overlay env come from runtime.json, which Nix writes from
+Region and the overlay env come from runtime.json, which Nix writes from
 the same values as the --settings overlay (runtime.nix), so there is no second copy
 here to drift. The overlay neutralises routing, profile, endpoint and auth-helper keys
 from user, project and local settings; only managed settings outrank it, so those are
@@ -11,6 +11,7 @@ import json
 import os
 import plistlib
 import pwd
+import re
 import runpy
 import shutil
 import stat
@@ -26,7 +27,11 @@ MAX_KEY_BYTES = 65536
 MAX_SETTINGS_BYTES = 8 * 1024 * 1024
 BOOTSTRAP_TIMEOUT = 20.0
 SCRIPT_PATH = Path(__file__).resolve()
-PIN_NAMES = frozenset({"FABLE", "OPUS", "SONNET", "HAIKU"})
+MODEL_ID = re.compile(
+    r"global\.anthropic\.claude-(?:fable|opus|sonnet|haiku)-[0-9][a-z0-9.-]*(?::[0-9]+)?"
+)
+SONNET_ID = re.compile(r"global\.anthropic\.claude-sonnet-[0-9][a-z0-9.-]*(?::[0-9]+)?")
+MODEL_ALIASES = frozenset({"fable", "opus", "fable[1m]", "opus[1m]", "sonnet", "haiku"})
 RUNTIME_PATHS = (
     "python",
     "doppler_run",
@@ -320,10 +325,8 @@ def load_runtime(path: str) -> dict[str, Any]:
         value = runtime.get(name)
         if not isinstance(value, str) or not value.startswith("/") or "\x00" in value:
             fail("runtime")
-    env, pins = runtime.get("claude_env"), runtime.get("model_pins")
+    env = runtime.get("claude_env")
     if not string_map(env) or KEY_NAME in env or "AWS_REGION" not in env:
-        fail("runtime")
-    if not string_map(pins) or set(pins) != PIN_NAMES:
         fail("runtime")
     binary = runtime.setdefault("claude_binary", "claude")
     if not isinstance(binary, str) or not binary or "\x00" in binary:
@@ -435,23 +438,14 @@ def resolve_client(runtime: dict[str, Any], env: dict[str, str]) -> Path:
     return path
 
 
-def validate_arguments(
-    arguments: list[str], pins: dict[str, str]
-) -> tuple[str, list[str]]:
+def allowed_model(value: str) -> bool:
+    return value in MODEL_ALIASES or MODEL_ID.fullmatch(value) is not None
+
+
+def validate_arguments(arguments: list[str]) -> tuple[str, list[str]]:
     model = "opus"
     fallback = ["sonnet"]
     seen: set[str] = set()
-    # Fable and Opus run with 1M context on Bedrock by default; the legacy [1m]
-    # forms stay accepted and resolve to the same pins.
-    allowed = {
-        "fable",
-        "opus",
-        "fable[1m]",
-        "opus[1m]",
-        "sonnet",
-        "haiku",
-        *pins.values(),
-    }
     index = 0
     while index < len(arguments):
         argument = arguments[index]
@@ -470,8 +464,11 @@ def validate_arguments(
             if separator
             else (arguments[index + 1] if index + 1 < len(arguments) else "")
         )
-        permitted = allowed if flag == "--model" else {"sonnet", pins["SONNET"]}
-        if flag in seen or value not in permitted:
+        if flag in seen or not (
+            allowed_model(value)
+            if flag == "--model"
+            else value == "sonnet" or SONNET_ID.fullmatch(value)
+        ):
             fail("arguments", "arguments")
         seen.add(flag)
         model = value if flag == "--model" else model
@@ -483,7 +480,7 @@ def validate_arguments(
 def preflight(
     runtime: dict[str, Any], arguments: list[str], ambient: dict[str, str]
 ) -> Prepared:
-    model, fallback = validate_arguments(arguments, runtime["model_pins"])
+    model, fallback = validate_arguments(arguments)
     validate_ambient(ambient)
     user, home = account()
     checked = check_managed(user)
@@ -496,7 +493,6 @@ def preflight(
         "region": runtime["claude_env"]["AWS_REGION"],
         "model": model,
         "fallbackModel": fallback,
-        "model_pins": runtime["model_pins"],
         "scope": "trusted-host-startup-check-not-request-binding",
         "proxy_tls_requires_user_trust": True,
     }
