@@ -221,8 +221,8 @@ Driver 在受控臨時目錄產生未寫入提示的 nonce，要求真實 Read �
 表示每個 assistant frame 回報的 model ID 都符合本次請求的系列形式
 （實際回報值列在 `reported_models`）；`wire_model_id_verified` 保持 false。
 
-四個模型全部通過後回報 `base-smoke-passed`，exit code 0；任一模型失敗即停止後續模型，
-回報失敗摘要，exit code 1。兩種結果都保留 `deployment_ready: false`。
+所選模型（預設四個）全部通過後回報 `base-smoke-passed`，exit code 0；任一模型失敗即停止
+後續模型，回報失敗摘要，exit code 1。兩種結果都保留 `deployment_ready: false`。
 正式切換前須補齊：
 
 - 原生 Claude discovery／GetInferenceProfile／counting，區分正常能力限制與認證錯誤。
