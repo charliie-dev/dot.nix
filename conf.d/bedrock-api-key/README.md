@@ -182,6 +182,8 @@ proxy，bearer header 由 stdin 傳入。HTTP 401／403 回報 `candidate_reject
 先檢查並關閉測試不需要的自訂 plugins／hooks，保持模型工具權限為唯讀。
 基礎 driver 對 Claude 四個模型各送一個提示，模型可能再進行多次呼叫；
 主流程上限為每個提示四 turns，按正常模型費率計費。執行 `--run` 代表確認這些測試。
+驗收器啟動 client 前會移除環境裡的 `AWS_*`、`ANTHROPIC_*`、`AZURE_*`、
+`INPUT_AWS_BEARER_TOKEN_BEDROCK` 與 `OPENAI_API_KEY`。
 Claude 測試使用 `--strict-mcp-config` 搭配 `--mcp-config '{"mcpServers":{}}'`，
 指定符合原生 schema 的空設定，並保留 `Read` 工具限定及 MCP 工具拒絕規則。
 
@@ -228,7 +230,7 @@ Driver 在受控臨時目錄產生未寫入提示的 nonce，要求真實 Read �
 - Explore／Plan、Haiku、必要插件、fallback 及背景路徑。
 - Shell／hook／MCP-stdio 的 key、bootstrap、其他 provider key 缺席布林結果。
 - 新舊 key 輪替、舊 key 停用、所有既有 sessions／IDE 的遷移。
-- Azure／原 Claude provider、`cc` trust／DNT，以及 generation／policy 回復。
+- Azure／原 Claude provider、`cc` trust／DNT，以及 generation 回復。
 
 原生 Claude 選單、背景路徑與 cache 等項目需要互動式驗收；不要以新程序的 smoke 成功代替。
 秘密隔離探針只能輸出存在布林，不能 dump env 或 Authorization headers。

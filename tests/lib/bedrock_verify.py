@@ -342,7 +342,7 @@ class VerifyContracts(unittest.TestCase):
                     "type": "invalid_request_error",
                     "code": "unsupported_parameter",
                     "message": canary,
-                    "param": "reasoning.summary",
+                    "param": "reasoning.effort",
                 }
             }
         )
@@ -352,7 +352,7 @@ class VerifyContracts(unittest.TestCase):
                 observer.observe("stderr", raw[:split])
                 observer.observe("stderr", raw[split:])
                 report = observer.report()
-                self.assertEqual(report["parameters"], ["reasoning.summary"])
+                self.assertEqual(report["parameters"], ["reasoning.effort"])
                 self.assertIn("request-validation", report["codes"])
                 self.assertIn("unsupported", report["codes"])
                 self.assertNotIn(canary.lower(), json.dumps(report).lower())
@@ -383,7 +383,7 @@ class VerifyContracts(unittest.TestCase):
         observer = VERIFY["ClientDiagnostics"]()
         canary = "SYNTHETIC_SECRET_NEVER_OUTPUT"
         text = (
-            "Unsupported field: 'stream_tool_calls'. "
+            "Unsupported field: 'parallel_tool_calls'. "
             '"param": "tools[0].parameters.properties.' + canary + '" '
             '"param": "' + canary + '" '
             '"param": "model-' + canary + '" '
@@ -391,7 +391,7 @@ class VerifyContracts(unittest.TestCase):
         )
         observer.observe("stdout", text.encode())
         report = observer.report()
-        self.assertEqual(report["parameters"], ["stream_tool_calls", "tools"])
+        self.assertEqual(report["parameters"], ["parallel_tool_calls", "tools"])
         self.assertNotIn(canary.lower(), json.dumps(report).lower())
         self.assertEqual(
             VERIFY["safe_diagnostics"]({"parameters": [canary, {}, "model", "model"]})[
