@@ -500,6 +500,7 @@ def inspect_stream(
     last_kind = None
     context_windows: set[int] = set()
     model_id_seen = False
+    reported_models: set[str] = set()
     catalog_key_seen = False
     for line in raw.splitlines():
         event = json.loads(line)
@@ -526,6 +527,7 @@ def inspect_stream(
                     diagnostics={"model_identity": model_identity(label, reported)},
                 )
             model_id_seen = model_id_seen or matches_id
+            reported_models.add(safe_model_label(reported))
             catalog_key_seen = catalog_key_seen or (matches_alias and not matches_id)
             final_seen = (
                 inspect_assistant(blocks, fixture, nonce, tool, calls, completed)
@@ -559,6 +561,7 @@ def inspect_stream(
         "client_model_label_verified": True,
         "response_model_verified": model_id_seen and not catalog_key_seen,
         "model_identity_source": identity_source,
+        "reported_models": sorted(reported_models),
         "reported_context_windows": sorted(context_windows),
         "wire_model_id_verified": False,
     }

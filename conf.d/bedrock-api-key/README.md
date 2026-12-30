@@ -135,8 +135,9 @@ settings `env` 裡的同名變數，shell 內的同名變數也會被 launcher �
 這些 alias 使用自己內建的預設版本，優先走 `global.*` profile；帳號沒有列出該 profile 時會改用
 其他 prefix。允許哪些版本由 AWS IAM 決定。
 內建預設不一定是最新版；要用較新的版本就以 `--model` 指定完整 ID。
-預設模型被 IAM 拒絕時，client 會改用同系列較舊的版本或 `sonnet` fallback 繼續執行，`-p` 仍以 0
-結束；exit code 不能證明用的是指定的模型，要看回報的 model ID。
+預設模型被 IAM 拒絕，或請求被安全分類器攔下時，client 會改用較舊的 Opus 等其他版本或 `sonnet`
+fallback 繼續執行，`-p` 仍以 0 結束；exit code 不能證明用的是指定的模型，要看回報的 model ID
+（驗收器列在 `reported_models`）。
 較新的版本可能有不同的資料保留條款；在 IAM 開放前先確認，開放後預設 alias 會自動改用它。
 `--model` 接受 `fable`、`opus`、`sonnet`、`haiku`、`fable[1m]`、`opus[1m]`，或完整的
 `global.anthropic.claude-<fable|opus|sonnet|haiku>-<version>`；`--fallback-model` 接受

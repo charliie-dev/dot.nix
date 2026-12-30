@@ -114,6 +114,12 @@ class VerifyContracts(unittest.TestCase):
             events[0]["message"]["model"] = reported
             events[2]["message"]["model"] = reported
             self.assertTrue(self.verify(events, profile)["response_model_verified"])
+        events[0]["message"]["model"] = "claude-sonnet-9-9"
+        events[2]["message"]["model"] = "claude-sonnet-9-8"
+        self.assertEqual(
+            self.verify(events, profile)["reported_models"],
+            ["claude-sonnet-9-8", "claude-sonnet-9-9"],
+        )
         for reported in (
             "global.anthropic.claude-opus-9-9",
             "claude-opus-9-9",
