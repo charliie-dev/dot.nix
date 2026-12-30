@@ -322,7 +322,7 @@ lib.mkMerge [
           sensitiveNames
           agentShellEnvironmentNames
         ];
-        message = "doppler-run: Codex shell policy lists must not repeat a name";
+        message = "doppler-run: the sensitive and agent environment lists must not repeat a name";
       }
     ];
     home.activation.dopplerLegacyCleanup = lib.hm.dag.entryAfter [ "writeBoundary" ] ''

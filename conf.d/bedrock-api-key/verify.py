@@ -368,24 +368,14 @@ def content_text(content: Any) -> str:
 def tool_matches(block: dict[str, Any], fixture: Path, tool: str) -> bool:
     if block.get("name") != tool or not isinstance(block.get("input"), dict):
         return False
-    arguments = block["input"]
-    paths = [
-        arguments[key]
-        for key in ("path", "target_file", "file_path")
-        if key in arguments
-    ]
-    if not paths:
+    value = block["input"].get("file_path")
+    if not isinstance(value, str):
         return False
-    for value in paths:
-        if not isinstance(value, str):
-            return False
-        path = Path(value)
-        if not path.is_absolute():
-            # The client runs in the directory containing the fixture.
-            path = fixture.parent / path
-        if path.resolve() != fixture:
-            return False
-    return True
+    path = Path(value)
+    if not path.is_absolute():
+        # The client runs in the directory containing the fixture.
+        path = fixture.parent / path
+    return path.resolve() == fixture
 
 
 def identity_matches(reported: Any, expected: str) -> bool:

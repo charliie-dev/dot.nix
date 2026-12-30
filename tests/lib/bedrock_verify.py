@@ -555,7 +555,7 @@ class VerifyContracts(unittest.TestCase):
                                     "type": "tool_use",
                                     "id": "call",
                                     "name": "Read",
-                                    "input": {"path": "\u0000" + canary},
+                                    "input": {"file_path": "\u0000" + canary},
                                 }
                             ],
                         },
