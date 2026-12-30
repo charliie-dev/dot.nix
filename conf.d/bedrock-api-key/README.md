@@ -23,7 +23,8 @@ Grok launcher 與驗收器會在 client 啟動前額外移除
 - 需要先恢復 `aws-secrets-manager` skill 指引，或明確批准計畫中的 Doppler 限縮例外，
   再開始秘密操作。這不授權 agent 代辦認證。
 - 本機使用者、client、設定、plugins/hooks/MCP、proxy/TLS 都在信任範圍內。
-  此方案沒有每請求的目的地綁定保證。無到期日的 key 依賴主動撤銷。
+  此方案沒有每請求的目的地或模型綁定保證：使用者、project 或 local settings 的
+  `modelOverrides` 仍可把 alias 導到其他模型，只有 AWS IAM 會擋。無到期日的 key 依賴主動撤銷。
 - Overlay 不設定 `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`（會強制 permission mode 為
   `default`），bearer 會進入 Bash、hooks、MCP-stdio 與 LSP 子程序；使用者已接受。
   因此 repo 自帶的設定是否在 trust 後執行，直接決定 bearer 是否交給 repo 的程式。
@@ -108,7 +109,8 @@ stage=$(mktemp -d "${TMPDIR:-/tmp}/bedrock-stage.XXXXXX")
 `stage` 只建立白名單模型、嚴格 shell policy 與指向 build output 的 provider。
 `check`、`stage`、`publish` 與 `disable` 都要求設定已含五個 aliases
 （`bedrock-grok`、`bedrock-fable`、`bedrock-opus`、`bedrock-sonnet`、`bedrock-haiku`），
-缺少任一個即以 `bedrock-models-missing` 停止，不會代為新增。各 alias 的 model ID
+缺少任一個（包括仍用帶版本的舊名稱）就會停止，不會代為新增：`bedrock-grok-config` 回報
+`configuration-operation-failed`，`grok-bedrock` 回報 `grok-configuration-preflight-failed`。各 alias 的 model ID
 須完整符合其系列的 `global.*` 形式（版本不寫死，准入版本由 AWS IAM 決定），
 並使用 Tokyo endpoint 與對應 backend；既有 alias 的自訂欄位保留，routing／認證衝突
 仍會停止。
@@ -127,9 +129,13 @@ launcher 不強制版本下限。
 區域與 overlay env 只在 `runtime.nix` 定義一次；Nix 同時寫出
 overlay 與 `runtime.json`，`claude.py` 從 `runtime.json` 讀取，不另存一份。
 Claude 不固定模型版本：overlay 把 `ANTHROPIC_DEFAULT_{FABLE,OPUS,SONNET,HAIKU}_MODEL`
-與對應的 `_MODEL_NAME` 設為空字串（同時蓋掉使用者自己的設定，shell 內的同名變數也會被
-launcher 移除），並設定 `ANTHROPIC_BEDROCK_REGION_PREFIX=global`。Client 因此對每個
-alias 使用自己內建的預設版本，走 `global.*` profile；允許哪些版本由 AWS IAM 決定。
+與對應的 `_MODEL_NAME` 設為空字串（同時蓋掉使用者 settings `env` 裡的同名變數，shell 內的
+同名變數也會被 launcher 移除），並設定 `ANTHROPIC_BEDROCK_REGION_PREFIX=global`。Client 因此對
+每個 alias 使用自己內建的預設版本，優先走 `global.*` profile；帳號沒有列出該 profile 時會改用
+其他 prefix。允許哪些版本由 AWS IAM 決定。
+內建預設不一定是最新版，`haiku` 尤其可能較舊；要用較新的版本就以 `--model` 指定完整 ID。
+Client 啟動時會檢查預設模型能否使用，不能用就改用同系列較舊的版本，並在本機記住最多一天。
+背景工作使用該 session 的主模型，費率也相同。
 `--model` 接受 `fable`、`opus`、`sonnet`、`haiku`、`fable[1m]`、`opus[1m]`，或完整的
 `global.anthropic.claude-<fable|opus|sonnet|haiku>-<version>`；`--fallback-model` 接受
 `sonnet` 或完整的 Sonnet ID。Opus 預設與 Sonnet fallback 不變。

@@ -393,6 +393,11 @@ class GrokContracts(unittest.TestCase):
             execute.assert_not_called()
 
     def test_model_id_must_fully_match_its_family_pattern(self):
+        document = copy.deepcopy(self.document)
+        document["model"]["bedrock-haiku"]["model"] = (
+            "global.anthropic.claude-haiku-9-9-20990101-v1:0"
+        )
+        POLICY["validate_models"](document, ("bedrock",))
         wrong = {
             "bedrock-opus": (
                 "global.anthropic.claude-sonnet-9-9",
@@ -404,6 +409,7 @@ class GrokContracts(unittest.TestCase):
                 "anthropic.claude-opus-9-9",
                 "xglobal.anthropic.claude-opus-9-9",
                 "global.anthropic.claude-opus-9-9!",
+                "global.anthropic.claude-opus-9-9:x",
                 "",
                 None,
             ),

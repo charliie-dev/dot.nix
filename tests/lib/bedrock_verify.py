@@ -109,6 +109,7 @@ class VerifyContracts(unittest.TestCase):
             "anthropic.claude-sonnet-9-9",
             "claude-sonnet-9-9",
             "claude-sonnet-9-9[1m]",
+            "global.anthropic.claude-sonnet-9-9-20990101-v1:0",
         ):
             events = copy.deepcopy(self.events)
             events[0]["message"]["model"] = reported
@@ -120,6 +121,7 @@ class VerifyContracts(unittest.TestCase):
             "global.anthropic.claude-sonnet-",
             "global.anthropic.claude-sonnet-9-9 ",
             "global.anthropic.claude-sonnet-9-9/x",
+            "global.anthropic.claude-sonnet-9-9:x",
             "global.anthropic.claude-sonnet-9-9-extra!",
             "eu.anthropic.claude-sonnet-9-9",
             "global.xai.grok-9-9",
@@ -138,6 +140,7 @@ class VerifyContracts(unittest.TestCase):
         other = "global.anthropic.claude-opus-9-9"
         self.assertEqual(VERIFY["safe_model_label"](other), other)
         self.assertEqual(VERIFY["safe_model_label"](other + "/x"), "unrecognized")
+        self.assertEqual(VERIFY["safe_model_label"](other + "a" * 99), "unrecognized")
         self.assertEqual(
             VERIFY["safe_model_label"]("global.other.opus-9"), "unrecognized"
         )
@@ -648,6 +651,8 @@ class VerifyContracts(unittest.TestCase):
             "process_control": "synthetic-control",
         }
 
+        reported = ["bedrock-grok"]
+
         def captured(command, env, cwd, _control, **kwargs):
             self.assertEqual(command[command.index("--model") + 1], "bedrock-grok")
             for name in extra_names:
@@ -655,7 +660,7 @@ class VerifyContracts(unittest.TestCase):
             self.assertEqual(env["TYPESAFE_API_KEY"], "SYNTHETIC_ALLOWED_TYPESAFE")
             self.assertEqual(cwd.parent, self.fixture.parent)
             nonce = (cwd / "fixture.txt").read_text()
-            events = self.grok_events()
+            events = self.grok_events(reported[0], reported[0])
             events[0]["message"]["content"][0]["input"]["file_path"] = "fixture.txt"
             events[1]["message"]["content"][0]["content"] = nonce
             events[2]["message"]["content"][0]["text"] = nonce
@@ -684,6 +689,17 @@ class VerifyContracts(unittest.TestCase):
         ):
             result = VERIFY["test_model"](
                 "grok", "bedrock-grok", runtime, {"grok_home": str(self.fixture.parent)}
+            )
+            reported[0] = GROK_REPORTED
+            self.assertRaisesRegex(
+                ValueError,
+                "response-model-mismatch",
+                VERIFY["test_model"],
+                "grok",
+                "bedrock-grok",
+                runtime,
+                {"grok_home": str(self.fixture.parent)},
+                {"model": {"bedrock-grok": {"model": "global.xai.grok-9-8"}}},
             )
         self.assertTrue(result["tool_round_trip"])
         self.assertTrue(result["client_model_label_verified"])
@@ -879,6 +895,9 @@ class VerifyContracts(unittest.TestCase):
                     [str(runtime_path), str(stage_path), "--client", "grok", "--run"]
                 )
             self.assertEqual(status, 1)
+            self.assertEqual(
+                cases.call_args.args[4], policy["check_config"].return_value
+            )
             report = json.loads(stderr.getvalue())
             self.assertEqual(report["model"], "bedrock-opus")
             self.assertEqual(

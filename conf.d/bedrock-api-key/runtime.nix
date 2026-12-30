@@ -55,8 +55,8 @@ let
     "ANTHROPIC_AUTH_TOKEN"
     "ANTHROPIC_AWS_API_KEY"
     "ANTHROPIC_CUSTOM_HEADERS"
-    # Empty so the client uses its own default model per alias; which versions may run is
-    # decided in IAM, and a user's own pin must not override that.
+    # Empty so the client uses its own default model per alias instead of a pin from a
+    # user's settings env; which versions may run is decided in IAM.
     "ANTHROPIC_DEFAULT_FABLE_MODEL"
     "ANTHROPIC_DEFAULT_OPUS_MODEL"
     "ANTHROPIC_DEFAULT_SONNET_MODEL"
@@ -101,6 +101,15 @@ let
       "ANTHROPIC_BASE_URL"
       "ANTHROPIC_BEDROCK_BASE_URL"
     ]) "bedrock overlay: endpoint and profile keys must be neutralised with empty values"
+    && lib.assertMsg (lib.all (family: claudeEnv."ANTHROPIC_DEFAULT_${family}_MODEL" or null == "") [
+      "FABLE"
+      "OPUS"
+      "SONNET"
+      "HAIKU"
+    ]) "bedrock overlay: model pins must be neutralised with empty values"
+    && lib.assertMsg (
+      claudeEnv.ANTHROPIC_BEDROCK_REGION_PREFIX or null == "global"
+    ) "bedrock overlay: the client must prefer global inference profiles"
     && lib.assertMsg (lib.all (name: claudeSettings.${name} or null == "") [
       "apiKeyHelper"
       "awsAuthRefresh"

@@ -12,7 +12,7 @@ PROVIDER = "bedrock-doppler"
 DISABLED_PROVIDER = "bedrock-disabled"
 REGION = "ap-northeast-1"
 RUNTIME_URL = f"https://bedrock-runtime.{REGION}.amazonaws.com"
-CLAUDE_ID = r"global\.anthropic\.claude-{}-[0-9][a-z0-9.-]*"
+CLAUDE_ID = r"global\.anthropic\.claude-{}-[0-9][a-z0-9.-]*(?::[0-9]+)?"
 # Versions are not written here; which ones may run is decided in IAM.
 MODELS = {
     "bedrock-grok": (

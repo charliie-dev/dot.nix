@@ -15,7 +15,7 @@ from typing import Any
 
 # Versions are not written here; which ones may run is decided in IAM, so an
 # identity is a family pattern unless the staged Grok config names a concrete ID.
-VERSION = r"[0-9][a-z0-9.-]*(?::[0-9]+)?"
+VERSION = r"[0-9][a-z0-9.-]{0,63}(?::[0-9]{1,3})?"
 CLAUDE_MODELS = {
     family: rf"global\.anthropic\.claude-{family}-{VERSION}"
     for family in ("fable", "opus", "sonnet", "haiku")

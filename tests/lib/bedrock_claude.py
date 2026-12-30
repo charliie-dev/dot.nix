@@ -353,6 +353,7 @@ class EnvironmentAndArguments(Fixture):
             "haiku",
             "global.anthropic.claude-haiku-9-9",
             "global.anthropic.claude-fable-9-9",
+            "global.anthropic.claude-haiku-9-9-20990101-v1:0",
         ):
             self.assertEqual(
                 L.validate_arguments(["--model", model, "--fallback-model=sonnet"]),
@@ -376,6 +377,7 @@ class EnvironmentAndArguments(Fixture):
             ["--model=global.anthropic.claude-opus-9-9/x"],
             ["--model=global.anthropic.claude-opus-9-9\n"],
             ["--model=global.anthropic.claude-opus-"],
+            ["--model=global.anthropic.claude-opus-9-9:x"],
             ["--model=global.anthropic.claude-opus-9-9,haiku"],
             ["--model=arn:aws:bedrock:::global.anthropic.claude-opus-9-9"],
         ):
