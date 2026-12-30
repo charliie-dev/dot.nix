@@ -64,9 +64,9 @@ Managed settings 會蓋過 overlay，launcher 因此只讀固定的 managed 位�
 設定，雙重檢查關不掉這段時間差，且一般的 `.claude.json` 改寫會使它拒絕啟動），
 也不再稽核 runtime 路徑是否位於 `/nix/store`（實際 client 由 Homebrew Caskroom 解析）。
 
-AWS user／policy／boundary 與手動部署步驟位於
-`/Users/charles/Work/nics-dp/aws/infra/README.md`。部署前仍須完成該文件的 CloudFormation
-schema、policy simulation 與 change-set 審查；離線契約測試不能替代 AWS 端驗證。
+AWS user／policy／boundary 由 Terraform 管理，步驟位於
+`/Users/charles/Work/nics-dp/aws/README.md`。套用前仍須審查 `terraform plan`；
+離線契約測試不能替代 AWS 端驗證。
 
 ## 公開程式檢查
 
@@ -491,7 +491,8 @@ Nix candidate build 成功，四個修改後的 Python 元件與 generated Haiku
 
 IAM 已部署為 `UPDATE_COMPLETE`：Claude policy / boundary 為 `v2`，其他 policy 維持
 `v1`，完整 document 核對與四份 Access Analyzer validation 通過。
-77 組、221 筆資源層級 IAM simulation 通過；詳細紀錄位於 AWS 專案 `infra/README.md`。
+77 組、221 筆資源層級 IAM simulation 通過；詳細紀錄位於 AWS 專案 commit `c9453b4` 的
+`infra/README.md`。
 
 候選 preflight 回報 `status=ok`、Haiku 5.5 pin 正確、沒有 credential helpers 或 persisted bearer。
 隔離 staging 成功；以維護中的 verifier 各啟動一次新程序，Claude `haiku` 與 Grok
