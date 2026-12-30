@@ -64,9 +64,9 @@ Managed settings 會蓋過 overlay，launcher 因此只讀固定的 managed 位�
 設定，雙重檢查關不掉這段時間差，且一般的 `.claude.json` 改寫會使它拒絕啟動），
 也不再稽核 runtime 路徑是否位於 `/nix/store`（實際 client 由 Homebrew Caskroom 解析）。
 
-AWS user／policy／boundary 與手動部署步驟位於
-`/Users/charles/Work/nics-dp/aws/infra/README.md`。部署前仍須完成該文件的 CloudFormation
-schema、policy simulation 與 change-set 審查；離線契約測試不能替代 AWS 端驗證。
+AWS user／policy／boundary 由 Terraform 管理，步驟位於
+`/Users/charles/Work/nics-dp/aws/README.md`。套用前仍須審查 `terraform plan`；
+離線契約測試不能替代 AWS 端驗證。
 
 ## 公開程式檢查
 
@@ -84,8 +84,8 @@ CI 使用明確的 Mac／Linux fixtures，檢查兩個 Bats suites 的執行數�
 
 以下各段在同一個使用者 shell 執行。Build、staging 與 Claude preflight 可在 IAM
 更新前完成；它們檢查本機程式與設定。進入秘密操作、真實模型驗收或正式切換前，
-須完成 AWS 文件中的 IAM 部署與權限核對，並確認寫入者與 runtime 的 Doppler
-讀取身分屬於同一 workplace／project／config。
+須確認 AWS 專案的 Terraform 已套用且 `terraform plan` 沒有變更，並確認寫入者與
+runtime 的 Doppler 讀取身分屬於同一 workplace／project／config。
 
 ```sh
 umask 077
@@ -128,7 +128,7 @@ Client 及其升級來源仍須可信任；新版的原生認證與子程序環�
 overlay 與 `runtime.json`，`claude.py` 從 `runtime.json` 讀取，不另存一份。
 共用 Sonnet pin 為 `global.anthropic.claude-sonnet-5-5`；官方要求 Claude Code
 2.1.284 以上才能使用 Sonnet 5.5，此為相容性資訊，launcher 不強制版本下限。
-Grok 的 `bedrock-sonnet-5` 維持 Sonnet 5，IAM 模板同時保留兩個 Sonnet 版本。
+Grok 的 `bedrock-sonnet-5` 維持 Sonnet 5，IAM policy 同時保留兩個 Sonnet 版本。
 Claude Haiku pin 與 Grok `bedrock-haiku-5.5` 共用 `global.anthropic.claude-haiku-5-5`；
 Claude 顯示名稱為 `Bedrock Claude Haiku 5.5`。官方要求 Claude Code 2.1.293 以上，
 版本下限仍僅作相容性資訊。Opus 預設、Sonnet fallback 與所有既有 effort 選值不變。
@@ -491,7 +491,8 @@ Nix candidate build 成功，四個修改後的 Python 元件與 generated Haiku
 
 IAM 已部署為 `UPDATE_COMPLETE`：Claude policy / boundary 為 `v2`，其他 policy 維持
 `v1`，完整 document 核對與四份 Access Analyzer validation 通過。
-77 組、221 筆資源層級 IAM simulation 通過；詳細紀錄位於 AWS 專案 `infra/README.md`。
+77 組、221 筆資源層級 IAM simulation 通過；詳細紀錄位於 AWS 專案 commit `c9453b4` 的
+`infra/README.md`。
 
 候選 preflight 回報 `status=ok`、Haiku 5.5 pin 正確、沒有 credential helpers 或 persisted bearer。
 隔離 staging 成功；以維護中的 verifier 各啟動一次新程序，Claude `haiku` 與 Grok
