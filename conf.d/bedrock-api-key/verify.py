@@ -475,6 +475,12 @@ def identity_matches(reported: Any, expected: str) -> bool:
     )
 
 
+def staged_identity(model_id: str) -> str:
+    """Pattern for one staged ID; Bedrock may report it without its -v1:0 tail."""
+    base = re.sub(r"-v[0-9]+:[0-9]+$", "", model_id)
+    return re.escape(base) + f"(?:{re.escape(model_id[len(base) :])})?"
+
+
 def inspect_stream(
     raw: bytes,
     fixture: Path,
@@ -733,7 +739,7 @@ def test_model(
             configured = ((staged_config or {}).get("model") or {}).get(model, {})
             concrete = configured.get("model") if isinstance(configured, dict) else None
             expected = (
-                re.escape(concrete)
+                staged_identity(concrete)
                 if isinstance(concrete, str)
                 else runpy.run_path(runtime["grok_policy"])["MODELS"][model][0]
             )

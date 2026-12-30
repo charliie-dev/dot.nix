@@ -16,7 +16,7 @@ CLAUDE_ID = r"global\.anthropic\.claude-{}-[0-9][a-z0-9.-]*(?::[0-9]+)?"
 # Versions are not written here; which ones may run is decided in IAM.
 MODELS = {
     "bedrock-grok": (
-        r"global\.xai\.grok-[0-9][a-z0-9.-]*",
+        r"global\.xai\.grok-[0-9][a-z0-9.-]*(?::[0-9]+)?",
         "responses",
         "/openai/v1",
     ),

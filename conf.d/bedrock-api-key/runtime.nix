@@ -60,7 +60,6 @@ let
     "ANTHROPIC_DEFAULT_FABLE_MODEL"
     "ANTHROPIC_DEFAULT_OPUS_MODEL"
     "ANTHROPIC_DEFAULT_SONNET_MODEL"
-    "ANTHROPIC_DEFAULT_HAIKU_MODEL"
     "ANTHROPIC_DEFAULT_FABLE_MODEL_NAME"
     "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME"
     "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME"
@@ -81,6 +80,9 @@ let
     AWS_SHARED_CREDENTIALS_FILE = toString emptyCredentials;
     AWS_EC2_METADATA_DISABLED = "true";
     ANTHROPIC_BEDROCK_REGION_PREFIX = "global";
+    # The only pinned version: without it background requests such as session titles go to
+    # the session's main model, and the client's own Haiku default on Bedrock is older.
+    ANTHROPIC_DEFAULT_HAIKU_MODEL = "global.anthropic.claude-haiku-5-5";
   }
   // lib.genAttrs neutralisedEnv (_: "");
   claudeSettings = {
@@ -101,12 +103,18 @@ let
       "ANTHROPIC_BASE_URL"
       "ANTHROPIC_BEDROCK_BASE_URL"
     ]) "bedrock overlay: endpoint and profile keys must be neutralised with empty values"
-    && lib.assertMsg (lib.all (family: claudeEnv."ANTHROPIC_DEFAULT_${family}_MODEL" or null == "") [
-      "FABLE"
-      "OPUS"
-      "SONNET"
-      "HAIKU"
+    && lib.assertMsg (lib.all (name: claudeEnv."ANTHROPIC_DEFAULT_${name}" or null == "") [
+      "FABLE_MODEL"
+      "OPUS_MODEL"
+      "SONNET_MODEL"
+      "FABLE_MODEL_NAME"
+      "OPUS_MODEL_NAME"
+      "SONNET_MODEL_NAME"
+      "HAIKU_MODEL_NAME"
     ]) "bedrock overlay: model pins must be neutralised with empty values"
+    && lib.assertMsg (lib.hasPrefix "global.anthropic.claude-haiku-" (
+      claudeEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL or ""
+    )) "bedrock overlay: background work needs a global Haiku model"
     && lib.assertMsg (
       claudeEnv.ANTHROPIC_BEDROCK_REGION_PREFIX or null == "global"
     ) "bedrock overlay: the client must prefer global inference profiles"

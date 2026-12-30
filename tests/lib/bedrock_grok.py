@@ -397,6 +397,7 @@ class GrokContracts(unittest.TestCase):
         document["model"]["bedrock-haiku"]["model"] = (
             "global.anthropic.claude-haiku-9-9-20990101-v1:0"
         )
+        document["model"]["bedrock-grok"]["model"] = "global.xai.grok-9-9-v1:0"
         POLICY["validate_models"](document, ("bedrock",))
         wrong = {
             "bedrock-opus": (

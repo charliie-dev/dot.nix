@@ -369,6 +369,7 @@ class EnvironmentAndArguments(Fixture):
             ["--model=haiku", "--model=sonnet"],
             ["--fallback-model=haiku"],
             ["--fallback-model=global.anthropic.claude-opus-9-9"],
+            ["--fallback-model=global.anthropic.claude-sonnet-9-9,haiku"],
             ["--model=global.anthropic.claude-gemini-9-9"],
             ["--model=us.anthropic.claude-opus-9-9"],
             ["--model=anthropic.claude-opus-9-9"],

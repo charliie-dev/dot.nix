@@ -4,7 +4,6 @@ import copy
 import io
 import json
 import os
-import re
 import runpy
 import sys
 import tempfile
@@ -201,12 +200,17 @@ class VerifyContracts(unittest.TestCase):
             self.assertEqual(result["reported_context_windows"], [1000000])
 
     def test_concrete_staged_id_is_matched_exactly(self):
-        concrete = re.escape("global.anthropic.claude-haiku-9-9")
-        for reported, ok in (
-            ("global.anthropic.claude-haiku-9-9", True),
-            ("claude-haiku-9-9", True),
-            ("global.anthropic.claude-haiku-9-8", False),
+        plain = "global.anthropic.claude-haiku-9-9"
+        for staged, reported, ok in (
+            (plain, plain, True),
+            (plain, "claude-haiku-9-9", True),
+            (plain, "global.anthropic.claude-haiku-9-8", False),
+            (plain, plain + "-v1:0", False),
+            (plain + "-v1:0", plain + "-v1:0", True),
+            (plain + "-v1:0", "claude-haiku-9-9", True),
+            (plain + "-v1:0", plain + "-v2:0", False),
         ):
+            concrete = VERIFY["staged_identity"](staged)
             events = self.grok_events(reported, reported)
             raw = b"\n".join(json.dumps(event).encode() for event in events)
             call = (
@@ -691,15 +695,25 @@ class VerifyContracts(unittest.TestCase):
                 "grok", "bedrock-grok", runtime, {"grok_home": str(self.fixture.parent)}
             )
             reported[0] = GROK_REPORTED
-            self.assertRaisesRegex(
-                ValueError,
-                "response-model-mismatch",
-                VERIFY["test_model"],
-                "grok",
-                "bedrock-grok",
-                runtime,
-                {"grok_home": str(self.fixture.parent)},
-                {"model": {"bedrock-grok": {"model": "global.xai.grok-9-8"}}},
+            with self.assertRaisesRegex(
+                VERIFY["VerificationError"], "response-model-mismatch"
+            ) as raised:
+                VERIFY["test_model"](
+                    "grok",
+                    "bedrock-grok",
+                    runtime,
+                    {"grok_home": str(self.fixture.parent)},
+                    {"model": {"bedrock-grok": {"model": "global.xai.grok-9-8"}}},
+                )
+            self.assertEqual(
+                VERIFY["failure_report"](raised.exception)["diagnostics"][
+                    "model_identity"
+                ],
+                {
+                    "expected": "bedrock-grok",
+                    "reported": GROK_REPORTED,
+                    "reported_type": "string",
+                },
             )
         self.assertTrue(result["tool_round_trip"])
         self.assertTrue(result["client_model_label_verified"])
