@@ -111,9 +111,4 @@
     system = "x86_64-linux";
     enableSecrets = false;
   };
-  "charles@ra-lab" = {
-    sharedConfig = "charles@RDSrv01";
-    system = "x86_64-linux";
-    enableSecrets = false;
-  };
 }
