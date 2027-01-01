@@ -1,4 +1,4 @@
-{ pkgs, ... }:
+{ lib, pkgs, ... }:
 {
   topgrade = {
     enable = true;
@@ -44,7 +44,11 @@
           # cron owns that lockfile. Replaced by the "Neovim plugins" custom
           # command below. No vimrc or mason here, so nothing else is lost.
           "vim"
-        ];
+        ]
+        # The built-in step runs `sudo tailscale update`, but the macOS app only
+        # asks its own updater to check, which needs no root. Replaced by the
+        # "Tailscale app" custom command below.
+        ++ lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ "tailscale" ];
 
         # Run these steps before all others
         # first = ["chezmoi"]
@@ -167,6 +171,9 @@
           ''d=$(mise cache path) && [ -n "$d" ] && rm -rf -- "$d/remote-git-tasks-cache"'';
         # "Python Environment" = "~/dev/.env/bin/pip install -i https://pypi.python.org/simple -U --upgrade-strategy eager jupyter"
         # "Custom command using interactive shell (unix)" = "-i vim_upgrade"
+      }
+      // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
+        "Tailscale app" = "[ ! -d /Applications/Tailscale.app ] || tailscale update --yes";
       };
 
       python = {
