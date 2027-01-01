@@ -103,6 +103,11 @@ lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
         AutoOpenSafeDownloads = false;
         ShowOverlayStatusBar = true;
       };
+      # Sparkle keys of the standalone app; topgrade skips Tailscale on macOS.
+      "io.tailscale.ipn.macsys" = {
+        SUEnableAutomaticChecks = true;
+        SUAutomaticallyUpdate = true;
+      };
       NSGlobalDomain = {
         AppleMeasurementUnits = "Centimeters";
         AppleTemperatureUnit = "Celsius";

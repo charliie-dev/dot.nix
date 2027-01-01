@@ -1,4 +1,4 @@
-{ pkgs, ... }:
+{ lib, pkgs, ... }:
 {
   topgrade = {
     enable = true;
@@ -44,7 +44,10 @@
           # cron owns that lockfile. Replaced by the "Neovim plugins" custom
           # command below. No vimrc or mason here, so nothing else is lost.
           "vim"
-        ];
+        ]
+        # The macOS app updates itself (modules/platform/darwin.nix); this step
+        # only asks it to check, at the cost of a sudo prompt.
+        ++ lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ "tailscale" ];
 
         # Run these steps before all others
         # first = ["chezmoi"]
