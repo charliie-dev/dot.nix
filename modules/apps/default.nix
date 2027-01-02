@@ -36,6 +36,7 @@ let
       "hunk.nix"
       "patina.nix"
       "rex.nix"
+      "rotter.nix"
       "ssh.nix"
       "terraform.nix"
       "tombi.nix"
@@ -78,6 +79,7 @@ in
     ./hunk.nix
     ./patina.nix
     ./rex.nix
+    ./rotter.nix
     ./ssh.nix
     ./terraform.nix
     ./tombi.nix
